@@ -22,16 +22,27 @@ public class DirtyTracker {
 
     public void record(@Nonnull UUID cellUUID, long tplId, long newAmount, char op, long sequence) {
         DirtyEntry entry = new DirtyEntry(op, newAmount, System.currentTimeMillis(), sequence);
-        dirtyMapRef
-                .get()
-                .computeIfAbsent(cellUUID, k -> new ConcurrentHashMap<>())
-                .merge(tplId, entry, DirtyTracker::newerEntry);
+        // 与 drainPhase1/drainCell 的 map 切换/移除共用 flushLock，避免记录落入已被取走但尚未拷贝的旧 map
+        flushLock.lock();
+        try {
+            dirtyMapRef
+                    .get()
+                    .computeIfAbsent(cellUUID, k -> new ConcurrentHashMap<>())
+                    .merge(tplId, entry, DirtyTracker::newerEntry);
+        } finally {
+            flushLock.unlock();
+        }
     }
 
     public void recordDeleteCell(@Nonnull UUID cellUUID) {
         ConcurrentHashMap<Long, DirtyEntry> cellMap = new ConcurrentHashMap<>();
         cellMap.put(-1L, new DirtyEntry('D', 0, System.currentTimeMillis(), fallbackSequence.incrementAndGet()));
-        dirtyMapRef.get().put(cellUUID, cellMap);
+        flushLock.lock();
+        try {
+            dirtyMapRef.get().put(cellUUID, cellMap);
+        } finally {
+            flushLock.unlock();
+        }
     }
 
     public List<JournalRow> drainPhase1() {

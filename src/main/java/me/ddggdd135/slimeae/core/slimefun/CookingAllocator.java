@@ -22,6 +22,7 @@ import me.ddggdd135.slimeae.api.abstracts.MEBus;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
 import me.ddggdd135.slimeae.api.interfaces.IMERealCraftDevice;
 import me.ddggdd135.slimeae.api.interfaces.IStorage;
+import me.ddggdd135.slimeae.api.items.BlockMenuStorage;
 import me.ddggdd135.slimeae.api.items.ItemRequest;
 import me.ddggdd135.slimeae.api.items.ItemStorage;
 import me.ddggdd135.slimeae.core.NetworkInfo;
@@ -107,7 +108,7 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
         String inputStr = blockData.getData(DATA_KEY_RECIPE_INPUT);
         String outputStr = blockData.getData(DATA_KEY_RECIPE_OUTPUT);
         String baselineStr = blockData.getData(DATA_KEY_OUTPUT_BASELINE);
-        if (recipeTypeName == null || inputStr == null || outputStr == null) {
+        if (recipeTypeName == null || inputStr == null || outputStr == null || baselineStr == null || baselineStr.isBlank()) {
             clearState(location);
             return;
         }
@@ -240,6 +241,114 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
         blockMenu.markDirty();
     }
 
+    /**
+     * 回滚已部分写入目标机器的输入。仅回收本次实际写入的数量，保留机器原有内容，
+     * 避免旧实现用快照整体覆盖导致“已写入的输入凭空消失”。
+     */
+    private void rollbackInsertedInputs(
+            @Nonnull BlockMenu targetMenu,
+            @Nonnull IStorage targetStorage,
+            @Nonnull ItemStack[] originals,
+            @Nonnull ItemStack[] afterPush) {
+        ItemHashMap<Long> originalAmounts = ItemUtils.getAmounts(originals);
+        ItemHashMap<Long> remainingAmounts = ItemUtils.getAmounts(afterPush);
+        ItemHashMap<Long> inserted = new ItemHashMap<>();
+        for (Map.Entry<ItemKey, Long> entry : originalAmounts.keyEntrySet()) {
+            long remaining = remainingAmounts.getOrDefault(entry.getKey(), 0L);
+            long pushed = entry.getValue() - remaining;
+            if (pushed > 0) inserted.putKey(entry.getKey(), pushed);
+        }
+        if (inserted.isEmpty()) return;
+
+        if (targetStorage instanceof BlockMenuStorage) {
+            for (Map.Entry<ItemKey, Long> entry : inserted.keyEntrySet()) {
+                ItemKey key = entry.getKey();
+                long need = entry.getValue();
+                int[] slots = getTransportSlots(targetMenu, ItemTransportFlow.INSERT, key.getItemStack());
+                if (slots != null) {
+                    for (int slot : slots) {
+                        if (need <= 0) break;
+                        ItemStack item = targetMenu.getItemInSlot(slot);
+                        if (item == null || item.getType().isAir()) continue;
+                        if (!new ItemKey(item).equals(key)) continue;
+                        long taken = Math.min(item.getAmount(), need);
+                        need -= taken;
+                        if (taken >= item.getAmount()) {
+                            targetMenu.replaceExistingItem(slot, null);
+                        } else {
+                            item.setAmount((int) (item.getAmount() - taken));
+                        }
+                    }
+                }
+                if (need > 0) {
+                    ItemStorage recovered = targetStorage.takeItem(new ItemRequest[] {new ItemRequest(key, need)});
+                    if (!recovered.contains(new ItemRequest(key, need))) {
+                        SlimeAEPlugin.getInstance()
+                                .getLogger()
+                                .log(Level.SEVERE, "CookingAllocator rollback could not recover all inserted inputs at {0}", targetMenu.getLocation());
+                    }
+                    ItemHashMap<Long> leftover = new ItemHashMap<>(recovered.getStorageUnsafe());
+                    ItemUtils.trim(leftover);
+                    dropItemMap(targetMenu.getBlock(), leftover);
+                }
+            }
+            targetMenu.markDirty();
+        } else {
+            ItemStorage recovered = targetStorage.takeItem(ItemUtils.createRequests(inserted));
+            if (!recovered.contains(ItemUtils.createRequests(inserted))) {
+                SlimeAEPlugin.getInstance()
+                        .getLogger()
+                        .log(Level.SEVERE, "CookingAllocator rollback could not recover all inserted inputs at {0}", targetMenu.getLocation());
+            }
+            ItemHashMap<Long> leftover = new ItemHashMap<>(recovered.getStorageUnsafe());
+            ItemUtils.trim(leftover);
+            dropItemMap(targetMenu.getBlock(), leftover);
+        }
+    }
+
+    /** 将撤回失败/回滚失败的产物尽量放回目标机器的 WITHDRAW 槽，放不下则掉落，避免销毁。 */
+    private void returnTakenToTarget(
+            @Nonnull Block target,
+            @Nonnull BlockMenu targetMenu,
+            @Nonnull IStorage targetStorage,
+            @Nonnull ItemStorage taken) {
+        ItemHashMap<Long> toReturn = new ItemHashMap<>(taken.getStorageUnsafe());
+        ItemUtils.trim(toReturn);
+        if (toReturn.isEmpty()) return;
+
+        if (targetStorage instanceof BlockMenuStorage) {
+            for (Map.Entry<ItemKey, Long> entry : toReturn.keyEntrySet()) {
+                ItemKey key = entry.getKey();
+                int[] slots = getTransportSlots(targetMenu, ItemTransportFlow.WITHDRAW, key.getItemStack());
+                for (ItemStack stack : ItemUtils.createItems(key.getItemStack(), entry.getValue())) {
+                    ItemStack leftover;
+                    if (slots != null) {
+                        leftover = targetMenu.pushItem(stack, slots);
+                    } else {
+                        leftover = stack;
+                    }
+                    if (leftover != null && !leftover.getType().isAir() && leftover.getAmount() > 0) {
+                        target.getWorld().dropItemNaturally(target.getLocation().add(0.5, 1.0, 0.5), leftover);
+                    }
+                }
+            }
+            targetMenu.markDirty();
+        } else {
+            targetStorage.pushItem(toReturn);
+            ItemUtils.trim(toReturn);
+            dropItemMap(target, toReturn);
+        }
+    }
+
+    private void dropItemMap(@Nonnull Block block, @Nonnull ItemHashMap<Long> items) {
+        ItemUtils.trim(items);
+        for (Map.Entry<ItemKey, Long> entry : items.keyEntrySet()) {
+            for (ItemStack stack : ItemUtils.createItems(entry.getKey().getItemStack(), entry.getValue())) {
+                block.getWorld().dropItemNaturally(block.getLocation().add(0.5, 1.0, 0.5), stack);
+            }
+        }
+    }
+
     /** 该分配器朝向的目标方块（流程配方实际作用的机器），SELF 视为未配置。 */
     @Nullable public Block getTargetBlock(@Nonnull Block block) {
         BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
@@ -361,16 +470,16 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
         IStorage targetStorage = ItemUtils.getStorage(target, false, false);
         if (targetStorage == null) return false;
 
-        ItemStack[] inputs = Arrays.stream(ItemUtils.trimItems(recipe.getInput()))
+        ItemStack[] originals = Arrays.stream(ItemUtils.trimItems(recipe.getInput()))
                 .map(ItemStack::clone)
                 .toArray(ItemStack[]::new);
-        Map<Integer, ItemStack> snapshots = snapshotSlots(targetMenu, inputs, ItemTransportFlow.INSERT);
+        ItemStack[] inputs = Arrays.stream(originals).map(ItemStack::clone).toArray(ItemStack[]::new);
         ItemHashMap<Long> baseline = getOutputAmounts(targetMenu, recipe);
         targetStorage.pushItem(inputs);
 
         for (ItemStack input : inputs) {
             if (input != null && !input.getType().isAir() && input.getAmount() > 0) {
-                restoreSlots(targetMenu, snapshots);
+                rollbackInsertedInputs(targetMenu, targetStorage, originals, inputs);
                 recipeCache.remove(loc);
                 baselineCache.remove(loc);
                 runningCache.remove(loc);
@@ -405,7 +514,17 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
         BlockMenu targetMenu = StorageCacheUtils.getMenu(target.getLocation());
         if (targetMenu == null) return false;
 
-        ItemHashMap<Long> baseline = baselineCache.getOrDefault(loc, new ItemHashMap<>());
+        ItemHashMap<Long> baseline = baselineCache.get(loc);
+        if (baseline == null) {
+            SlimeAEPlugin.getInstance()
+                    .getLogger()
+                    .log(Level.WARNING, "CookingAllocator at {0} missing output baseline, aborting state", loc);
+            recipeCache.remove(loc);
+            baselineCache.remove(loc);
+            runningCache.remove(loc);
+            clearState(loc);
+            return false;
+        }
         for (Map.Entry<ItemKey, Long> entry : recipe.getOutputAmounts().keyEntrySet()) {
             long current = getItemAmount(targetMenu, entry.getKey().getItemStack());
             long start = baseline.getOrDefault(entry.getKey(), 0L);
@@ -437,11 +556,17 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
 
         IStorage targetStorage = ItemUtils.getStorage(target, false, false);
         if (targetStorage == null) return new ItemStorage();
+        BlockMenu targetMenu = StorageCacheUtils.getMenu(target.getLocation());
         ItemRequest[] requests = ItemUtils.createRequests(recipe.getOutputAmounts());
         ItemStorage taken = targetStorage.takeItem(requests);
         if (!taken.contains(requests)) {
-            ItemHashMap<Long> toReturn = new ItemHashMap<>(taken.getStorageUnsafe());
-            targetStorage.pushItem(toReturn);
+            if (targetMenu != null) {
+                returnTakenToTarget(target, targetMenu, targetStorage, taken);
+            } else {
+                ItemHashMap<Long> toReturn = new ItemHashMap<>(taken.getStorageUnsafe());
+                ItemUtils.trim(toReturn);
+                dropItemMap(target, toReturn);
+            }
             return new ItemStorage();
         }
         recipeCache.remove(loc);

@@ -57,9 +57,6 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
         IStorage networkStorage = info.getStorage();
         ItemStack setting = blockMenu.getItemInSlot(getSettingSlot());
         if (setting == null || setting.getType().isAir()) return;
-        if (!InvUtils.fits(
-                blockMenu.getInventory(), SlimeAEItems.ME_ITEM_STORAGE_COMPONENT_1K, getMeStorageCellOutputSlots()))
-            return;
         if (SlimefunUtils.isItemSimilar(setting, MenuItems.INPUT_MODE, true, false)) {
             for (int slot : getMeStorageCellInputSlots()) {
                 ItemStack itemStack = blockMenu.getItemInSlot(slot);
@@ -69,7 +66,7 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
                     if (meStorageCellCache.getStorageUnsafe().isEmpty()) {
                         blockMenu.replaceExistingItem(slot, null);
                         MEItemStorageCell.updateLore(itemStack);
-                        blockMenu.pushItem(itemStack, getMeStorageCellOutputSlots());
+                        pushToOutputOrRestore(blockMenu, slot, itemStack);
                         return;
                     }
 
@@ -110,7 +107,7 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
 
                     if (quantumCache.getItemStack() == null || quantumCache.getAmount() <= 0) {
                         blockMenu.replaceExistingItem(slot, null);
-                        blockMenu.pushItem(itemStack, getMeStorageCellOutputSlots());
+                        pushToOutputOrRestore(blockMenu, slot, itemStack);
                         return;
                     }
 
@@ -145,7 +142,7 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
                 if (meStorageCellCache.getStored() >= meStorageCellCache.getSize()) {
                     blockMenu.replaceExistingItem(slot, null);
                     MEItemStorageCell.updateLore(itemStack);
-                    blockMenu.pushItem(itemStack, getMeStorageCellOutputSlots());
+                    pushToOutputOrRestore(blockMenu, slot, itemStack);
                     return;
                 }
 
@@ -187,7 +184,7 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
 
                 if (quantumCache.getItemStack() == null || quantumCache.getAmount() >= QuantumCacheUtils.getLimit(quantumCache)) {
                     blockMenu.replaceExistingItem(slot, null);
-                    blockMenu.pushItem(itemStack, getMeStorageCellOutputSlots());
+                    pushToOutputOrRestore(blockMenu, slot, itemStack);
                     return;
                 }
 
@@ -209,6 +206,16 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
             }
         }
         if (changed) blockMenu.markDirty();
+    }
+
+    /**
+     * 将元件/量子存储推入输出槽；输出槽放不下时把剩余量放回原输入槽，避免物品直接消失。
+     */
+    private void pushToOutputOrRestore(@Nonnull BlockMenu blockMenu, int sourceSlot, @Nonnull ItemStack itemStack) {
+        ItemStack leftover = blockMenu.pushItem(itemStack, getMeStorageCellOutputSlots());
+        if (leftover != null && !leftover.getType().isAir() && leftover.getAmount() > 0) {
+            blockMenu.replaceExistingItem(sourceSlot, leftover);
+        }
     }
 
     public MEIOPort(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {

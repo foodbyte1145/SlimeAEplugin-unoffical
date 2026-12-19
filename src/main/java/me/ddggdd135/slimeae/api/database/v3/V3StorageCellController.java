@@ -5,9 +5,17 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.*;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.MEStorageCellStorageData;
@@ -18,11 +26,26 @@ public class V3StorageCellController {
     private final ConnectionManager connMgr;
     private final ItemKeyTplIdBridge bridge;
     private final DirtyTracker dirtyTracker;
+    private final ExecutorService templateExecutor;
+    private final ConcurrentLinkedQueue<PendingDirty> pendingDirty = new ConcurrentLinkedQueue<>();
+    private final AtomicBoolean drainScheduled = new AtomicBoolean(false);
+
+    private record PendingDirty(
+            UUID cellUuid,
+            ItemKey key,
+            @Nullable ItemStack originalItem,
+            long finalAmount,
+            long sequence) {}
 
     public V3StorageCellController(ConnectionManager connMgr, ItemKeyTplIdBridge bridge, DirtyTracker dirtyTracker) {
         this.connMgr = connMgr;
         this.bridge = bridge;
         this.dirtyTracker = dirtyTracker;
+        this.templateExecutor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "SlimeAE-TemplateResolver");
+            t.setDaemon(true);
+            return t;
+        });
     }
 
     public MEStorageCellStorageData loadData(@Nonnull ItemStack itemStack) {
@@ -59,8 +82,7 @@ public class V3StorageCellController {
 
     public void markDirty(
             @Nonnull MEStorageCellStorageData data, @Nonnull ItemKey key, long finalAmount, long sequence) {
-        long tplId = bridge.getOrResolve(key);
-        dirtyTracker.record(data.getUuid(), tplId, finalAmount, finalAmount > 0 ? 'P' : 'R', sequence);
+        recordOrEnqueue(data.getUuid(), key, null, finalAmount, sequence);
     }
 
     /**
@@ -72,8 +94,7 @@ public class V3StorageCellController {
             @Nonnull org.bukkit.inventory.ItemStack originalItem,
             long finalAmount,
             long sequence) {
-        long tplId = bridge.getOrResolve(key, originalItem);
-        dirtyTracker.record(data.getUuid(), tplId, finalAmount, finalAmount > 0 ? 'P' : 'R', sequence);
+        recordOrEnqueue(data.getUuid(), key, originalItem, finalAmount, sequence);
     }
 
     public void markDirtyBatch(
@@ -85,8 +106,7 @@ public class V3StorageCellController {
             @Nonnull MEStorageCellStorageData data, @Nonnull List<Map.Entry<ItemKey, Long>> entries, long sequence) {
         UUID cellUUID = data.getUuid();
         for (Map.Entry<ItemKey, Long> entry : entries) {
-            long tplId = bridge.getOrResolve(entry.getKey());
-            dirtyTracker.record(cellUUID, tplId, entry.getValue(), entry.getValue() > 0 ? 'P' : 'R', sequence);
+            recordOrEnqueue(cellUUID, entry.getKey(), null, entry.getValue(), sequence);
         }
     }
 
@@ -94,9 +114,87 @@ public class V3StorageCellController {
         ItemHashMap<Long> storages = data.getStorage();
         UUID cellUUID = data.getUuid();
         for (Map.Entry<ItemKey, Long> entry : storages.keyEntrySet()) {
-            long tplId = bridge.getOrResolve(entry.getKey());
-            dirtyTracker.record(cellUUID, tplId, entry.getValue(), 'P');
+            recordOrEnqueue(cellUUID, entry.getKey(), null, entry.getValue(), data.nextDirtySequence());
         }
+    }
+
+    /**
+     * 模板 tplId 已在内存缓存中时立即记录脏数据；未命中时把 registry 查库/注册放入单线程异步队列，
+     * 避免在存储元件读写锁与主线程 GUI 路径上同步执行 JDBC。
+     */
+    private void recordOrEnqueue(
+            @Nonnull UUID cellUuid,
+            @Nonnull ItemKey key,
+            @Nullable ItemStack originalItem,
+            long finalAmount,
+            long sequence) {
+        Long cachedTplId = bridge.getCachedTplId(key);
+        if (cachedTplId != null) {
+            dirtyTracker.record(cellUuid, cachedTplId, finalAmount, finalAmount > 0 ? 'P' : 'R', sequence);
+            return;
+        }
+        PendingDirty pending = new PendingDirty(
+                cellUuid,
+                key,
+                originalItem != null ? originalItem.clone() : null,
+                finalAmount,
+                sequence);
+        pendingDirty.add(pending);
+        scheduleDrain();
+    }
+
+    private void scheduleDrain() {
+        if (drainScheduled.compareAndSet(false, true)) {
+            try {
+                templateExecutor.execute(this::drainQueue);
+            } catch (RejectedExecutionException e) {
+                drainScheduled.set(false);
+            }
+        }
+    }
+
+    private void drainQueue() {
+        try {
+            PendingDirty pending;
+            while ((pending = pendingDirty.poll()) != null) {
+                resolvePending(pending);
+            }
+        } finally {
+            drainScheduled.set(false);
+            if (!pendingDirty.isEmpty()) scheduleDrain();
+        }
+    }
+
+    private void resolvePending(@Nonnull PendingDirty pending) {
+        try {
+            long tplId = pending.originalItem() != null
+                    ? bridge.getOrResolve(pending.key(), pending.originalItem())
+                    : bridge.getOrResolve(pending.key());
+            dirtyTracker.record(
+                    pending.cellUuid(),
+                    tplId,
+                    pending.finalAmount(),
+                    pending.finalAmount() > 0 ? 'P' : 'R',
+                    pending.sequence());
+        } catch (Exception e) {
+            logger.log(Level.SEVERE, "Failed to resolve item template for dirty journal entry", e);
+        }
+    }
+
+    /** 在 journal flush / 关闭前等待异步模板注册队列排空，避免已完成的存储变更未进入日志。 */
+    public void flushPendingDirty() {
+        if (pendingDirty.isEmpty() && !drainScheduled.get()) return;
+        try {
+            Future<?> future = templateExecutor.submit(this::drainQueue);
+            future.get(15, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            logger.log(Level.WARNING, "Failed to flush pending template dirty queue: " + e.getMessage(), e);
+        }
+    }
+
+    public void shutdown() {
+        flushPendingDirty();
+        templateExecutor.shutdownNow();
     }
 
     public void delete(@Nonnull MEStorageCellStorageData data) {

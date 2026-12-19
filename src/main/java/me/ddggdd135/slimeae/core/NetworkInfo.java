@@ -76,6 +76,7 @@ public class NetworkInfo implements IDisposable {
     private volatile boolean needsStorageUpdate = false;
     private volatile boolean needsRecipeUpdate = false;
     private volatile String autoCraftingMenuSignature = "";
+    private volatile boolean restoreAttempted = false;
     private final AtomicInteger controllerUnavailableTicks = new AtomicInteger();
 
     private volatile int parallelProcessorCount = 0;
@@ -221,12 +222,13 @@ public class NetworkInfo implements IDisposable {
             }
         }
 
-        for (AutoCraftingTask task : autoCraftingTasks) {
+        List<AutoCraftingTask> tasks = new ArrayList<>(autoCraftingTasks);
+        for (AutoCraftingTask task : tasks) {
             task.suspend();
         }
 
-        for (AutoCraftingTask task : autoCraftingTasks) {
-            task.dispose();
+        for (AutoCraftingTask task : tasks) {
+            task.discardSuspended();
         }
 
         updateTempStorage();
@@ -244,6 +246,14 @@ public class NetworkInfo implements IDisposable {
 
     public boolean isDisposed() {
         return disposed;
+    }
+
+    public boolean isRestoreAttempted() {
+        return restoreAttempted;
+    }
+
+    public void setRestoreAttempted(boolean restoreAttempted) {
+        this.restoreAttempted = restoreAttempted;
     }
 
     public boolean needsChildrenUpdate() {
@@ -640,7 +650,16 @@ public class NetworkInfo implements IDisposable {
             ItemHashMap<Long> items = tempStorage
                     .takeItem(new ItemRequest(key, Integer.MAX_VALUE))
                     .getStorageUnsafe();
-            storage.pushItem(items);
+            try {
+                storage.pushItem(items);
+            } catch (RuntimeException | Error e) {
+                // 推入网络存储中途异常时，未成功推入的剩余物品必须放回 tempStorage，避免丢失
+                tempStorage.addItem(items, true);
+                SlimeAEPlugin.getInstance()
+                        .getLogger()
+                        .log(java.util.logging.Level.SEVERE, "Failed to push temp storage items into network storage", e);
+                return;
+            }
             ItemUtils.trim(items);
             tempStorage.addItem(items, true);
         }

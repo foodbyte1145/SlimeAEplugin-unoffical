@@ -198,14 +198,16 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
         for (int i = 0; i < getCraftSlots().length; i++) {
             ItemStack itemStack = blockMenu.getItemInSlot(getCraftSlots()[i]);
             if (itemStack == null || itemStack.getType().isAir()) continue;
-            if (input.length > i) itemStack.setAmount(itemStack.getAmount() - input[i].getAmount());
-            else {
+            if (i >= input.length) {
                 itemStack.setAmount(itemStack.getAmount() - 1);
                 continue;
             }
+            ItemStack needed = input[i];
+            if (needed == null || needed.getType().isAir()) continue;
+            itemStack.setAmount(itemStack.getAmount() - needed.getAmount());
             if (itemStack.getAmount() == 0) {
                 ItemStack[] gotten = networkStorage
-                        .takeItem(new ItemRequest(new ItemKey(input[i]), input[i].getAmount()))
+                        .takeItem(new ItemRequest(new ItemKey(needed), needed.getAmount()))
                         .toItemStacks();
                 if (gotten.length != 0) itemStack.setAmount(gotten[0].getAmount());
             }

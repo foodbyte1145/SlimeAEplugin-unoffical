@@ -17,4 +17,7 @@ public interface IMERealCraftDevice extends IMECraftDevice {
 
     @Nonnull
     ItemStorage finishCrafting(@Nonnull Block block);
+
+    /** 取消正在进行的合成任务：清理设备侧占用状态，不销毁设备容器内已放入的物品。 */
+    default void cancelCrafting(@Nonnull Block block) {}
 }

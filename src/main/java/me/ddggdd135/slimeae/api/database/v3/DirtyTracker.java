@@ -95,7 +95,8 @@ public class DirtyTracker {
 
     private static DirtyEntry newerEntry(DirtyEntry a, DirtyEntry b) {
         if (a.sequence() != b.sequence()) return a.sequence() > b.sequence() ? a : b;
-        return a.timestamp() >= b.timestamp() ? a : b;
+        // 同 sequence（同批多次更新同一 key）时保留较新的 b，避免旧中间值覆盖最终数量
+        return a.timestamp() > b.timestamp() ? a : b;
     }
 
     private List<JournalRow> toJournalRows(Map<UUID, Map<Long, DirtyEntry>> data) {

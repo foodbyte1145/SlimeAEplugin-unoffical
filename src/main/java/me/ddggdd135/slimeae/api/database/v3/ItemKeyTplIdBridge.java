@@ -34,6 +34,11 @@ public class ItemKeyTplIdBridge {
         this.registry = registry;
     }
 
+    /** 仅查内存缓存，不触发注册/查库；供异步注册队列快速判断使用。 */
+    @Nullable public Long getCachedTplId(@Nonnull ItemKey itemKey) {
+        return keyToTplId.get(itemKey);
+    }
+
     /** 取 ItemKey 对应的 tplId，不存在则注册。注册在锁内完成，避免并发重复注册。 */
     public long getOrResolve(@Nonnull ItemKey itemKey) {
         Long cached = keyToTplId.get(itemKey);

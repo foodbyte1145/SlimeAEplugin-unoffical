@@ -85,10 +85,16 @@ public class JournalWriter {
     }
 
     private void rollbackCellRows(UUID cellUUID, List<JournalRow> rows) {
+        boolean restoreDelete = false;
         for (JournalRow row : rows) {
             if (row.tplId() != null) {
                 dirtyTracker.record(cellUUID, row.tplId(), row.newAmount() != null ? row.newAmount() : 0, row.op());
+            } else if (row.op() == 'D') {
+                restoreDelete = true;
             }
+        }
+        if (restoreDelete) {
+            dirtyTracker.recordDeleteCell(cellUUID);
         }
     }
 
@@ -134,8 +140,9 @@ public class JournalWriter {
             ps.setString(1, expected);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
-                    logger.warning("Found cell belonging to a different server: " + rs.getString(1));
-                    return true;
+                    logger.severe("Found cell belonging to a different server: " + rs.getString(1)
+                            + "; aborting journal flush to prevent cross-server data corruption.");
+                    return false;
                 }
             }
         } catch (SQLException e) {

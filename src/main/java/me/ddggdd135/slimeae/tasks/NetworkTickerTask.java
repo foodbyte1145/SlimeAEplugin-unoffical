@@ -91,8 +91,10 @@ public class NetworkTickerTask implements Runnable {
                         info.clearDirtyFlags();
                     }
 
-                    // 任务恢复与网络构造解耦，保持原有 160 tick 节奏
-                    if (tick % 160 == 0) {
+                    // 任务恢复与网络构造解耦，保持原有 160 tick 节奏；每个网络对象只查一次挂起任务，
+                    // 避免在同一条主线程 tick 上反复同步执行 SQL 查询
+                    if (tick % 160 == 0 && !info.isRestoreAttempted()) {
+                        info.setRestoreAttempted(true);
                         CraftTaskPersistence persistence = SlimeAEPlugin.getCraftTaskPersistence();
                         if (persistence != null) {
                             try {

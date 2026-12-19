@@ -4,7 +4,15 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.annotation.Nonnull;
@@ -19,10 +27,18 @@ public class V3FilterController {
     private static final Logger logger = Logger.getLogger("SlimeAE-V3Filter");
     private final ConnectionManager connMgr;
     private final DDLProvider ddl;
+    private final ExecutorService saveExecutor;
+    private final Map<UUID, MEStorageCellFilterData> pendingSaves = new ConcurrentHashMap<>();
+    private final AtomicBoolean saveScheduled = new AtomicBoolean(false);
 
     public V3FilterController(ConnectionManager connMgr, DDLProvider ddl) {
         this.connMgr = connMgr;
         this.ddl = ddl;
+        this.saveExecutor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "SlimeAE-FilterSave");
+            t.setDaemon(true);
+            return t;
+        });
     }
 
     public MEStorageCellFilterData loadData(@Nonnull ItemStack itemStack) {
@@ -50,7 +66,47 @@ public class V3FilterController {
     }
 
     public void markDirty(@Nonnull MEStorageCellFilterData data) {
-        saveMeta(data);
+        pendingSaves.put(data.getUuid(), data);
+        scheduleSave();
+    }
+
+    private void scheduleSave() {
+        if (saveScheduled.compareAndSet(false, true)) {
+            try {
+                saveExecutor.execute(this::drainSaves);
+            } catch (RejectedExecutionException e) {
+                saveScheduled.set(false);
+            }
+        }
+    }
+
+    private void drainSaves() {
+        try {
+            for (Map.Entry<UUID, MEStorageCellFilterData> entry : pendingSaves.entrySet()) {
+                if (pendingSaves.remove(entry.getKey(), entry.getValue())) {
+                    saveMeta(entry.getValue());
+                }
+            }
+        } finally {
+            saveScheduled.set(false);
+            if (!pendingSaves.isEmpty()) scheduleSave();
+        }
+    }
+
+    /** 等待异步过滤器保存队列全部完成（journal/关服前调用）。 */
+    public void flush() {
+        if (pendingSaves.isEmpty() && !saveScheduled.get()) return;
+        try {
+            Future<?> future = saveExecutor.submit(this::drainSaves);
+            future.get(15, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            logger.log(Level.WARNING, "Failed to flush pending filter saves: " + e.getMessage(), e);
+        }
+    }
+
+    public void shutdown() {
+        flush();
+        saveExecutor.shutdownNow();
     }
 
     public void delete(@Nonnull MEStorageCellFilterData data) {

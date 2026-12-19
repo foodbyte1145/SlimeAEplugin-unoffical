@@ -114,6 +114,8 @@ public class V3DatabaseManager {
     }
 
     public void saveAllAsync() {
+        storageController.flushPendingDirty();
+        filterController.flush();
         journalWriter.flush();
         long count = flushCounter.incrementAndGet();
         if (storageConfig.getCheckpointThreshold() > 0 && count % storageConfig.getCheckpointThreshold() == 0) {
@@ -138,8 +140,12 @@ public class V3DatabaseManager {
             } catch (InterruptedException ignored) {
             }
         }
+        storageController.flushPendingDirty();
+        filterController.flush();
         journalWriter.flush();
         checkpointTask.doCheckpoint();
+        storageController.shutdown();
+        filterController.shutdown();
         reskinController.shutdown();
         connMgr.shutdown();
         logger.info("V3 database manager shut down");

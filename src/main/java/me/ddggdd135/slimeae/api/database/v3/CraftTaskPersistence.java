@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.util.*;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
@@ -114,7 +115,7 @@ public class CraftTaskPersistence {
                     + "steps_data=VALUES(steps_data), deps_data=VALUES(deps_data), "
                     + "completed_idx=VALUES(completed_idx), storage_data=VALUES(storage_data), "
                     + "global_fail=VALUES(global_fail), cancel_fail=VALUES(cancel_fail), "
-                    + "is_cancelling=VALUES(is_cancelling), suspended_at=VALUES(suspended_at)";
+                    + "is_cancelling=VALUES(is_cancelling), is_suspended=0, suspended_at=VALUES(suspended_at)";
         } else {
             upsert = "INSERT INTO ae_v3_craft_tasks "
                     + "(task_id, controller_world, controller_x, controller_y, controller_z, "
@@ -126,7 +127,7 @@ public class CraftTaskPersistence {
                     + "steps_data=excluded.steps_data, deps_data=excluded.deps_data, "
                     + "completed_idx=excluded.completed_idx, storage_data=excluded.storage_data, "
                     + "global_fail=excluded.global_fail, cancel_fail=excluded.cancel_fail, "
-                    + "is_cancelling=excluded.is_cancelling, suspended_at=excluded.suspended_at";
+                    + "is_cancelling=excluded.is_cancelling, is_suspended=0, suspended_at=excluded.suspended_at";
         }
         executeTaskSave(task, upsert);
     }
@@ -162,25 +163,50 @@ public class CraftTaskPersistence {
     }
 
     private void executeTaskSave(AutoCraftingTask task, String sql) {
+        Location ctrl = task.getNetworkInfo().getController();
+        byte[] recipeData;
+        long count;
+        byte[] stepsData;
+        byte[] depsData;
+        String completedIdx;
+        byte[] storageData;
+        int globalFail;
+        int cancelFail;
+        int cancelling;
+        long createdAt;
+        // 在任务锁内做一致快照，避免与异步 ticker 的 moveNext 修改步骤/存储交错导致存档撕裂；
+        // 实际 JDBC 写入留在锁外，避免阻塞 ticker。
+        synchronized (task) {
+            List<CraftStep> steps = task.getCraftingSteps();
+            recipeData = CraftTaskSerializer.serializeRecipe(task.getRecipe());
+            count = task.getCount();
+            stepsData = CraftTaskSerializer.serializeSteps(steps);
+            depsData = CraftTaskSerializer.serializeDeps(task.getStepDependencies(), steps);
+            completedIdx = CraftTaskSerializer.serializeCompletedSteps(task.getCompletedSteps(), steps);
+            storageData = CraftTaskSerializer.serializeStorage(task.getStorage());
+            globalFail = task.getGlobalFailTimes();
+            cancelFail = task.getCancelFailTimes();
+            cancelling = task.isCancelling() ? 1 : 0;
+            createdAt = task.getCreatedAt();
+        }
+
         try (Connection conn = connMgr.getWriteConnection();
                 PreparedStatement ps = conn.prepareStatement(sql)) {
-            Location ctrl = task.getNetworkInfo().getController();
             ps.setString(1, task.getTaskId().toString());
             ps.setString(2, ctrl.getWorld().getName());
             ps.setInt(3, ctrl.getBlockX());
             ps.setInt(4, ctrl.getBlockY());
             ps.setInt(5, ctrl.getBlockZ());
-            ps.setBytes(6, CraftTaskSerializer.serializeRecipe(task.getRecipe()));
-            ps.setLong(7, task.getCount());
-            ps.setBytes(8, CraftTaskSerializer.serializeSteps(task.getCraftingSteps()));
-            ps.setBytes(9, CraftTaskSerializer.serializeDeps(task.getStepDependencies(), task.getCraftingSteps()));
-            ps.setString(
-                    10, CraftTaskSerializer.serializeCompletedSteps(task.getCompletedSteps(), task.getCraftingSteps()));
-            ps.setBytes(11, CraftTaskSerializer.serializeStorage(task.getStorage()));
-            ps.setInt(12, task.getGlobalFailTimes());
-            ps.setInt(13, task.getCancelFailTimes());
-            ps.setInt(14, task.isCancelling() ? 1 : 0);
-            ps.setLong(15, task.getCreatedAt());
+            ps.setBytes(6, recipeData);
+            ps.setLong(7, count);
+            ps.setBytes(8, stepsData);
+            ps.setBytes(9, depsData);
+            ps.setString(10, completedIdx);
+            ps.setBytes(11, storageData);
+            ps.setInt(12, globalFail);
+            ps.setInt(13, cancelFail);
+            ps.setInt(14, cancelling);
+            ps.setLong(15, createdAt);
             ps.setLong(16, System.currentTimeMillis());
             ps.executeUpdate();
         } catch (SQLException e) {
@@ -291,12 +317,10 @@ public class CraftTaskPersistence {
                     Set<Location> toRemove = new HashSet<>();
                     for (Location deviceLoc : step.getRunningDevices()) {
                         if (!deviceLoc.isChunkLoaded()) {
-                            ItemHashMap<Long> refund = new ItemHashMap<>();
-                            for (Map.Entry<ItemKey, Long> entry :
-                                    step.getRecipe().getInputAmounts().keyEntrySet()) {
-                                refund.putKey(entry.getKey(), entry.getValue());
-                            }
-                            storage.addItem(refund);
+                            // 目标机器所在区块未加载，原料仍在机器容器内；此时退还网络会与机器内原料形成复制，
+                            // 仅解除任务对未加载设备的跟踪并告警，物品保留在目标机器中。
+                            logger.warning("Restored task " + rec.taskId
+                                    + " stopped tracking unloaded device at " + deviceLoc + " without refund");
                             toRemove.add(deviceLoc);
                         }
                     }
@@ -358,22 +382,70 @@ public class CraftTaskPersistence {
 
     public void cleanupExpired(long maxAgeMs) {
         long cutoff = System.currentTimeMillis() - maxAgeMs;
-        try (Connection conn = connMgr.getWriteConnection();
+        List<TaskRecord> expired = new ArrayList<>();
+        try (Connection conn = connMgr.getReadConnection();
                 PreparedStatement ps = conn.prepareStatement(
-                        "DELETE FROM ae_v3_craft_tasks WHERE suspended_at < ? AND suspended_at > 0")) {
+                        "SELECT task_id, controller_world, controller_x, controller_y, controller_z, storage_data "
+                                + "FROM ae_v3_craft_tasks WHERE suspended_at < ? AND suspended_at > 0")) {
             ps.setLong(1, cutoff);
-            int deleted = ps.executeUpdate();
-            if (deleted > 0) {
-                logger.info("Cleaned up " + deleted + " expired suspended craft tasks");
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    TaskRecord rec = new TaskRecord();
+                    rec.taskId = UUID.fromString(rs.getString("task_id"));
+                    rec.controllerWorld = rs.getString("controller_world");
+                    rec.controllerX = rs.getInt("controller_x");
+                    rec.controllerY = rs.getInt("controller_y");
+                    rec.controllerZ = rs.getInt("controller_z");
+                    rec.storageData = rs.getBytes("storage_data");
+                    expired.add(rec);
+                }
             }
         } catch (SQLException e) {
-            logger.log(Level.WARNING, "Failed to cleanup expired tasks", e);
+            logger.log(Level.WARNING, "Failed to query expired craft tasks", e);
+            return;
+        }
+
+        int deleted = 0;
+        for (TaskRecord rec : expired) {
+            NetworkInfo info = findNetworkForRecord(rec);
+            if (info == null) {
+                logger.warning("Keeping expired craft task " + rec.taskId
+                        + " because its controller network is unavailable; materials remain in suspended record");
+                continue;
+            }
+            if (!returnMaterialsFromRecord(rec, info)) {
+                logger.warning("Keeping expired craft task " + rec.taskId
+                        + " because materials could not be returned safely");
+                continue;
+            }
+            delete(rec.taskId);
+            deleted++;
+        }
+        if (deleted > 0) {
+            logger.info("Cleaned up " + deleted + " expired suspended craft tasks with material refund");
         }
     }
 
-    private void returnMaterialsFromRecord(TaskRecord rec, NetworkInfo info) {
+    @Nullable private NetworkInfo findNetworkForRecord(TaskRecord rec) {
+        if (rec.controllerWorld == null) return null;
+        for (NetworkInfo info : SlimeAEPlugin.getNetworkData().AllNetworkData) {
+            if (info.isDisposed()) continue;
+            Location ctrl = info.getController();
+            if (ctrl.getWorld() == null || ctrl.getWorld().getName() == null) continue;
+            if (ctrl.getWorld().getName().equals(rec.controllerWorld)
+                    && ctrl.getBlockX() == rec.controllerX
+                    && ctrl.getBlockY() == rec.controllerY
+                    && ctrl.getBlockZ() == rec.controllerZ) {
+                return info;
+            }
+        }
+        return null;
+    }
+
+    private boolean returnMaterialsFromRecord(TaskRecord rec, NetworkInfo info) {
         try {
             ItemStorage storage = CraftTaskSerializer.deserializeStorage(rec.storageData);
+            if (storage == null) return false;
             ItemHashMap<Long> toReturn = new ItemHashMap<>(storage.getStorageUnsafe());
             StorageCollection currentStorage = info.getStorage();
             currentStorage.clearNotIncluded();
@@ -386,13 +458,19 @@ public class CraftTaskPersistence {
                 }
             }
             currentStorage.invalidateStorageCache();
+            return true;
         } catch (Exception e) {
             logger.log(Level.SEVERE, "Failed to return materials for task " + rec.taskId, e);
+            return false;
         }
     }
 
     private static class TaskRecord {
         UUID taskId;
+        String controllerWorld;
+        int controllerX;
+        int controllerY;
+        int controllerZ;
         byte[] recipeData;
         long taskCount;
         byte[] stepsData;

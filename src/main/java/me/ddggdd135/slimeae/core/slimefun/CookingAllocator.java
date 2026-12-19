@@ -577,6 +577,15 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
     }
 
     @Override
+    public void cancelCrafting(@Nonnull Block block) {
+        Location loc = block.getLocation();
+        recipeCache.remove(loc);
+        baselineCache.remove(loc);
+        runningCache.remove(loc);
+        clearState(loc);
+    }
+
+    @Override
     public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
 
     @Override

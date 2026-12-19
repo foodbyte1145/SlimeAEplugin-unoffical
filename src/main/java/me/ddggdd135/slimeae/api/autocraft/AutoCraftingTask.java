@@ -1,5 +1,6 @@
 package me.ddggdd135.slimeae.api.autocraft;
 
+import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
@@ -325,6 +326,19 @@ public class AutoCraftingTask implements IDisposable {
         }
 
         info.removeAutoCraftingTask(this);
+    }
+
+    /**
+     * 已通过 suspend() 写入挂起记录后，仅释放内存对象与菜单，
+     * 不删除挂起记录、也不把挂起记录里保存的 task storage 再次退回网络（否则形成复制）。
+     */
+    public synchronized void discardSuspended() {
+        if (taskState == TaskState.DISPOSED) return;
+        taskState = TaskState.DISPOSED;
+        AutoCraftingTaskDisposingEvent e = new AutoCraftingTaskDisposingEvent(this);
+        Bukkit.getPluginManager().callEvent(e);
+        info.removeAutoCraftingTask(this);
+        Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> menu.getInventory().close());
     }
 
     /**
@@ -739,17 +753,34 @@ public class AutoCraftingTask implements IDisposable {
         cancelFailTimes++;
         if (cancelFailTimes >= 64) {
             for (CraftStep step : craftingSteps) {
-                if (step.getRunning() > 0) {
+                if (step.getRunning() > 0 || !step.getRunningDevices().isEmpty()) {
                     CraftingRecipe nextRecipe = step.getRecipe();
-                    int remaining = step.getRunning();
-                    ItemHashMap<Long> refund = new ItemHashMap<>();
-                    for (Map.Entry<ItemKey, Long> entry :
-                            nextRecipe.getInputAmounts().keyEntrySet()) {
-                        refund.putKey(entry.getKey(), entry.getValue() * remaining);
-                    }
-                    storage.addItem(refund);
-                    for (Location loc : new HashSet<>(step.getRunningDevices())) {
-                        step.removeRunningDevice(loc);
+                    if (nextRecipe.getCraftType().isProcess()) {
+                        // 真实机器内仍持有原料，不能退款（否则与机器内原料/产物形成复制）；
+                        // 仅解除任务对设备的占用并清理分配器状态，物品保留在目标机器中。
+                        for (Location loc : new HashSet<>(step.getRunningDevices())) {
+                            SlimefunBlockData blockData = StorageCacheUtils.getBlock(loc);
+                            if (blockData != null) {
+                                SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
+                                if (sfItem instanceof IMERealCraftDevice device) {
+                                    device.cancelCrafting(loc.getBlock());
+                                }
+                            }
+                            step.removeRunningDevice(loc);
+                        }
+                    } else {
+                        int remaining = step.getRunning();
+                        if (remaining > 0) {
+                            ItemHashMap<Long> refund = new ItemHashMap<>();
+                            for (Map.Entry<ItemKey, Long> entry :
+                                    nextRecipe.getInputAmounts().keyEntrySet()) {
+                                refund.putKey(entry.getKey(), entry.getValue() * remaining);
+                            }
+                            storage.addItem(refund);
+                        }
+                        for (Location loc : new HashSet<>(step.getRunningDevices())) {
+                            step.removeRunningDevice(loc);
+                        }
                     }
                 }
             }
@@ -1090,6 +1121,19 @@ public class AutoCraftingTask implements IDisposable {
                 storage.addItem(refund);
                 step.setVirtualRunning(0);
                 step.setVirtualProcess(0);
+            }
+            if (!step.getRunningDevices().isEmpty() && step.getRecipe().getCraftType().isProcess()) {
+                // 真实设备仍在运行时取消任务：只清理分配器状态，不退还机器内原料，避免复制
+                for (Location loc : new HashSet<>(step.getRunningDevices())) {
+                    SlimefunBlockData blockData = StorageCacheUtils.getBlock(loc);
+                    if (blockData != null) {
+                        SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
+                        if (sfItem instanceof IMERealCraftDevice device) {
+                            device.cancelCrafting(loc.getBlock());
+                        }
+                    }
+                    step.removeRunningDevice(loc);
+                }
             }
         }
 

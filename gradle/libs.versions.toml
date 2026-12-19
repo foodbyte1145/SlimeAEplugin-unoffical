@@ -8,7 +8,7 @@
 paper-api = "1.20.1-R0.1-SNAPSHOT"
 slimefun4 = "2025.1.2"
 gugu-slimefun-lib = "3e58618ecc"
-guizhan-lib-plugin = "2.3.0"
+guizhan-lib-plugin = "2.5.0"
 
 # Tools etc.
 bstats = "3.1.0"

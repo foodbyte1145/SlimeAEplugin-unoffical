@@ -2,6 +2,7 @@ package me.ddggdd135.slimeae.api.events;
 
 import javax.annotation.Nonnull;
 import me.ddggdd135.slimeae.api.enums.AETaskType;
+import org.bukkit.Bukkit;
 import org.bukkit.event.Event;
 import org.bukkit.event.HandlerList;
 
@@ -10,7 +11,8 @@ public class AEPostTaskEvent extends Event {
     private AETaskType taskType;
 
     public AEPostTaskEvent(@Nonnull AETaskType taskType) {
-        super(true);
+        // 与 AEPreTaskEvent 一致：主线程任务为同步事件，数据保存等异步任务为异步事件
+        super(!Bukkit.isPrimaryThread());
         this.taskType = taskType;
     }
 

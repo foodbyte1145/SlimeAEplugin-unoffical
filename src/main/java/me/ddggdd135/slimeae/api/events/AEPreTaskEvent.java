@@ -3,6 +3,7 @@ package me.ddggdd135.slimeae.api.events;
 import javax.annotation.Nonnull;
 import me.ddggdd135.slimeae.api.enums.AETaskType;
 import org.bukkit.event.Cancellable;
+import org.bukkit.Bukkit;
 import org.bukkit.event.Event;
 import org.bukkit.event.HandlerList;
 
@@ -12,7 +13,9 @@ public class AEPreTaskEvent extends Event implements Cancellable {
     private AETaskType taskType;
 
     public AEPreTaskEvent(@Nonnull AETaskType taskType) {
-        super(true);
+        // 网络任务在主线程触发、数据保存任务在异步线程触发：按当前线程动态标记，
+        // 避免 Paper 的 "may only be triggered asynchronously" 校验拒绝主线程触发
+        super(!Bukkit.isPrimaryThread());
         this.taskType = taskType;
     }
 

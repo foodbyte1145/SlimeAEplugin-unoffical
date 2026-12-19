@@ -40,7 +40,7 @@ dependencies {
     // System-scoped local JARs（蓬松/网络拓展/末地科技/星系/黑曜石/异域花园/逻辑/乱序）
     compileOnly(fileTree(mapOf("dir" to "lib", "include" to listOf("*.jar"))))
 
-    testImplementation(platform("org.junit:junit-bom:5.10.2"))
+    testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

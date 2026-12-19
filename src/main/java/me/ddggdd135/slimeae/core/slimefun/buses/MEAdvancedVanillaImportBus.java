@@ -15,7 +15,7 @@ public class MEAdvancedVanillaImportBus extends MEAdvancedImportBus {
 
     @Override
     public boolean isSynchronized() {
-        return true;
+        return false;
     }
 
     public MEAdvancedVanillaImportBus(

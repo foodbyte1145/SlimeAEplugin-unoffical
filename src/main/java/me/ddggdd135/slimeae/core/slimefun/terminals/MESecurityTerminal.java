@@ -88,7 +88,13 @@ public class MESecurityTerminal extends METerminal {
     @Override
     @OverridingMethodsMustInvokeSuper
     protected void tick(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
-        super.tick(block, item, data);
+        me.ddggdd135.slimeae.utils.ItemUtils.runOnMainThread(block, () -> tickOnMainThread(block, item, data));
+    }
+
+    @Override
+    protected void tickOnMainThread(
+            @Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
+        super.tickOnMainThread(block, item, data);
         BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
         if (blockMenu == null) return;
         ItemStack out = blockMenu.getItemInSlot(getTerminalOutputSlot());

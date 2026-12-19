@@ -28,7 +28,7 @@ public class MEChainedImportBus extends MEChainedBus {
 
     @Override
     public boolean isSynchronized() {
-        return true;
+        return false;
     }
 
     public MEChainedImportBus(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {

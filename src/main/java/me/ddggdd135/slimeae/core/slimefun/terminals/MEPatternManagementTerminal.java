@@ -74,6 +74,13 @@ public class MEPatternManagementTerminal extends METerminal {
 
     @Override
     protected void tick(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
+        me.ddggdd135.slimeae.utils.ItemUtils.runOnMainThread(block, () -> tickOnMainThread(block, item, data));
+    }
+
+    @Override
+    protected void tickOnMainThread(
+            @Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
+        super.tickOnMainThread(block, item, data);
         BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
         if (blockMenu == null) return;
         if (blockMenu.hasViewer()) updateGui(block);

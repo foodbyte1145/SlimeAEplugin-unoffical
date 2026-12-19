@@ -38,11 +38,15 @@ public class MECleaner extends TickingBlock implements IMEObject, InventoryBlock
 
     @Override
     public boolean isSynchronized() {
-        return true;
+        return false;
     }
 
     @Override
     protected void tick(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
+        me.ddggdd135.slimeae.utils.ItemUtils.runOnMainThread(block, () -> tickOnMainThread(block, item, data));
+    }
+
+    protected void tickOnMainThread(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
         updateGUI(block);
     }
 

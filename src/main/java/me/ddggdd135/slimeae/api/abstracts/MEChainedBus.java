@@ -63,6 +63,10 @@ public abstract class MEChainedBus extends MEBus {
 
     @Override
     protected void tick(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
+        ItemUtils.runOnMainThread(block, () -> tickOnMainThread(block, item, data));
+    }
+
+    protected void tickOnMainThread(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
         BlockMenu blockMenu = data.getBlockMenu();
         if (blockMenu == null) return;
         if (blockMenu.hasViewer()) updateGui(data);

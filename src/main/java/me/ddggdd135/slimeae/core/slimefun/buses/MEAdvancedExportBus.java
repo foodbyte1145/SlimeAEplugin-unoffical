@@ -66,7 +66,7 @@ public class MEAdvancedExportBus extends MEAdvancedBus implements ISettingSlotHo
 
     @Override
     public boolean isSynchronized() {
-        return true;
+        return false;
     }
 
     @Override

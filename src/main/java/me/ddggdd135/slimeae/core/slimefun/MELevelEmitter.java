@@ -48,11 +48,17 @@ public class MELevelEmitter extends TickingBlock implements IMEObject, Inventory
 
     @Override
     public boolean isSynchronized() {
-        return true;
+        return false;
     }
 
     @Override
     protected void tick(
+            @Nonnull Block block, @Nonnull SlimefunItem slimefunItem, @Nonnull SlimefunBlockData slimefunBlockData) {
+        me.ddggdd135.slimeae.utils.ItemUtils.runOnMainThread(
+                block, () -> tickOnMainThread(block, slimefunItem, slimefunBlockData));
+    }
+
+    protected void tickOnMainThread(
             @Nonnull Block block, @Nonnull SlimefunItem slimefunItem, @Nonnull SlimefunBlockData slimefunBlockData) {
         BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
         if (blockMenu == null) return;

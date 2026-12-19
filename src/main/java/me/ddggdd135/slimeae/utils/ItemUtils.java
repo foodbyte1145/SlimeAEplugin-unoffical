@@ -11,6 +11,7 @@ import io.github.thebusybiscuit.slimefun4.libraries.paperlib.PaperLib;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import io.ncbpfluffybear.fluffymachines.items.Barrel;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.IntStream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -43,6 +44,8 @@ import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ClickAction;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import me.mrCookieSlime.Slimefun.api.item_transport.ItemTransportFlow;
 import net.guizhanss.minecraft.guizhanlib.gugu.minecraft.helpers.inventory.ItemStackHelper;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.block.*;
@@ -909,5 +912,30 @@ public class ItemUtils {
         }
 
         return true;
+    }
+
+    private static final Set<Location> PENDING_MAIN_THREAD_TICKS = ConcurrentHashMap.newKeySet();
+
+    /**
+     * 将需要操作 Bukkit 容器/菜单的 tick 逻辑调度到主线程执行。
+     * 同一方块已有待执行任务时跳过本次调度，避免主线程落后时任务无限堆积。
+     */
+    public static void runOnMainThread(@Nonnull Block block, @Nonnull Runnable action) {
+        if (Bukkit.isPrimaryThread()) {
+            action.run();
+            return;
+        }
+        Location location = block.getLocation();
+        if (!PENDING_MAIN_THREAD_TICKS.add(location)) return;
+        try {
+            Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
+                PENDING_MAIN_THREAD_TICKS.remove(location);
+                if (!block.getWorld().isChunkLoaded(block.getX() >> 4, block.getZ() >> 4)) return;
+                action.run();
+            });
+        } catch (RuntimeException e) {
+            PENDING_MAIN_THREAD_TICKS.remove(location);
+            throw e;
+        }
     }
 }

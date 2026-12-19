@@ -48,12 +48,16 @@ public class MEInterface extends TickingBlock
 
     @Override
     public boolean isSynchronized() {
-        return true;
+        return false;
     }
 
     @Override
     @OverridingMethodsMustInvokeSuper
     protected void tick(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
+        ItemUtils.runOnMainThread(block, () -> tickOnMainThread(block, item, data));
+    }
+
+    protected void tickOnMainThread(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
         BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
         if (blockMenu == null) return;
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());

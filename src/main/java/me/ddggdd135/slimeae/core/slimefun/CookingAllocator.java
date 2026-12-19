@@ -411,7 +411,7 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
 
     @Override
     public boolean isSynchronized() {
-        return true;
+        return false;
     }
 
     @Override

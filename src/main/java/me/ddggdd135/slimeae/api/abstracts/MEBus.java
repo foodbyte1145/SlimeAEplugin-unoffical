@@ -405,6 +405,10 @@ public abstract class MEBus extends TickingBlock implements IMEObject, Inventory
 
     @Override
     protected void tick(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
+        me.ddggdd135.slimeae.utils.ItemUtils.runOnMainThread(block, () -> tickOnMainThread(block, item, data));
+    }
+
+    protected void tickOnMainThread(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
         BlockMenu blockMenu = data.getBlockMenu();
         if (blockMenu == null) return;
 

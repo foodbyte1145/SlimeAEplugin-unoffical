@@ -119,12 +119,18 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
 
     @Override
     public boolean isSynchronized() {
-        return true;
+        return false;
     }
 
     @Override
     @OverridingMethodsMustInvokeSuper
     protected void tick(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
+        // tick 由 Slimefun 异步 TickerTask 调用（保持 isSynchronized=false，避免与 SlimefunTimeit
+        // 等监控插件的非线程安全 Map 在主线程/异步线程并发访问）；实际菜单/容器操作统一回主线程。
+        ItemUtils.runOnMainThread(block, () -> tickOnMainThread(block, item, data));
+    }
+
+    protected void tickOnMainThread(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
         BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
         if (blockMenu == null) return;
         if (blockMenu.hasViewer()) updateGui(block);

@@ -23,11 +23,15 @@ public class MEController extends TickingBlock implements IMEController {
 
     @Override
     public boolean isSynchronized() {
-        return true;
+        return false;
     }
 
     @Override
     protected void tick(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
+        me.ddggdd135.slimeae.utils.ItemUtils.runOnMainThread(block, () -> tickOnMainThread(block, item, data));
+    }
+
+    protected void tickOnMainThread(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
         SlimeAEPlugin.getNetworkData().AllControllers.put(block.getLocation(), (IMEController) item);
         SlimeAEPlugin.getNetworkData().AllNetworkBlocks.put(block.getLocation(), (IMEObject) item);
 

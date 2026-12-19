@@ -90,7 +90,7 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
 
     @Override
     public boolean isSynchronized() {
-        return true;
+        return false;
     }
 
     @Override
@@ -648,6 +648,10 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
     @Override
     @OverridingMethodsMustInvokeSuper
     protected void tick(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
+        ItemUtils.runOnMainThread(block, () -> tickOnMainThread(block, item, data));
+    }
+
+    protected void tickOnMainThread(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
         BlockMenu menu = StorageCacheUtils.getMenu(block.getLocation());
         if (menu == null) return;
 

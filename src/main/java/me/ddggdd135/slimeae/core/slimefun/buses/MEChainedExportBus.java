@@ -71,7 +71,7 @@ public class MEChainedExportBus extends MEChainedBus implements ISettingSlotHold
 
     @Override
     public boolean isSynchronized() {
-        return true;
+        return false;
     }
 
     @Override

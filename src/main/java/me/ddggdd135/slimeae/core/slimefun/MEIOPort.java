@@ -40,7 +40,7 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
 
     @Override
     public boolean isSynchronized() {
-        return true;
+        return false;
     }
 
     @Override

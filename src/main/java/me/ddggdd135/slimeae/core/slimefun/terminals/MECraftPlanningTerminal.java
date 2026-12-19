@@ -196,6 +196,7 @@ public class MECraftPlanningTerminal extends METerminal {
                                 task.dispose();
                                 return false;
                             }
+                            task.setOwnerPlayer(player.getUniqueId());
                             if (task.start()) {
                                 player.sendMessage(CMIChatColor.translate("&a&l成功规划了合成任务"));
                                 task.refreshGUI(54);

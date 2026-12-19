@@ -49,7 +49,9 @@ public class CraftTaskPersistence {
                         + "is_cancelling TINYINT NOT NULL DEFAULT 0, "
                         + "is_suspended TINYINT NOT NULL DEFAULT 0, "
                         + "created_at BIGINT NOT NULL, "
-                        + "suspended_at BIGINT NOT NULL"
+                        + "suspended_at BIGINT NOT NULL, "
+                        + "player_uuid VARCHAR(36) DEFAULT NULL, "
+                        + "submitted_at BIGINT NOT NULL DEFAULT 0"
                         + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
             } else {
                 ddl = "CREATE TABLE IF NOT EXISTS ae_v3_craft_tasks ("
@@ -69,7 +71,9 @@ public class CraftTaskPersistence {
                         + "is_cancelling INTEGER NOT NULL DEFAULT 0, "
                         + "is_suspended INTEGER NOT NULL DEFAULT 0, "
                         + "created_at INTEGER NOT NULL, "
-                        + "suspended_at INTEGER NOT NULL)";
+                        + "suspended_at INTEGER NOT NULL, "
+                        + "player_uuid TEXT, "
+                        + "submitted_at INTEGER NOT NULL DEFAULT 0)";
             }
             conn.createStatement().execute(ddl);
 
@@ -97,6 +101,28 @@ public class CraftTaskPersistence {
                 conn.createStatement().execute(alter);
             } catch (SQLException ignored) {
             }
+
+            // 提交玩家 UUID 与提交时间（旧库平滑升级；已存在列时忽略）
+            try {
+                String alterPlayer;
+                if (mysql) {
+                    alterPlayer = "ALTER TABLE ae_v3_craft_tasks ADD COLUMN player_uuid VARCHAR(36) DEFAULT NULL";
+                } else {
+                    alterPlayer = "ALTER TABLE ae_v3_craft_tasks ADD COLUMN player_uuid TEXT";
+                }
+                conn.createStatement().execute(alterPlayer);
+            } catch (SQLException ignored) {
+            }
+            try {
+                String alterSubmitted;
+                if (mysql) {
+                    alterSubmitted = "ALTER TABLE ae_v3_craft_tasks ADD COLUMN submitted_at BIGINT NOT NULL DEFAULT 0";
+                } else {
+                    alterSubmitted = "ALTER TABLE ae_v3_craft_tasks ADD COLUMN submitted_at INTEGER NOT NULL DEFAULT 0";
+                }
+                conn.createStatement().execute(alterSubmitted);
+            } catch (SQLException ignored) {
+            }
         } catch (SQLException e) {
             logger.log(Level.SEVERE, "Failed to create ae_v3_craft_tasks table", e);
         }
@@ -108,26 +134,28 @@ public class CraftTaskPersistence {
             upsert = "INSERT INTO ae_v3_craft_tasks "
                     + "(task_id, controller_world, controller_x, controller_y, controller_z, "
                     + "recipe_data, task_count, steps_data, deps_data, completed_idx, "
-                    + "storage_data, global_fail, cancel_fail, is_cancelling, is_suspended, created_at, suspended_at) "
-                    + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?) "
+                    + "storage_data, global_fail, cancel_fail, is_cancelling, is_suspended, created_at, suspended_at, player_uuid, submitted_at) "
+                    + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?) "
                     + "ON DUPLICATE KEY UPDATE "
                     + "recipe_data=VALUES(recipe_data), task_count=VALUES(task_count), "
                     + "steps_data=VALUES(steps_data), deps_data=VALUES(deps_data), "
                     + "completed_idx=VALUES(completed_idx), storage_data=VALUES(storage_data), "
                     + "global_fail=VALUES(global_fail), cancel_fail=VALUES(cancel_fail), "
-                    + "is_cancelling=VALUES(is_cancelling), is_suspended=0, suspended_at=VALUES(suspended_at)";
+                    + "is_cancelling=VALUES(is_cancelling), is_suspended=0, suspended_at=VALUES(suspended_at), "
+                    + "player_uuid=VALUES(player_uuid), submitted_at=VALUES(submitted_at)";
         } else {
             upsert = "INSERT INTO ae_v3_craft_tasks "
                     + "(task_id, controller_world, controller_x, controller_y, controller_z, "
                     + "recipe_data, task_count, steps_data, deps_data, completed_idx, "
-                    + "storage_data, global_fail, cancel_fail, is_cancelling, is_suspended, created_at, suspended_at) "
-                    + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?) "
+                    + "storage_data, global_fail, cancel_fail, is_cancelling, is_suspended, created_at, suspended_at, player_uuid, submitted_at) "
+                    + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?) "
                     + "ON CONFLICT(task_id) DO UPDATE SET "
                     + "recipe_data=excluded.recipe_data, task_count=excluded.task_count, "
                     + "steps_data=excluded.steps_data, deps_data=excluded.deps_data, "
                     + "completed_idx=excluded.completed_idx, storage_data=excluded.storage_data, "
                     + "global_fail=excluded.global_fail, cancel_fail=excluded.cancel_fail, "
-                    + "is_cancelling=excluded.is_cancelling, is_suspended=0, suspended_at=excluded.suspended_at";
+                    + "is_cancelling=excluded.is_cancelling, is_suspended=0, suspended_at=excluded.suspended_at, "
+                    + "player_uuid=excluded.player_uuid, submitted_at=excluded.submitted_at";
         }
         executeTaskSave(task, upsert);
     }
@@ -138,26 +166,28 @@ public class CraftTaskPersistence {
             upsert = "INSERT INTO ae_v3_craft_tasks "
                     + "(task_id, controller_world, controller_x, controller_y, controller_z, "
                     + "recipe_data, task_count, steps_data, deps_data, completed_idx, "
-                    + "storage_data, global_fail, cancel_fail, is_cancelling, is_suspended, created_at, suspended_at) "
-                    + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?) "
+                    + "storage_data, global_fail, cancel_fail, is_cancelling, is_suspended, created_at, suspended_at, player_uuid, submitted_at) "
+                    + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?) "
                     + "ON DUPLICATE KEY UPDATE "
                     + "recipe_data=VALUES(recipe_data), task_count=VALUES(task_count), "
                     + "steps_data=VALUES(steps_data), deps_data=VALUES(deps_data), "
                     + "completed_idx=VALUES(completed_idx), storage_data=VALUES(storage_data), "
                     + "global_fail=VALUES(global_fail), cancel_fail=VALUES(cancel_fail), "
-                    + "is_cancelling=VALUES(is_cancelling), is_suspended=1, suspended_at=VALUES(suspended_at)";
+                    + "is_cancelling=VALUES(is_cancelling), is_suspended=1, suspended_at=VALUES(suspended_at), "
+                    + "player_uuid=VALUES(player_uuid), submitted_at=VALUES(submitted_at)";
         } else {
             upsert = "INSERT INTO ae_v3_craft_tasks "
                     + "(task_id, controller_world, controller_x, controller_y, controller_z, "
                     + "recipe_data, task_count, steps_data, deps_data, completed_idx, "
-                    + "storage_data, global_fail, cancel_fail, is_cancelling, is_suspended, created_at, suspended_at) "
-                    + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?) "
+                    + "storage_data, global_fail, cancel_fail, is_cancelling, is_suspended, created_at, suspended_at, player_uuid, submitted_at) "
+                    + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?) "
                     + "ON CONFLICT(task_id) DO UPDATE SET "
                     + "recipe_data=excluded.recipe_data, task_count=excluded.task_count, "
                     + "steps_data=excluded.steps_data, deps_data=excluded.deps_data, "
                     + "completed_idx=excluded.completed_idx, storage_data=excluded.storage_data, "
                     + "global_fail=excluded.global_fail, cancel_fail=excluded.cancel_fail, "
-                    + "is_cancelling=excluded.is_cancelling, is_suspended=1, suspended_at=excluded.suspended_at";
+                    + "is_cancelling=excluded.is_cancelling, is_suspended=1, suspended_at=excluded.suspended_at, "
+                    + "player_uuid=excluded.player_uuid, submitted_at=excluded.submitted_at";
         }
         executeTaskSave(task, upsert);
     }
@@ -174,6 +204,8 @@ public class CraftTaskPersistence {
         int cancelFail;
         int cancelling;
         long createdAt;
+        String playerUuid;
+        long submittedAt;
         // 在任务锁内做一致快照，避免与异步 ticker 的 moveNext 修改步骤/存储交错导致存档撕裂；
         // 实际 JDBC 写入留在锁外，避免阻塞 ticker。
         synchronized (task) {
@@ -188,6 +220,9 @@ public class CraftTaskPersistence {
             cancelFail = task.getCancelFailTimes();
             cancelling = task.isCancelling() ? 1 : 0;
             createdAt = task.getCreatedAt();
+            UUID owner = task.getOwnerPlayer();
+            playerUuid = owner != null ? owner.toString() : null;
+            submittedAt = task.getSubmittedAt();
         }
 
         try (Connection conn = connMgr.getWriteConnection();
@@ -208,6 +243,8 @@ public class CraftTaskPersistence {
             ps.setInt(14, cancelling);
             ps.setLong(15, createdAt);
             ps.setLong(16, System.currentTimeMillis());
+            ps.setString(17, playerUuid);
+            ps.setLong(18, submittedAt);
             ps.executeUpdate();
         } catch (SQLException e) {
             logger.log(Level.SEVERE, "Failed to save craft task " + task.getTaskId(), e);
@@ -262,6 +299,9 @@ public class CraftTaskPersistence {
                     rec.cancelFail = rs.getInt("cancel_fail");
                     rec.isCancelling = rs.getInt("is_cancelling") != 0;
                     rec.createdAt = rs.getLong("created_at");
+                    String playerUuid = rs.getString("player_uuid");
+                    rec.playerUuid = playerUuid != null && !playerUuid.isEmpty() ? UUID.fromString(playerUuid) : null;
+                    rec.submittedAt = rs.getLong("submitted_at");
                     records.add(rec);
                 }
             }
@@ -341,7 +381,9 @@ public class CraftTaskPersistence {
                         rec.globalFail,
                         rec.cancelFail,
                         rec.isCancelling,
-                        rec.createdAt);
+                        rec.createdAt,
+                        rec.playerUuid,
+                        rec.submittedAt);
 
                 if (task.start()) {
                     delete(rec.taskId);
@@ -481,5 +523,7 @@ public class CraftTaskPersistence {
         int cancelFail;
         boolean isCancelling;
         long createdAt;
+        UUID playerUuid;
+        long submittedAt;
     }
 }

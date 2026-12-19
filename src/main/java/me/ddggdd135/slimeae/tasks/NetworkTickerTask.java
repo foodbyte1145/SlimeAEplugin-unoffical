@@ -164,7 +164,7 @@ public class NetworkTickerTask implements Runnable {
                         TaskState state = task.getTaskState();
                         if (state == TaskState.DISPOSED || state == TaskState.SUSPENDED) continue;
                         if (!task.hasNext()) {
-                            task.dispose();
+                            task.complete();
                         } else task.moveNext(NetworkInfo.getMaxDevicesPerTick());
                     }
                     info.updateAutoCraftingMenu();

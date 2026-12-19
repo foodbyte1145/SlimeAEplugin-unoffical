@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -34,9 +35,11 @@ import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.ddggdd135.slimeae.utils.MaterialUtils;
+import me.ddggdd135.slimeae.utils.ToastUtils;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Sound;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -69,6 +72,11 @@ public class AutoCraftingTask implements IDisposable {
     private ItemStorage storage;
     private volatile TaskState taskState = TaskState.RUNNING;
     private final long createdAt;
+    /** 提交（确认启动）该任务的玩家 UUID；自动触发（加速卡/触发器）创建的任务为 null。 */
+    private volatile UUID ownerPlayer;
+    /** 玩家确认提交任务的时间戳，用于计算完成耗时；0 表示未记录，回退到 createdAt。 */
+    private volatile long submittedAt;
+    private boolean completionNotified = false;
     private String lastGuiSignature = null;
 
     public static boolean shouldIncrementGlobalFail(@Nonnull List<StepProcessResult> results) {
@@ -268,7 +276,9 @@ public class AutoCraftingTask implements IDisposable {
             int globalFailTimes,
             int cancelFailTimes,
             boolean isCancelling,
-            long createdAt) {
+            long createdAt,
+            @Nullable UUID ownerPlayer,
+            long submittedAt) {
         this.taskId = taskId;
         this.info = info;
         this.recipe = recipe;
@@ -281,6 +291,8 @@ public class AutoCraftingTask implements IDisposable {
         this.cancelFailTimes = cancelFailTimes;
         this.isCancelling = isCancelling;
         this.createdAt = createdAt;
+        this.ownerPlayer = ownerPlayer;
+        this.submittedAt = submittedAt > 0 ? submittedAt : createdAt;
         this.menu = new AEMenu("&e合成任务 &d(恢复)");
         this.menu.setSize(54);
         this.menu.addMenuCloseHandler(player -> dispose());
@@ -298,7 +310,9 @@ public class AutoCraftingTask implements IDisposable {
             int globalFailTimes,
             int cancelFailTimes,
             boolean isCancelling,
-            long createdAt) {
+            long createdAt,
+            @Nullable UUID ownerPlayer,
+            long submittedAt) {
         return new AutoCraftingTask(
                 taskId,
                 info,
@@ -311,7 +325,9 @@ public class AutoCraftingTask implements IDisposable {
                 globalFailTimes,
                 cancelFailTimes,
                 isCancelling,
-                createdAt);
+                createdAt,
+                ownerPlayer,
+                submittedAt);
     }
 
     public synchronized void suspend() {
@@ -458,6 +474,65 @@ public class AutoCraftingTask implements IDisposable {
 
     public long getCreatedAt() {
         return createdAt;
+    }
+
+    /** 记录确认提交该合成任务的玩家，并开始计入完成耗时。 */
+    public synchronized void setOwnerPlayer(@Nullable UUID ownerPlayer) {
+        this.ownerPlayer = ownerPlayer;
+        if (ownerPlayer != null) {
+            this.submittedAt = System.currentTimeMillis();
+        }
+    }
+
+    @Nullable public UUID getOwnerPlayer() {
+        return ownerPlayer;
+    }
+
+    /** 仅用于任务内部失败重建时继承提交者信息（同实例私有字段访问）。 */
+    private void copySubmitterFrom(@Nonnull AutoCraftingTask other) {
+        this.ownerPlayer = other.ownerPlayer;
+        this.submittedAt = other.submittedAt;
+    }
+
+    public long getSubmittedAt() {
+        return submittedAt > 0 ? submittedAt : createdAt;
+    }
+
+    /**
+     * 任务正常完成：向提交任务的玩家弹出成就 toast 并播放提示音，然后销毁任务（等价的结算/归还逻辑走 dispose）。
+     * 取消、挂起、失败重建等非正常结束路径不会调用此方法。
+     */
+    public synchronized void complete() {
+        if (taskState == TaskState.DISPOSED) return;
+        if (!completionNotified) {
+            completionNotified = true;
+            try {
+                notifyCompletion();
+            } catch (Exception e) {
+                SlimeAEPlugin.getInstance()
+                        .getLogger()
+                        .log(java.util.logging.Level.WARNING, "Failed to notify craft task completion " + taskId, e);
+            }
+        }
+        dispose();
+    }
+
+    private void notifyCompletion() {
+        UUID uuid = ownerPlayer;
+        if (uuid == null) return;
+        Player player = Bukkit.getPlayer(uuid);
+        if (player == null || !player.isOnline()) return;
+
+        long elapsedSeconds = Math.max(0L, (System.currentTimeMillis() - getSubmittedAt()) / 1000L);
+        long hours = elapsedSeconds / 3600L;
+        long minutes = (elapsedSeconds % 3600L) / 60L;
+        long seconds = elapsedSeconds % 60L;
+        String time = String.format(Locale.ROOT, "%02d:%02d:%02d", hours, minutes, seconds);
+
+        ItemStack[] outputs = recipe.getOutput();
+        ItemStack icon = outputs.length > 0 && outputs[0] != null ? outputs[0] : new ItemStack(Material.PAPER);
+        ToastUtils.sendToast(player, icon, "&a任务已完成！耗时" + time);
+        player.playSound(player.getLocation(), Sound.ENTITY_ARROW_HIT_PLAYER, 1.0f, 1.0f);
     }
 
     @Nonnull
@@ -638,7 +713,10 @@ public class AutoCraftingTask implements IDisposable {
         if (globalFailTimes >= 32) {
             dispose();
             try {
-                new AutoCraftingTask(info, recipe, count).start();
+                AutoCraftingTask retry = new AutoCraftingTask(info, recipe, count);
+                // 失败自动重建的新任务继承提交者与原始提交时间，避免完成后提示丢失/耗时被重置
+                retry.copySubmitterFrom(this);
+                retry.start();
             } catch (Exception ignored) {
             }
             return;

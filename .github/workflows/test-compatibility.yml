@@ -69,7 +69,7 @@ jobs:
 
       # 缓存 Paper 服务端本体（jar + 原版库 + 补丁产物），按版本区分，避免每次重下 40M+ 和重解压
       - name: Cache Paper server
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             server/paper.jar

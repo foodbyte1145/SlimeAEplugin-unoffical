@@ -1,0 +1,422 @@
+package me.ddggdd135.slimeae.core.slimefun.terminals;
+
+import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
+import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
+import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
+import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
+import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
+import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
+import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
+import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
+import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import javax.annotation.Nonnull;
+import me.ddggdd135.guguslimefunlib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.SlimeAEPlugin;
+import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
+import me.ddggdd135.slimeae.core.NetworkInfo;
+import me.ddggdd135.slimeae.api.items.ItemKey;
+import me.ddggdd135.slimeae.core.items.MenuItems;
+import me.ddggdd135.slimeae.core.slimefun.CookingAllocator;
+import me.ddggdd135.slimeae.core.slimefun.MEInterface;
+import me.ddggdd135.slimeae.core.slimefun.MEPatternInterface;
+import me.ddggdd135.slimeae.core.slimefun.Pattern;
+import me.ddggdd135.slimeae.utils.ItemUtils;
+import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ChestMenu;
+import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
+import org.bukkit.Location;
+import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
+
+public class MEPatternManagementTerminal extends METerminal {
+
+    private static final int PATTERN_INPUT_SLOT = 8;
+    private static final long CHECK_COOLDOWN_MS = 300_000L;
+
+    /** 每个终端当前展示的检查结果（命中该集合的样板才显示），null 表示正常展示。 */
+    private static final Map<Location, Set<String>> checkResults = new ConcurrentHashMap<>();
+
+    /** 重复检查与无效检查的独立冷却：UUID → 上次使用时间(ms)。 */
+    private static final Map<UUID, Long> duplicateCooldowns = new ConcurrentHashMap<>();
+    private static final Map<UUID, Long> invalidCooldowns = new ConcurrentHashMap<>();
+
+    public MEPatternManagementTerminal(
+            ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {
+        super(itemGroup, item, recipeType, recipe);
+    }
+
+    @Override
+    public int getInputSlot() {
+        return PATTERN_INPUT_SLOT;
+    }
+
+    @Override
+    public int[] getDisplaySlots() {
+        return new int[] {
+            0, 1, 2, 3, 4, 5, 6, 7,
+            9, 10, 11, 12, 13, 14, 15, 16,
+            18, 19, 20, 21, 22, 23, 24, 25,
+            27, 28, 29, 30, 31, 32, 33, 34,
+            36, 37, 38, 39, 40, 41, 42, 43,
+            45, 46, 47, 48, 49, 50, 51, 52
+        };
+    }
+
+    @Override
+    protected void tick(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
+        BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
+        if (blockMenu == null) return;
+        if (blockMenu.hasViewer()) updateGui(block);
+        distributePatternFromInput(block, blockMenu);
+    }
+
+    @Override
+    public void updateGui(@Nonnull Block block) {
+        BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
+        if (blockMenu == null) return;
+        if (!blockMenu.hasViewer()) return;
+
+        NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
+        if (info == null) {
+            for (int slot : getDisplaySlots()) {
+                blockMenu.replaceExistingItem(slot, MenuItems.EMPTY);
+                blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
+            }
+            return;
+        }
+
+        List<?> viewers = blockMenu.getInventory().getViewers();
+        if (viewers.isEmpty()) return;
+        Player player = (Player) viewers.get(0);
+
+        String filter = getFilter(block).toLowerCase(Locale.ROOT);
+        updateFilterButton(blockMenu, filter);
+
+        List<PatternEntry> allPatterns = collectPatterns(info);
+
+        // 检查结果展示：只保留命中结果集的样板（类似过滤器，但基于检查结果）
+        Set<String> resultKeys = checkResults.get(block.getLocation());
+        if (resultKeys != null) {
+            allPatterns.removeIf(entry -> !resultKeys.contains(entryKey(entry)));
+        }
+
+        if (!filter.isEmpty()) {
+            allPatterns.removeIf(entry -> {
+                String name = CMIChatColor.stripColor(ItemUtils.getItemName(entry.outputDisplay));
+                return name == null || !name.toLowerCase(Locale.ROOT).contains(filter);
+            });
+        }
+
+        int page = getPage(block);
+        int maxPage = (int) Math.max(0, Math.ceil(allPatterns.size() / (double) getDisplaySlots().length) - 1);
+        if (page > maxPage) {
+            page = maxPage;
+            setPage(block, page);
+        }
+
+        int startIndex = page * getDisplaySlots().length;
+        int endIndex = startIndex + getDisplaySlots().length;
+
+        for (int i = 0; i < getDisplaySlots().length; i++) {
+            int slot = getDisplaySlots()[i];
+            int idx = i + startIndex;
+            if (idx >= allPatterns.size() || idx >= endIndex) {
+                blockMenu.replaceExistingItem(slot, MenuItems.EMPTY);
+                blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
+                continue;
+            }
+            PatternEntry entry = allPatterns.get(idx);
+            blockMenu.replaceExistingItem(slot, createPatternDisplayItem(entry));
+            blockMenu.addMenuClickHandler(slot, handlePatternClick(entry, info));
+        }
+    }
+
+    private List<PatternEntry> collectPatterns(NetworkInfo info) {
+        List<PatternEntry> result = new ArrayList<>();
+        for (Location holderLoc : info.getCraftingHolders()) {
+            SlimefunBlockData blockData =
+                    Slimefun.getDatabaseManager().getBlockDataController().getBlockData(holderLoc);
+            if (blockData == null) continue;
+            SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
+            if (sfItem == null) continue;
+
+            // 绑定了流程分配器的接口专用于流程配方，不被样板管理器统计/分发（但仍可从接口本体取出）
+            if (isAllocatorBoundInterface(holderLoc.getBlock())) continue;
+
+            int[] patternSlots;
+            if (sfItem instanceof MEPatternInterface mpi) {
+                patternSlots = mpi.getPatternSlots();
+            } else if (sfItem instanceof MEInterface mi) {
+                patternSlots = mi.getPatternSlots();
+            } else {
+                continue;
+            }
+
+            BlockMenu holderMenu = blockData.getBlockMenu();
+            if (holderMenu == null) continue;
+
+            for (int slot : patternSlots) {
+                ItemStack patternItem = holderMenu.getItemInSlot(slot);
+                if (patternItem == null || patternItem.getType().isAir()) continue;
+                if (SlimefunUtils.isItemSimilar(patternItem, MenuItems.PATTERN, true, false)) continue;
+                if (ItemUtils.getSlimefunItemFast(patternItem, Pattern.class) == null) continue;
+                try {
+                    CraftingRecipe recipe = Pattern.getRecipe(patternItem);
+                    if (recipe == null) continue;
+                    ItemStack output = recipe.getOutput()[0];
+                    result.add(new PatternEntry(holderLoc, slot, patternItem, output, recipe));
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        result.sort((a, b) -> {
+            String na = CMIChatColor.stripColor(ItemUtils.getItemName(a.outputDisplay));
+            String nb = CMIChatColor.stripColor(ItemUtils.getItemName(b.outputDisplay));
+            if (na == null) na = "";
+            if (nb == null) nb = "";
+            return na.compareToIgnoreCase(nb);
+        });
+        return result;
+    }
+
+    /**
+     * 判断样板接口是否绑定了流程分配器：其六个相邻面中任意一个是 CookingAllocator 即视为绑定。
+     * 绑定的接口专用于流程(Cooking)配方，样板管理器既不统计显示、也不向其分发样板；
+     * 玩家仍可直接打开该接口手动取出/放入样板，不受影响。
+     *
+     * 采用实时邻接检测而非"放置时打标记"，天然覆盖：先放接口后放分配器、分配器被拆除/移动、
+     * 活塞推动、爆炸等所有变更，无需维护标记的持久化与失效清理。
+     */
+    private boolean isAllocatorBoundInterface(Block block) {
+        for (BlockFace face : MEInterface.VaildBlockFace) {
+            Block relative = block.getRelative(face);
+            SlimefunBlockData data = StorageCacheUtils.getBlock(relative.getLocation());
+            if (data == null) continue;
+            SlimefunItem item = SlimefunItem.getById(data.getSfId());
+            if (item instanceof CookingAllocator) return true;
+        }
+        return false;
+    }
+
+    private ItemStack createPatternDisplayItem(PatternEntry entry) {
+        ItemStack display = entry.outputDisplay.clone();
+        List<String> lore = display.getLore();
+        if (lore == null) lore = new ArrayList<>();
+        lore.add("");
+        lore.add(CMIChatColor.translate("&7样板位置: &f" + formatLocation(entry.holderLocation)));
+        lore.add(CMIChatColor.translate("&e点击取出样板"));
+        display.setLore(lore);
+        return display;
+    }
+
+    private String formatLocation(Location loc) {
+        return loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ();
+    }
+
+    private ChestMenu.MenuClickHandler handlePatternClick(PatternEntry entry, NetworkInfo info) {
+        return (player, slot, itemStack, action) -> {
+            SlimefunBlockData blockData =
+                    Slimefun.getDatabaseManager().getBlockDataController().getBlockData(entry.holderLocation);
+            if (blockData == null) return false;
+            BlockMenu holderMenu = blockData.getBlockMenu();
+            if (holderMenu == null) return false;
+
+            ItemStack patternItem = holderMenu.getItemInSlot(entry.slotInHolder);
+            if (patternItem == null || patternItem.getType().isAir()) {
+                player.sendMessage(CMIChatColor.translate("&c该样板已被移除"));
+                return false;
+            }
+
+            if (!player.getInventory().addItem(patternItem.clone()).isEmpty()) {
+                player.sendMessage(CMIChatColor.translate("&c背包已满"));
+                return false;
+            }
+
+            holderMenu.replaceExistingItem(entry.slotInHolder, MenuItems.PATTERN);
+            info.setNeedsRecipeUpdate(true);
+            player.sendMessage(CMIChatColor.translate("&a成功取出样板"));
+            return false;
+        };
+    }
+
+    private void distributePatternFromInput(Block block, BlockMenu blockMenu) {
+        ItemStack inputItem = blockMenu.getItemInSlot(getInputSlot());
+        if (inputItem == null || inputItem.getType().isAir()) return;
+        if (ItemUtils.getSlimefunItemFast(inputItem, Pattern.class) == null) return;
+        try {
+            CraftingRecipe recipe = Pattern.getRecipe(inputItem);
+            if (recipe == null) return;
+        } catch (Exception e) {
+            return;
+        }
+
+        NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
+        if (info == null) return;
+
+        for (Location holderLoc : info.getCraftingHolders()) {
+            if (inputItem.getAmount() <= 0) break;
+            SlimefunBlockData blockData =
+                    Slimefun.getDatabaseManager().getBlockDataController().getBlockData(holderLoc);
+            if (blockData == null) continue;
+            SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
+            int[] patternSlots;
+            if (sfItem instanceof MEPatternInterface mpi) {
+                patternSlots = mpi.getPatternSlots();
+            } else if (sfItem instanceof MEInterface mi) {
+                patternSlots = mi.getPatternSlots();
+            } else {
+                continue;
+            }
+            // 流程接口不接收样板管理器的分发（ME_INTERFACE 与 ME_PATTERN_INTERFACE 统一覆盖）
+            if (isAllocatorBoundInterface(holderLoc.getBlock())) continue;
+            BlockMenu holderMenu = blockData.getBlockMenu();
+            if (holderMenu == null) continue;
+            if (tryPlacePattern(holderMenu, patternSlots, inputItem)) {
+                info.setNeedsRecipeUpdate(true);
+                if (inputItem.getAmount() <= 0) return;
+            }
+        }
+    }
+
+    private boolean tryPlacePattern(BlockMenu holderMenu, int[] patternSlots, ItemStack pattern) {
+        for (int slot : patternSlots) {
+            ItemStack existing = holderMenu.getItemInSlot(slot);
+            if (existing != null
+                    && !existing.getType().isAir()
+                    && !SlimefunUtils.isItemSimilar(existing, MenuItems.PATTERN, true, false)) continue;
+            ItemStack toPlace = pattern.asOne();
+            holderMenu.replaceExistingItem(slot, toPlace);
+            pattern.subtract();
+            return true;
+        }
+        return false;
+    }
+
+    @Override
+    public void newInstance(@Nonnull BlockMenu menu, @Nonnull Block block) {
+        super.newInstance(menu, block);
+        menu.addMenuClickHandler(getInputSlot(), (player, slot, cursor, clickAction) -> true);
+
+        // 17 槽位：覆盖父类安装的 JEG 高级搜索按钮，改为样板检查按钮
+        menu.replaceExistingItem(getJEGFindingButtonSlot(), MenuItems.PATTERN_CHECK_BUTTON);
+        menu.addMenuClickHandler(getJEGFindingButtonSlot(), (player, slot, cursor, clickAction) -> {
+            Location loc = block.getLocation();
+
+            // shift+左键：取消结果展示，恢复正常界面
+            if (clickAction.isShiftClicked() && !clickAction.isRightClicked()) {
+                checkResults.remove(loc);
+                updateGui(block);
+                player.sendMessage(CMIChatColor.translate("&a已取消结果展示"));
+                return false;
+            }
+
+            NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(loc);
+            if (info == null) return false;
+
+            if (clickAction.isRightClicked()) {
+                // 右键：检查无效（无法下单）样板，独立冷却
+                if (!tryConsumeCooldown(player, invalidCooldowns)) {
+                    player.sendMessage(CMIChatColor.translate("&c冷却中..."));
+                    return false;
+                }
+                Set<String> keys = checkInvalidPatterns(info);
+                checkResults.put(loc, keys);
+                player.sendMessage(CMIChatColor.translate(
+                        "&a检查完成，发现 &e" + keys.size() + " &a个无效样板"));
+            } else {
+                // 左键：检查产物重复样板，独立冷却
+                if (!tryConsumeCooldown(player, duplicateCooldowns)) {
+                    player.sendMessage(CMIChatColor.translate("&c冷却中..."));
+                    return false;
+                }
+                Set<String> keys = checkDuplicatePatterns(info);
+                checkResults.put(loc, keys);
+                player.sendMessage(CMIChatColor.translate(
+                        "&a检查完成，发现 &e" + keys.size() + " &a个重复样板"));
+            }
+            setPage(block, 0);
+            updateGui(block);
+            return false;
+        });
+    }
+
+    /** 消耗一次冷却：距上次使用不足 300s 返回 false，否则更新时间返回 true。 */
+    private static boolean tryConsumeCooldown(Player player, Map<UUID, Long> cooldowns) {
+        long now = System.currentTimeMillis();
+        UUID uuid = player.getUniqueId();
+        Long last = cooldowns.get(uuid);
+        if (last != null && now - last < CHECK_COOLDOWN_MS) return false;
+        cooldowns.put(uuid, now);
+        return true;
+    }
+
+    /** 检查网络中产物相同的样板：返回所有属于重复组（同产物出现 >1 次）的样板标识。 */
+    private Set<String> checkDuplicatePatterns(NetworkInfo info) {
+        List<PatternEntry> patterns = collectPatterns(info);
+        Map<ItemKey, List<PatternEntry>> byOutput = new HashMap<>();
+        for (PatternEntry entry : patterns) {
+            ItemKey key = new ItemKey(entry.outputDisplay.asOne());
+            byOutput.computeIfAbsent(key, k -> new ArrayList<>()).add(entry);
+        }
+        Set<String> result = new HashSet<>();
+        for (List<PatternEntry> group : byOutput.values()) {
+            if (group.size() > 1) {
+                for (PatternEntry entry : group) result.add(entryKey(entry));
+            }
+        }
+        return result;
+    }
+
+    /** 检查网络中无法被正常下单的样板：配方不在网络可下单配方集合中。 */
+    private Set<String> checkInvalidPatterns(NetworkInfo info) {
+        Set<CraftingRecipe> craftable = info.getRecipes();
+        List<PatternEntry> patterns = collectPatterns(info);
+        Set<String> result = new HashSet<>();
+        for (PatternEntry entry : patterns) {
+            if (!craftable.contains(entry.recipe)) result.add(entryKey(entry));
+        }
+        return result;
+    }
+
+    /** 样板的唯一标识：所在方块坐标 + 槽位。 */
+    private static String entryKey(PatternEntry entry) {
+        Location loc = entry.holderLocation;
+        return loc.getBlockX() + "," + loc.getBlockY() + "," + loc.getBlockZ() + ":" + entry.slotInHolder;
+    }
+
+    @Override
+    public boolean fastInsert() {
+        return false;
+    }
+
+    private static class PatternEntry {
+        final Location holderLocation;
+        final int slotInHolder;
+        final ItemStack patternItem;
+        final ItemStack outputDisplay;
+        final CraftingRecipe recipe;
+
+        PatternEntry(
+                Location holderLocation,
+                int slotInHolder,
+                ItemStack patternItem,
+                ItemStack outputDisplay,
+                CraftingRecipe recipe) {
+            this.holderLocation = holderLocation;
+            this.slotInHolder = slotInHolder;
+            this.patternItem = patternItem;
+            this.outputDisplay = outputDisplay;
+            this.recipe = recipe;
+        }
+    }
+}

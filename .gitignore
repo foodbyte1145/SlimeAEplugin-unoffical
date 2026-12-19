@@ -22,3 +22,28 @@
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
 replay_pid*
+
+# idea files
+.idea/
+SlimeAE.iml
+
+# Addon Files
+/NetworksExpansion/
+/LogiTech-master/
+/GuguSlimefunLib/
+/FinalTECH-Changed/
+/AEbuild/
+
+# docs
+/docs/
+
+# reports
+report*.md
+.gradle/
+!gradle/wrapper/gradle-wrapper.jar
+!lib/*.jar
+run/
+server/
+
+# Gradle build output
+build/

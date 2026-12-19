@@ -1,0 +1,72 @@
+package me.ddggdd135.slimeae.api.items;
+
+import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+import me.ddggdd135.slimeae.utils.ItemUtils;
+import org.bukkit.Material;
+import org.bukkit.inventory.ItemStack;
+
+/**
+ * 物品身份键：以完整 ItemStack（含 ItemMeta / NBT / PDC 等全部自定义数据）作为相等性依据。
+ *
+ * <p>与外部 GuguLib 的 ItemKey 不同，这里<b>不做任何 NMS 往返</b>（不 unwrap/asCraftMirror），
+ * 也不对 Slimefun 物品做 canonical 模板归一化——直接持有 {@code itemStack.asOne()} 的克隆，
+ * 因此自定义 NBT（如魔法鱼桶的 fish_type / fish_weight 等 PublicBukkitValues）在存入与取出时完整保留。</p>
+ *
+ * <p>相等性使用 {@link ItemStack#isSimilar(ItemStack)}（对 NBT 敏感），hash 使用
+ * {@link ItemStack#hashCode()}（Paper 1.20.1 已包含 ItemMeta），两者契约一致。</p>
+ */
+public class ItemKey {
+    private final ItemStack itemStack;
+    private final ItemType type;
+    private final int hash;
+
+    public ItemKey(@Nonnull ItemStack itemStack) {
+        ItemStack one = itemStack.asOne();
+        this.itemStack = one;
+        this.type = resolveType(one);
+        this.hash = one.hashCode();
+    }
+
+    @Nonnull
+    public ItemStack getItemStack() {
+        return itemStack;
+    }
+
+    @Nonnull
+    public ItemType getType() {
+        return type;
+    }
+
+    private static ItemType resolveType(@Nonnull ItemStack itemStack) {
+        if (itemStack.getType().isAir() || itemStack.getAmount() == 0) {
+            return new ItemType(false, null, Material.AIR);
+        }
+        if (itemStack instanceof SlimefunItemStack sfis) {
+            return new ItemType(true, sfis.getItemId(), sfis.getType());
+        }
+        String id = ItemUtils.getSlimefunId(itemStack);
+        if (id != null && !id.isEmpty()) {
+            return new ItemType(true, id, itemStack.getType());
+        }
+        return new ItemType(false, null, itemStack.getType());
+    }
+
+    @Override
+    public boolean equals(@Nullable Object o) {
+        if (this == o) return true;
+        if (!(o instanceof ItemKey that)) return false;
+        return hash == that.hash && itemStack.isSimilar(that.itemStack);
+    }
+
+    @Override
+    public int hashCode() {
+        return hash;
+    }
+
+    @Override
+    public String toString() {
+        return "ItemKey{itemStack=" + itemStack + '}';
+    }
+}

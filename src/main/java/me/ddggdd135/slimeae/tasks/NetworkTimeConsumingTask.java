@@ -21,7 +21,7 @@ public class NetworkTimeConsumingTask implements Runnable {
 
     public void start(@Nonnull SlimeAEPlugin plugin) {
         this.tickRate = Slimefun.getCfg().getInt("URID.custom-ticker-delay");
-        Bukkit.getScheduler().runTaskLaterAsynchronously(SlimeAEPlugin.getInstance(), this, 10);
+        Bukkit.getScheduler().runTaskLater(SlimeAEPlugin.getInstance(), this, 10);
     }
 
     @Override
@@ -35,7 +35,7 @@ public class NetworkTimeConsumingTask implements Runnable {
         long elapsed = System.currentTimeMillis() - startTime;
         long nextDelay = Math.max(tickRate * 50L - elapsed, 0) / 50;
 
-        Bukkit.getScheduler().runTaskLaterAsynchronously(SlimeAEPlugin.getInstance(), this, nextDelay);
+        Bukkit.getScheduler().runTaskLater(SlimeAEPlugin.getInstance(), this, nextDelay);
     }
 
     public void run0() {

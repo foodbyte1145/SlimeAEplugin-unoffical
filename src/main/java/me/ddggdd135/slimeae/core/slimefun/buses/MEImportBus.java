@@ -17,7 +17,7 @@ public class MEImportBus extends MEBus {
 
     @Override
     public boolean isSynchronized() {
-        return false;
+        return true;
     }
 
     public MEImportBus(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {

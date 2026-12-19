@@ -40,7 +40,7 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
 
     @Override
     public boolean isSynchronized() {
-        return false;
+        return true;
     }
 
     @Override
@@ -52,6 +52,7 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
         if (blockMenu == null) return;
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
         if (info == null) return;
+        boolean changed = false;
 
         IStorage networkStorage = info.getStorage();
         ItemStack setting = blockMenu.getItemInSlot(getSettingSlot());
@@ -76,7 +77,10 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
                             .filter(x -> x.getValue() > 0)
                             .map(Map.Entry::getKey)
                             .toArray(ItemKey[]::new);
-                    if (storage.length == 0) return;
+                    if (storage.length == 0) {
+                        if (changed) blockMenu.markDirty();
+                        return;
+                    }
 
                     ItemHashMap<Long> tmp = meStorageCellCache
                             .takeItem(
@@ -86,6 +90,7 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
                     ItemUtils.trim(tmp);
                     meStorageCellCache.pushItem(tmp);
                     MEItemStorageCell.updateLore(itemStack);
+                    changed = true;
                 }
 
                 if (itemStack != null
@@ -94,8 +99,14 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
                         && ItemUtils.getSlimefunItemFast(itemStack, NetworkQuantumStorage.class) != null) {
                     QuantumCache quantumCache = QuantumUtils.getQuantumCache(itemStack);
 
-                    if (quantumCache == null) return;
-                    if (quantumCache.getItemStack() == null) return;
+                    if (quantumCache == null) {
+                        if (changed) blockMenu.markDirty();
+                        return;
+                    }
+                    if (quantumCache.getItemStack() == null) {
+                        if (changed) blockMenu.markDirty();
+                        return;
+                    }
 
                     if (quantumCache.getItemStack() == null || quantumCache.getAmount() <= 0) {
                         blockMenu.replaceExistingItem(slot, null);
@@ -118,9 +129,11 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
                     current += tmp.getOrDefault(itemKey, 0L);
                     QuantumCacheUtils.setAmount(quantumCache, current);
                     QuantumUtils.setQuantumCache(itemStack, quantumCache);
+                    if (toTake > 0) changed = true;
                 }
             }
 
+            if (changed) blockMenu.markDirty();
             return;
         }
 
@@ -143,7 +156,10 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
                                 .map(Map.Entry::getKey)
                                 .toArray(ItemKey[]::new));
 
-                if (storage.length == 0) return;
+                if (storage.length == 0) {
+                    if (changed) blockMenu.markDirty();
+                    return;
+                }
                 ItemHashMap<Long> tmp = networkStorage
                         .takeItem(new ItemRequest(storage[0], (long) (81920 + (meStorageCellCache.getSize() * 0.01))))
                         .getStorageUnsafe();
@@ -151,6 +167,7 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
                 ItemUtils.trim(tmp);
                 networkStorage.pushItem(tmp);
                 MEItemStorageCell.updateLore(itemStack);
+                changed = true;
             }
 
             if (itemStack != null
@@ -159,8 +176,14 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
                     && ItemUtils.getSlimefunItemFast(itemStack, NetworkQuantumStorage.class) != null) {
                 QuantumCache quantumCache = QuantumUtils.getQuantumCache(itemStack);
 
-                if (quantumCache == null) return;
-                if (quantumCache.getItemStack() == null) return;
+                if (quantumCache == null) {
+                    if (changed) blockMenu.markDirty();
+                    return;
+                }
+                if (quantumCache.getItemStack() == null) {
+                    if (changed) blockMenu.markDirty();
+                    return;
+                }
 
                 if (quantumCache.getItemStack() == null || quantumCache.getAmount() >= QuantumCacheUtils.getLimit(quantumCache)) {
                     blockMenu.replaceExistingItem(slot, null);
@@ -182,8 +205,10 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
                 current += tmp.getOrDefault(itemKey, 0L);
                 QuantumCacheUtils.setAmount(quantumCache, current);
                 QuantumUtils.setQuantumCache(itemStack, quantumCache);
+                if (toTake > 0) changed = true;
             }
         }
+        if (changed) blockMenu.markDirty();
     }
 
     public MEIOPort(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {

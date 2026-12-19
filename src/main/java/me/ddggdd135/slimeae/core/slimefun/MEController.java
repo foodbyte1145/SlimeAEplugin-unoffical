@@ -23,7 +23,7 @@ public class MEController extends TickingBlock implements IMEController {
 
     @Override
     public boolean isSynchronized() {
-        return false;
+        return true;
     }
 
     @Override

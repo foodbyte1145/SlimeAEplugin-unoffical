@@ -38,7 +38,7 @@ public class MECleaner extends TickingBlock implements IMEObject, InventoryBlock
 
     @Override
     public boolean isSynchronized() {
-        return false;
+        return true;
     }
 
     @Override

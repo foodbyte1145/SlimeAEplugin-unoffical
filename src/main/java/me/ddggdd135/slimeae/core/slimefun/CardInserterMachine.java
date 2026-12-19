@@ -90,7 +90,7 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
 
     @Override
     public boolean isSynchronized() {
-        return false;
+        return true;
     }
 
     @Override
@@ -727,6 +727,7 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
         }
 
         ItemUtils.setSettingItem(targetMenu.getInventory(), targetSlot, taken);
+        targetMenu.markDirty();
 
         SlimefunBlockData targetData = StorageCacheUtils.getBlock(target.block.getLocation());
         if (targetData != null) ICardHolder.updateCache(target.block, target.holder, targetData);
@@ -769,6 +770,7 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
             if (taken == null) break;
 
             ItemUtils.setSettingItem(targetMenu.getInventory(), targetSlot, taken);
+            targetMenu.markDirty();
             SlimefunBlockData targetData = StorageCacheUtils.getBlock(target.block.getLocation());
             if (targetData != null) ICardHolder.updateCache(target.block, target.holder, targetData);
             inserted++;
@@ -815,6 +817,7 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
             if (taken == null) break;
 
             ItemUtils.setSettingItem(targetMenu.getInventory(), targetSlot, taken);
+            targetMenu.markDirty();
             inserted++;
         }
 
@@ -868,6 +871,7 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
                 if (taken == null) return didInsert;
 
                 ItemUtils.setSettingItem(targetMenu.getInventory(), targetSlot, taken);
+                targetMenu.markDirty();
                 inserted++;
             }
 
@@ -896,6 +900,7 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
                 ItemStack single = item.asOne();
                 if (item.getAmount() > 1) {
                     item.setAmount(item.getAmount() - 1);
+                    menu.markDirty();
                 } else {
                     menu.replaceExistingItem(slot, null);
                 }

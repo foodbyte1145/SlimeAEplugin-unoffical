@@ -101,6 +101,7 @@ public class PatternResetMachine extends SlimefunItem implements InventoryBlock 
                         player.sendMessage(ChatColor.RED + "只能放入样板！");
                     }
                 }
+                menu.markDirty();
                 return false;
             }
 
@@ -131,6 +132,7 @@ public class PatternResetMachine extends SlimefunItem implements InventoryBlock 
                         cursor.setAmount(cursor.getAmount() + current.getAmount());
                         inv.setItem(slot, null);
                     }
+                    menu.markDirty();
                     return false;
                 }
             }
@@ -205,6 +207,7 @@ public class PatternResetMachine extends SlimefunItem implements InventoryBlock 
             menu.replaceExistingItem(INPUT_SLOT, null);
         }
 
+        menu.markDirty();
         player.sendMessage(ChatColor.GREEN + "样板已重置为空白样板！");
     }
 

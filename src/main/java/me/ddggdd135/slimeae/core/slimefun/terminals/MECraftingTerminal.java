@@ -159,6 +159,7 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
                 ItemStack item = blockMenu.getItemInSlot(slot);
                 if (item != null && !item.getType().isAir()) networkStorage.pushItem(item);
             }
+            blockMenu.markDirty();
             return false;
         });
 
@@ -209,6 +210,7 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
                 if (gotten.length != 0) itemStack.setAmount(gotten[0].getAmount());
             }
         }
+        blockMenu.markDirty();
     }
 
     @Nullable public ItemStack matchItem(@Nonnull Block block) {

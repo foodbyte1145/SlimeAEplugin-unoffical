@@ -39,7 +39,7 @@ public class MolecularAssembler extends TickingBlock
 
     @Override
     public boolean isSynchronized() {
-        return false;
+        return true;
     }
 
     @Override

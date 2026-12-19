@@ -34,11 +34,11 @@ import org.jetbrains.annotations.NotNull;
 public class MECraftingTrigger extends TickingBlock implements IMEObject, InventoryBlock {
     public static final String AMOUNT_KEY = "amount";
     private static long defaultAmount = 64L;
-    private static Map<Location, Long> ticks = new HashMap<>();
+    private static final Map<Location, Long> ticks = new java.util.concurrent.ConcurrentHashMap<>();
 
     @Override
     public boolean isSynchronized() {
-        return false;
+        return true;
     }
 
     @Override
@@ -52,6 +52,7 @@ public class MECraftingTrigger extends TickingBlock implements IMEObject, Invent
         addItemHandler(new SimpleBlockBreakHandler() {
             @Override
             public void onBlockBreak(@NotNull Block block) {
+                ticks.remove(block.getLocation());
                 BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
                 if (blockMenu == null) return;
 

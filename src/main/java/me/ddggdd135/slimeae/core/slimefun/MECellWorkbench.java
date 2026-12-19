@@ -125,7 +125,7 @@ public class MECellWorkbench extends SlimefunItem implements InventoryBlock {
 
                 ItemStack storageCell = ItemUtils.getSettingItem(blockMenu.getInventory(), getStorageCellSlot());
 
-                if (!SlimefunUtils.isItemSimilar(storageCell, MenuItems.STORAGE_CELL, true, false)) {
+                if (storageCell != null && !SlimefunUtils.isItemSimilar(storageCell, MenuItems.STORAGE_CELL, true, false)) {
                     b.getWorld().dropItem(b.getLocation(), storageCell);
                 }
             }
@@ -217,6 +217,7 @@ public class MECellWorkbench extends SlimefunItem implements InventoryBlock {
                     if (SlimefunUtils.isItemSimilar(itemStack, MenuItems.STORAGE_CELL, true, false)) return false;
 
                     MEStorageCellCache cache = MEItemStorageCell.getStorage(itemStack);
+                    if (cache == null) return false;
                     MEStorageCellFilterData data = cache.getFilterData();
 
                     if (data.getFilters().size() >= getSettingSlots().length

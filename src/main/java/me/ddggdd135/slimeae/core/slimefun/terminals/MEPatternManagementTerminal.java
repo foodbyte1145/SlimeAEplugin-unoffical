@@ -252,6 +252,7 @@ public class MEPatternManagementTerminal extends METerminal {
         ItemStack inputItem = blockMenu.getItemInSlot(getInputSlot());
         if (inputItem == null || inputItem.getType().isAir()) return;
         if (ItemUtils.getSlimefunItemFast(inputItem, Pattern.class) == null) return;
+        int originalAmount = inputItem.getAmount();
         try {
             CraftingRecipe recipe = Pattern.getRecipe(inputItem);
             if (recipe == null) return;
@@ -282,9 +283,10 @@ public class MEPatternManagementTerminal extends METerminal {
             if (holderMenu == null) continue;
             if (tryPlacePattern(holderMenu, patternSlots, inputItem)) {
                 info.setNeedsRecipeUpdate(true);
-                if (inputItem.getAmount() <= 0) return;
+                if (inputItem.getAmount() <= 0) break;
             }
         }
+        if (inputItem.getAmount() != originalAmount) blockMenu.markDirty();
     }
 
     private boolean tryPlacePattern(BlockMenu holderMenu, int[] patternSlots, ItemStack pattern) {

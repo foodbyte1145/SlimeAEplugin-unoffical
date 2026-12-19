@@ -48,7 +48,7 @@ public class MELevelEmitter extends TickingBlock implements IMEObject, Inventory
 
     @Override
     public boolean isSynchronized() {
-        return false;
+        return true;
     }
 
     @Override

@@ -419,7 +419,7 @@ public class MEAllInOneTerminal extends METerminal {
         player.sendMessage(CMIChatColor.translate("&e输入合成数量 &7(输入cancel取消)"));
         ChatUtils.awaitInput(player, msg -> {
             if (!SlimeAEPlugin.getNetworkData().AllNetworkData.contains(info)) return;
-            Bukkit.getScheduler().runTaskAsynchronously(SlimeAEPlugin.getInstance(), () -> {
+            Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
                 try {
                     int amount = Integer.parseInt(msg);
                     if (amount > NetworkInfo.getMaxCraftingAmount()) {

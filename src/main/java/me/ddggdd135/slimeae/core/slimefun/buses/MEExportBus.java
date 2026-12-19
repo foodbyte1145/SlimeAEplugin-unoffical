@@ -63,7 +63,7 @@ public class MEExportBus extends MEBus implements ISettingSlotHolder {
 
     @Override
     public boolean isSynchronized() {
-        return false;
+        return true;
     }
 
     @Override

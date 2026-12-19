@@ -48,7 +48,7 @@ public class MEInterface extends TickingBlock
 
     @Override
     public boolean isSynchronized() {
-        return false;
+        return true;
     }
 
     @Override
@@ -63,6 +63,7 @@ public class MEInterface extends TickingBlock
         if (!ISettingSlotHolder.cache.containsKey(block.getLocation()))
             ISettingSlotHolder.updateCache(block, this, StorageCacheUtils.getBlock(block.getLocation()));
         List<Pair<ItemKey, Integer>> settings = ISettingSlotHolder.getCache(block.getLocation());
+        boolean mutated = false;
         for (int i = 0; i < getItemSlots().length; i++) {
             int slot = getItemSlots()[i];
 
@@ -70,14 +71,20 @@ public class MEInterface extends TickingBlock
             ItemStack itemStack = blockMenu.getItemInSlot(slot);
 
             if (setting == null) {
-                if (itemStack != null && !itemStack.getType().isAir()) networkStorage.pushItem(itemStack);
+                if (itemStack != null && !itemStack.getType().isAir()) {
+                    networkStorage.pushItem(itemStack);
+                    mutated = true;
+                }
                 continue;
             }
 
             ItemStack settingItemStack = setting.getFirstValue().getItemStack();
 
             if (!SlimefunUtils.isItemSimilar(settingItemStack, itemStack, true, false)) {
-                if (itemStack != null && !itemStack.getType().isAir()) networkStorage.pushItem(itemStack);
+                if (itemStack != null && !itemStack.getType().isAir()) {
+                    networkStorage.pushItem(itemStack);
+                    mutated = true;
+                }
                 continue;
             }
 
@@ -89,6 +96,7 @@ public class MEInterface extends TickingBlock
                 toPush.setAmount(amount - setting.getSecondValue());
                 networkStorage.pushItem(toPush);
                 itemStack.setAmount(setting.getSecondValue() + toPush.getAmount());
+                mutated = true;
                 continue;
             }
 
@@ -110,6 +118,7 @@ public class MEInterface extends TickingBlock
             }
         }
 
+        if (mutated) blockMenu.markDirty();
         tickCards(block, item, data);
     }
 

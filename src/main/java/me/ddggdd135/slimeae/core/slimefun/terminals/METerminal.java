@@ -118,7 +118,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
 
     @Override
     public boolean isSynchronized() {
-        return false;
+        return true;
     }
 
     @Override
@@ -130,7 +130,10 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
         if (info == null) return;
         ItemStack itemStack = blockMenu.getItemInSlot(getInputSlot());
-        if (itemStack != null && !itemStack.getType().isAir()) info.getStorage().pushItem(itemStack);
+        if (itemStack != null && !itemStack.getType().isAir()) {
+            info.getStorage().pushItem(itemStack);
+            blockMenu.markDirty();
+        }
     }
 
     public METerminal(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {
@@ -534,6 +537,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
             ItemStack slotItem = menu.getItemInSlot(getInputSlot());
             if (slotItem != null && !slotItem.getType().isAir()) {
                 info.getStorage().pushItem(slotItem);
+                menu.markDirty();
             }
 
             return false;

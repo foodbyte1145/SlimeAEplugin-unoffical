@@ -217,7 +217,7 @@ public class CraftTaskPersistence {
         List<TaskRecord> records = new ArrayList<>();
         try (Connection conn = connMgr.getReadConnection();
                 PreparedStatement ps = conn.prepareStatement(
-                        "SELECT * FROM ae_v3_craft_tasks WHERE controller_world = ? AND controller_x = ? AND controller_y = ? AND controller_z = ? AND is_suspended = 1")) {
+                        "SELECT * FROM ae_v3_craft_tasks WHERE controller_world = ? AND controller_x = ? AND controller_y = ? AND controller_z = ? AND is_suspended = 1 ORDER BY created_at ASC")) {
             ps.setString(1, worldName);
             ps.setInt(2, ctrl.getBlockX());
             ps.setInt(3, ctrl.getBlockY());

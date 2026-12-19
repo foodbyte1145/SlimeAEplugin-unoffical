@@ -150,9 +150,8 @@ public class MEPatternManagementTerminal extends METerminal {
             SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
             if (sfItem == null) continue;
 
-            // 绑定了流程分配器的接口专用于流程配方，不被样板管理器统计/分发（但仍可从接口本体取出）
-            if (isAllocatorBoundInterface(holderLoc.getBlock())) continue;
-
+            // 绑定流程分配器的接口同样纳入读取/取出/检查；仅"自动载入/自动分发"排除它们
+            // （见 PatternAutoLoader.collectFreeSlots 与 distributePatternFromInput）。
             int[] patternSlots;
             if (sfItem instanceof MEPatternInterface mpi) {
                 patternSlots = mpi.getPatternSlots();
@@ -191,8 +190,8 @@ public class MEPatternManagementTerminal extends METerminal {
 
     /**
      * 判断样板接口是否绑定了流程分配器：其六个相邻面中任意一个是 CookingAllocator 即视为绑定。
-     * 绑定的接口专用于流程(Cooking)配方，样板管理器既不统计显示、也不向其分发样板；
-     * 玩家仍可直接打开该接口手动取出/放入样板，不受影响。
+     * 绑定的接口专用于流程配方，仅禁止"自动放入"（样板管理终端输入槽自动分发 / 编码后自动载入）；
+     * 样板管理器仍会读取、展示并允许玩家点击取出，也纳入重复/无效检查。
      *
      * 采用实时邻接检测而非"放置时打标记"，天然覆盖：先放接口后放分配器、分配器被拆除/移动、
      * 活塞推动、爆炸等所有变更，无需维护标记的持久化与失效清理。

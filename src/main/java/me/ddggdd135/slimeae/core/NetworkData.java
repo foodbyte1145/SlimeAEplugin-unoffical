@@ -278,18 +278,15 @@ public class NetworkData {
         }
 
         // 原子地替换底层数据：先设置 F9 缓存快照，使 getRecipes() 返回新结果，
-        // 然后再更新底层数据结构。这避免了 clear()+putAll() 之间的竞态条件。
+        // 再通过 volatile 写入整体发布不可变快照。读方（异步终端 tick / 自动合成任务）
+        // 要么看到完整旧快照、要么看到完整新快照，不存在 clear()+putAll() 的中间空窗口。
         info.setRecipeCache(Collections.unmodifiableSet(newCachedRecipes));
         info.setOutputIndex(newOutputIndex);
         info.setRecipeToHolders(newRecipeToHolders);
         info.setCachedCraftingDevices(devicesCache);
-
-        info.getCraftingHolders().clear();
-        info.getCraftingHolders().addAll(newCraftingHolders);
-        info.getRecipeMap().clear();
-        info.getRecipeMap().putAll(newRecipeMap);
-        info.getVirtualCraftingDeviceSpeeds().clear();
-        info.getVirtualCraftingDeviceSpeeds().putAll(newSpeeds);
+        info.replaceCraftingHolders(newCraftingHolders);
+        info.replaceRecipeMap(newRecipeMap);
+        info.replaceVirtualCraftingDeviceSpeeds(newSpeeds);
 
         return true;
     }

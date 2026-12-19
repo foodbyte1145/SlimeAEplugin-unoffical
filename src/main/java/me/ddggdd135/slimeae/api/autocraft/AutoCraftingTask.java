@@ -375,7 +375,7 @@ public class AutoCraftingTask implements IDisposable {
             SlimeAEPlugin.getCraftTaskPersistence().saveSuspended(this);
         }
 
-        info.getAutoCraftingSessions().remove(this);
+        info.removeAutoCraftingTask(this);
     }
 
     @Nonnull
@@ -1035,7 +1035,7 @@ public class AutoCraftingTask implements IDisposable {
 
         menu.addMenuCloseHandler(player -> {});
 
-        info.getAutoCraftingSessions().add(this);
+        info.addAutoCraftingTask(this);
         return true;
     }
 
@@ -1055,7 +1055,7 @@ public class AutoCraftingTask implements IDisposable {
         AutoCraftingTaskDisposingEvent e = new AutoCraftingTaskDisposingEvent(this);
         Bukkit.getPluginManager().callEvent(e);
 
-        info.getAutoCraftingSessions().remove(this);
+        info.removeAutoCraftingTask(this);
 
         // 退还虚拟合成的在途原料：processStep 启动虚拟合成时已从 storage 扣掉
         // input×virtualRunning，原料既不在 storage 里也不会产出。任何带着 virtualRunning

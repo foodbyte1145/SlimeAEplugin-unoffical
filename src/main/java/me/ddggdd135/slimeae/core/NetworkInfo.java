@@ -32,14 +32,25 @@ import org.bukkit.inventory.ItemStack;
 
 public class NetworkInfo implements IDisposable {
     private final Location controller;
-    private Set<Location> children = new ConcurrentHashSet<>();
-    private final Set<Location> craftingHolders = new ConcurrentHashSet<>();
-    private final Map<Location, Set<CraftingRecipe>> recipeMap = new ConcurrentHashMap<>();
-    private final Map<CraftType, Integer> virtualCraftingDeviceSpeeds = new ConcurrentHashMap<>();
+    // volatile：replaceChildren 会换引用，读方（异步 ticker/终端）需立即看到新集合
+    private volatile Set<Location> children = new ConcurrentHashSet<>();
+    // 以下三者为不可变快照，由 replaceXxx 在 volatile 写入中整体替换发布：
+    // 异步 ticker 重建与终端读取并发时，读方只会看到完整旧快照或完整新快照，
+    // 不会撞上 clear() 之后 addAll()/putAll() 之前的空窗口。
+    private volatile Set<Location> craftingHolders = Collections.emptySet();
+    private volatile Map<Location, Set<CraftingRecipe>> recipeMap = Collections.emptyMap();
+    private volatile Map<CraftType, Integer> virtualCraftingDeviceSpeeds = Collections.emptyMap();
     private final Map<CraftType, Integer> virtualCraftingDeviceUsed = new ConcurrentHashMap<>();
     private volatile StorageCollection storage = new StorageCollection();
     private volatile IStorage storageNoNetworks = new StorageCollection();
     private final ConcurrentHashSet<AutoCraftingTask> autoCraftingTasks = new ConcurrentHashSet<>();
+    /** 合成任务优先级队列的写锁；读方走 volatile 不可变快照，无需加锁。 */
+    private final Object autoCraftingTaskLock = new Object();
+    /** 合成任务优先级顺序快照：索引 0 优先级最高、最先执行。 */
+    private volatile List<AutoCraftingTask> autoCraftingTaskOrder = Collections.emptyList();
+    /** 优先级调节冷却（每玩家独立，5 秒）。 */
+    private static final long PRIORITY_COOLDOWN_MS = 5_000L;
+    private static final Map<UUID, Long> priorityCooldown = new ConcurrentHashMap<>();
     private final AEMenu autoCraftingMenu = new AEMenu("&e自动合成任务");
     private final ItemStorage tempStorage = new ItemStorage();
 
@@ -286,6 +297,11 @@ public class NetworkInfo implements IDisposable {
         return craftingHolders;
     }
 
+    /** 以不可变快照整体替换样板接口集合，避免 clear()+addAll() 的并发空窗口。 */
+    public void replaceCraftingHolders(@Nonnull Set<Location> holders) {
+        this.craftingHolders = Collections.unmodifiableSet(new HashSet<>(holders));
+    }
+
     @Nonnull
     public Set<CraftingRecipe> getRecipes(@Nonnull Block holder) {
         return recipeMap.get(holder.getLocation());
@@ -296,9 +312,23 @@ public class NetworkInfo implements IDisposable {
         return recipeMap;
     }
 
+    /** 以不可变快照整体替换配方表（每个接口的配方集合也做防御性拷贝），避免 clear()+putAll() 的并发空窗口。 */
+    public void replaceRecipeMap(@Nonnull Map<Location, Set<CraftingRecipe>> map) {
+        Map<Location, Set<CraftingRecipe>> snapshot = new HashMap<>();
+        for (Map.Entry<Location, Set<CraftingRecipe>> entry : map.entrySet()) {
+            snapshot.put(entry.getKey(), Collections.unmodifiableSet(new HashSet<>(entry.getValue())));
+        }
+        this.recipeMap = Collections.unmodifiableMap(snapshot);
+    }
+
     @Nonnull
     public Map<CraftType, Integer> getVirtualCraftingDeviceSpeeds() {
         return virtualCraftingDeviceSpeeds;
+    }
+
+    /** 以不可变快照整体替换各配方类型的虚拟设备总速度，避免 clear()+putAll() 的并发空窗口。 */
+    public void replaceVirtualCraftingDeviceSpeeds(@Nonnull Map<CraftType, Integer> speeds) {
+        this.virtualCraftingDeviceSpeeds = Collections.unmodifiableMap(new HashMap<>(speeds));
     }
 
     @Nonnull
@@ -407,6 +437,68 @@ public class NetworkInfo implements IDisposable {
         return autoCraftingTasks;
     }
 
+    /**
+     * 登记合成任务并追加到优先级队列末尾（优先级最低）。
+     * 与 {@link #getAutoCraftingSessions()} 的集合保持同步，替代直接 add。
+     */
+    public boolean addAutoCraftingTask(@Nonnull AutoCraftingTask task) {
+        synchronized (autoCraftingTaskLock) {
+            if (!autoCraftingTasks.add(task)) return false;
+            List<AutoCraftingTask> next = new ArrayList<>(autoCraftingTaskOrder.size() + 1);
+            next.addAll(autoCraftingTaskOrder);
+            next.add(task);
+            autoCraftingTaskOrder = Collections.unmodifiableList(next);
+            return true;
+        }
+    }
+
+    /** 从集合与优先级队列中同时移除合成任务。 */
+    public void removeAutoCraftingTask(@Nonnull AutoCraftingTask task) {
+        synchronized (autoCraftingTaskLock) {
+            autoCraftingTasks.remove(task);
+            if (autoCraftingTaskOrder.contains(task)) {
+                List<AutoCraftingTask> next = new ArrayList<>(autoCraftingTaskOrder);
+                next.remove(task);
+                autoCraftingTaskOrder = Collections.unmodifiableList(next);
+            }
+        }
+    }
+
+    /**
+     * 把任务在优先级队列中前移一位。
+     * 仅调整调度顺序，不挂起、不销毁、不重建任务，也不触碰其步骤/设备/在制物品状态，
+     * 因此流程配方（含真实设备在制与虚拟在制步骤）不会被中断或丢料。
+     *
+     * @return true 表示已前移；false 表示任务不在队列中或已在首位
+     */
+    public boolean moveAutoCraftingTaskForward(@Nonnull AutoCraftingTask task) {
+        synchronized (autoCraftingTaskLock) {
+            List<AutoCraftingTask> current = autoCraftingTaskOrder;
+            int index = current.indexOf(task);
+            if (index <= 0) return false;
+            List<AutoCraftingTask> next = new ArrayList<>(current);
+            next.set(index, current.get(index - 1));
+            next.set(index - 1, task);
+            autoCraftingTaskOrder = Collections.unmodifiableList(next);
+            return true;
+        }
+    }
+
+    /** 当前合成任务的优先级顺序快照：索引 0 最先执行。 */
+    @Nonnull
+    public List<AutoCraftingTask> getOrderedAutoCraftingTasks() {
+        return autoCraftingTaskOrder;
+    }
+
+    private static synchronized boolean tryConsumePriorityCooldown(@Nonnull Player player) {
+        long now = System.currentTimeMillis();
+        UUID uuid = player.getUniqueId();
+        Long last = priorityCooldown.get(uuid);
+        if (last != null && now - last < PRIORITY_COOLDOWN_MS) return false;
+        priorityCooldown.put(uuid, now);
+        return true;
+    }
+
     public void openAutoCraftingSessionsMenu(@Nonnull Player player) {
         // 打开前菜单还没有 viewer，必须强制刷新一次，否则玩家会看到旧内容
         updateAutoCraftingMenu(true);
@@ -421,8 +513,9 @@ public class NetworkInfo implements IDisposable {
         // 每个网络 tick 都会调用；没有玩家查看时跳过整轮 ItemStack/Lore/NBT 重建
         if (!force && autoCraftingMenu.getInventory().getViewers().isEmpty()) return;
 
-        List<AutoCraftingTask> tasks = getAutoCraftingSessions().toList();
-        if (tasks.size() > 53) tasks = tasks.subList(tasks.size() - 53, tasks.size());
+        // 按优先级顺序展示：索引 0（最高优先级）显示在最前
+        List<AutoCraftingTask> ordered = getOrderedAutoCraftingTasks();
+        List<AutoCraftingTask> tasks = ordered.size() > 53 ? ordered.subList(0, 53) : ordered;
 
         int i = 0;
         for (AutoCraftingTask task : tasks) {
@@ -447,10 +540,26 @@ public class NetworkInfo implements IDisposable {
             if (lore == null) lore = new ArrayList<>();
             lore.add("");
             lore.add("&e点击查看");
+            lore.add("&eshift+左键以提高该任务优先级");
             itemStack.setLore(CMIChatColor.translate(lore));
 
             autoCraftingMenu.replaceExistingItem(i, itemStack);
             autoCraftingMenu.addMenuClickHandler(i, (player, i1, itemStack1, clickAction) -> {
+                if (clickAction.isShiftClicked() && !clickAction.isRightClicked()) {
+                    if (getOrderedAutoCraftingTasks().indexOf(task) <= 0) {
+                        player.sendMessage(CMIChatColor.translate("&e该任务已处于最高优先级"));
+                        return false;
+                    }
+                    if (!tryConsumePriorityCooldown(player)) {
+                        player.sendMessage(CMIChatColor.translate("&4冷却中..."));
+                        return false;
+                    }
+                    // 仅交换优先级队列中的相邻位置，不中断任务，流程配方在制步骤不受影响
+                    if (moveAutoCraftingTaskForward(task)) {
+                        updateAutoCraftingMenu(true);
+                    }
+                    return false;
+                }
                 task.showGUI(player);
                 return false;
             });

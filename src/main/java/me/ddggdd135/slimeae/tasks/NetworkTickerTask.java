@@ -12,6 +12,7 @@ import java.util.logging.Level;
 import javax.annotation.Nonnull;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.AutoCraftingTask;
+import me.ddggdd135.slimeae.api.autocraft.TaskState;
 import me.ddggdd135.slimeae.api.database.v3.CraftTaskPersistence;
 import me.ddggdd135.slimeae.api.enums.AETaskType;
 import me.ddggdd135.slimeae.api.events.AEPostTaskEvent;
@@ -155,9 +156,11 @@ public class NetworkTickerTask implements Runnable {
                         }
                     });
 
-                    // tick autoCrafting
-                    Set<AutoCraftingTask> tasks = new HashSet<>(info.getAutoCraftingSessions());
-                    for (AutoCraftingTask task : tasks) {
+                    // tick autoCrafting：按优先级顺序执行（索引 0 最高），
+                    // 高优先级任务先占用本 tick 的存储原料、真实设备与虚拟合成速度。
+                    for (AutoCraftingTask task : info.getOrderedAutoCraftingTasks()) {
+                        TaskState state = task.getTaskState();
+                        if (state == TaskState.DISPOSED || state == TaskState.SUSPENDED) continue;
                         if (!task.hasNext()) {
                             task.dispose();
                         } else task.moveNext(NetworkInfo.getMaxDevicesPerTick());

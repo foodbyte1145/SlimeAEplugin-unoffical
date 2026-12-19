@@ -100,7 +100,7 @@ public final class PatternAutoLoader {
                 continue;
             }
 
-            // 与样板管理终端一致：绑定流程分配器的接口不接收普通样板分发
+            // 绑定流程分配器的接口专用于流程配方，禁止自动放入普通样板（读取/取出不受限）
             if (isAllocatorBoundInterface(holderLoc.getBlock())) continue;
 
             BlockMenu holderMenu = blockData.getBlockMenu();

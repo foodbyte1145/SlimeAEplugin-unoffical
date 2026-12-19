@@ -39,6 +39,7 @@ SlimeAE.iml
 
 # reports
 report*.md
+.workbuddy/
 .gradle/
 !gradle/wrapper/gradle-wrapper.jar
 !lib/*.jar

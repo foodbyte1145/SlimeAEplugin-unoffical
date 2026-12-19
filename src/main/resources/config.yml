@@ -100,7 +100,7 @@ enable_FinalTECH_BedrockCraftTable: true
 # 世界生成设置
 world-gen:
   # 是否启用矿石生成
-  enable-ore-gen: true 
+  enable-ore-gen: false 
 
 storage:
   # 数据库类型: sqlite / mysql

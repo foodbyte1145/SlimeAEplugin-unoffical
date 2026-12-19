@@ -2,21 +2,53 @@
 
 ![](https://cdn.jsdelivr.net/gh/TimetownDev/SlimeAE@master/imgs/SlimeAE.png)
 
-SlimeAE 是一个 Slimefun 附属插件：新增完整的 ME 存储网络——上百种设备与终端、自动合成系统、世界矿石生成，可接入 10 余个其他附属。
+SlimeAE 是一个 Slimefun 附属插件：新增完整的 ME 存储网络——上百种设备与终端、自动合成系统、世界矿石生成，让玩家获取与mod版ae近似的体验。  
+可接入 10 余个其他附属。兼容无尽，逻辑工艺等的大型配方。
 
 原项目地址：[TimetownDev/SlimeAE](https://github.com/TimetownDev/SlimeAE)（本仓库为维护分支）
+
+> [!TIP]
+> 使用前建议在配置文件中将`independent-pool`设置为`true`以使用独立数据库。
+> 迁移为独立数据库的说明参考[参数说明](#参数说明)
+
+## 项目说明
+
+原版ae早已停止更新，最近一次更新已经是8个月前  
+而ea作为一个非常强大的附属依然被众多玩家与腐竹所选择。  
+但是其孱弱的性能以及成堆的bug使得玩家使用体验大幅下降。  
+为此，就有了本仓库。
+代码部分由[养坤场管理员](https://github.com/ykcgly)提供  
+由[食物字节](https://github.com/foodbyte1145)与`xineloveni`提供功能测试与bug筛查。
+
+> [!NOTE]
+> 在该优化项目中
+> 95%以上代码均由ai提供！（仅针对新增代码）
+> 如果你遇到问题或者是有好的想法，可以在[这里](https://github.com/foodbyte1145/SlimeAEplugin-unoffical/issues)提个issue
+> 当然如果你有能力，欢迎给本仓库提个pr。awa
 
 ## 前置
 
 | 插件 | 说明 |
 | --- | --- |
-| [Slimefun4](https://github.com/SlimefunGuguProject/Slimefun4) | 必需 |
-| [鬼斩前置库 GuizhanLibPlugin](https://50l.cc/gzlib) | 必需 |
-| [GuguSlimefunLib](https://builds.guizhanss.com/TimetownDev/GuguSlimefunLib/master) | 必需 |
+| [Slimefun4](https://resources.guizhanss.com/plugin/Slimefun4) | 必需 |
+| [鬼斩前置库 GuizhanLibPlugin](https://resources.guizhanss.com/plugin/GuizhanLibPlugin) | 必需 |
+| [GuguSlimefunLib](https://resources.guizhanss.com/plugin/GuguSlimefunLib) | 必需 |
 
 ### 可联动扩展（可选）
 
-安装后自动接入，缺失时对应功能停用：无尽贪婪（InfinityExpansion）、蓬松机器（FluffyMachines）、网络（Networks / Networks-Changed）、网络拓展（NetworksExpansion）、末地科技（TranscEndence）、更好的粘液书（JustEnoughGuide）、星系（Galactifun）、黑曜石科技（ObsidianExpansion）、异域花园（ExoticGarden）、逻辑工艺（LogiTech）、乱序技艺（FinalTECH-Changed）。
+安装后自动接入，缺失时对应功能停用：
+
+- [无尽贪婪（InfinityExpansion）](https://resources.guizhanss.com/plugin/InfinityExpansion)
+- [蓬松机器（FluffyMachines）](https://resources.guizhanss.com/plugin/FluffyMachines)
+- [网络（Networks / Networks-Changed）](https://resources.guizhanss.com/plugin/Networks)
+- [网络拓展（NetworksExpansion）](https://resources.guizhanss.com/plugin/NetworksExpansion)
+- [末地科技（TranscEndence）](https://resources.guizhanss.com/plugin/TranscEndence)
+- [更好的粘液书（JustEnoughGuide）](https://resources.guizhanss.com/plugin/JustEnoughGuide)
+- [星系（Galactifun）](https://resources.guizhanss.com/plugin/Galactifun)
+- [黑曜石科技（ObsidianExpansion）](https://resources.guizhanss.com/plugin/Obsidian-Armor)
+- [异域花园（ExoticGarden）](https://resources.guizhanss.com/plugin/ExoticGardenComplex)
+- [逻辑工艺（LogiTech）](https://resources.guizhanss.com/plugin/LogiTech)
+- [乱序技艺（FinalTECH-Changed）](https://resources.guizhanss.com/plugin/FinalTECH-Changed)
 
 ## 命令
 
@@ -37,13 +69,22 @@ SlimeAE 是一个 Slimefun 附属插件：新增完整的 ME 存储网络——�
 | `/ae repair` | 修复数据库 |
 | `/ae export` / `/ae import` | 导出/导入数据 |
 
+### 参数说明
+
+| 命令 | 说明 |
+|-----|-------|
+| /ae export <元件的uuid> | 导出某个存储单元的数据 |
+| /ae import <文件名> | 从导出目录导入一个.json文件 |
+| /ae export-all | 导出所有元件的数据，一般用于数据库迁移 |
+| /ae import-all | 导入导出目录下全部的.json文件 |
+
 ## 配置
 
 首次启动后生成 `plugins/SlimeAEPlugin/config.yml`，常用项：
 
 - `auto-update`：自动更新（默认开）
 - `auto-crafting.*`：自动合成任务数上限、并行度、持久化
-- `world-gen.enable-ore-gen`：世界矿石生成开关
+- `world-gen.enable-ore-gen`：世界矿石生成开关，默认`false`，因为没什么用并且会造成一些额外性能消耗..
 - `reskin-machine.*`：ME 材质转换机开关与黑名单
 - `storage.*`：数据库（sqlite/mysql）、备份与日志保留策略
 
@@ -60,10 +101,6 @@ SlimeAE 是一个 Slimefun 附属插件：新增完整的 ME 存储网络——�
 ## 下载
 
 [![构建状态](https://builds.guizhanss.com/api/badge/balugaq/SlimeAE/master/latest)](https://builds.guizhanss.com/balugaq/SlimeAE/master)
-
-## 反馈
-
-优先通过 [GitHub Issues](https://github.com/balugaq/SlimeAE/issues) 反馈；没有 GitHub 账号可加作者 QQ。
 
 ## 许可
 

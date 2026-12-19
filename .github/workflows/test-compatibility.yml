@@ -44,7 +44,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           # 21 跑旧版本；26.x 起的 Paper 要求 Java 25

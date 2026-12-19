@@ -41,7 +41,7 @@ jobs:
         version: ${{ fromJson(needs.prepare.outputs.versions) }}
       fail-fast: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Java
         uses: actions/setup-java@v4

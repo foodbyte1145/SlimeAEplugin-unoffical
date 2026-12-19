@@ -70,7 +70,7 @@ public class IterativeCraftCalculator {
 
     public void processAll() {
         while (state == State.RUNNING) {
-            processSlice(Long.MAX_VALUE);
+            processSlice();
         }
     }
 

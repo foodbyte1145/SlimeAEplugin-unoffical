@@ -42,6 +42,7 @@ public class NetworkInfo implements IDisposable {
     private volatile Map<CraftType, Integer> virtualCraftingDeviceSpeeds = Collections.emptyMap();
     private final Map<CraftType, Integer> virtualCraftingDeviceUsed = new ConcurrentHashMap<>();
     private volatile StorageCollection storage = new StorageCollection();
+    private volatile StorageCollection storageCells = new StorageCollection();
     private volatile IStorage storageNoNetworks = new StorageCollection();
     private final ConcurrentHashSet<AutoCraftingTask> autoCraftingTasks = new ConcurrentHashSet<>();
     /** 合成任务优先级队列的写锁；读方走 volatile 不可变快照，无需加锁。 */
@@ -74,6 +75,7 @@ public class NetworkInfo implements IDisposable {
     private volatile boolean needsChildrenUpdate = false;
     private volatile boolean needsStorageUpdate = false;
     private volatile boolean needsRecipeUpdate = false;
+    private volatile String autoCraftingMenuSignature = "";
     private final AtomicInteger controllerUnavailableTicks = new AtomicInteger();
 
     private volatile int parallelProcessorCount = 0;
@@ -187,6 +189,15 @@ public class NetworkInfo implements IDisposable {
 
     public void setStorage(@Nonnull StorageCollection storage) {
         this.storage = storage;
+    }
+
+    @Nonnull
+    public StorageCollection getStorageCells() {
+        return storageCells;
+    }
+
+    public void setStorageCells(@Nonnull StorageCollection storageCells) {
+        this.storageCells = storageCells;
     }
 
     @Nonnull
@@ -556,6 +567,14 @@ public class NetworkInfo implements IDisposable {
         // 按优先级顺序展示：索引 0（最高优先级）显示在最前
         List<AutoCraftingTask> ordered = getOrderedAutoCraftingTasks();
         List<AutoCraftingTask> tasks = ordered.size() > 53 ? ordered.subList(0, 53) : ordered;
+
+        StringBuilder signatureBuilder = new StringBuilder();
+        for (AutoCraftingTask task : tasks) {
+            signatureBuilder.append(task.getTaskId()).append(':').append(task.getCount()).append(';');
+        }
+        String signature = signatureBuilder.toString();
+        if (!force && signature.equals(autoCraftingMenuSignature)) return;
+        autoCraftingMenuSignature = signature;
 
         int i = 0;
         for (AutoCraftingTask task : tasks) {

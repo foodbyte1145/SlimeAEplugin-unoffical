@@ -73,11 +73,7 @@ public class MECleaner extends TickingBlock implements IMEObject, InventoryBlock
 
         long setting = getAmount(block.getLocation());
 
-        StorageCollection networkStorage = (StorageCollection) networkInfo.getStorage();
-        StorageCollection storageCells = new StorageCollection();
-        for (IStorage storage : networkStorage.getStorages()) {
-            if (storage instanceof MEStorageCellCache) storageCells.addStorage(storage);
-        }
+        StorageCollection storageCells = networkInfo.getStorageCells();
         ItemHashMap<Long> total = storageCells.getStorageUnsafe();
 
         for (int slot : getSettingSlots()) {

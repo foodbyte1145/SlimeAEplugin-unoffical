@@ -31,6 +31,7 @@ import me.ddggdd135.slimeae.api.interfaces.IMEObject;
 import me.ddggdd135.slimeae.api.interfaces.IStorage;
 import me.ddggdd135.slimeae.api.items.CreativeItemMap;
 import me.ddggdd135.slimeae.api.items.ItemRequest;
+import me.ddggdd135.slimeae.api.items.StorageCollection;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
 import me.ddggdd135.slimeae.core.items.SlimeAEItems;
@@ -217,6 +218,20 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         }
 
         IStorage networkStorage = info.getStorage();
+        Location loc = block.getLocation();
+        String storageSignature;
+        if (networkStorage instanceof StorageCollection storageCollection) {
+            storageSignature = storageCollection.getContentFingerprint();
+        } else {
+            ItemHashMap<Long> storageSnapshot = networkStorage.getStorageUnsafe();
+            long totalAmount = 0;
+            int keyHash = 0;
+            for (Map.Entry<ItemStack, Long> entry : storageSnapshot.entrySet()) {
+                totalAmount += entry.getValue();
+                keyHash = keyHash * 31 + entry.getKey().getType().hashCode();
+            }
+            storageSignature = storageSnapshot.size() + "|" + totalAmount + "|" + keyHash;
+        }
         ItemHashMap<Long> storage = networkStorage.getStorageUnsafe();
 
         List<?> viewers = blockMenu.getInventory().getViewers();
@@ -229,29 +244,14 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         String sortKey = StorageCacheUtils.getData(block.getLocation(), SORT_KEY);
         int sortId = (sortKey != null) ? Integer.parseInt(sortKey) : 0;
 
-        // F5: 计算存储内容的轻量级哈希（size + 总量和 + 物品类型哈希）用于脏检测
-        Location loc = block.getLocation();
-        int storageSize = storage.size();
-        long storageTotalAmount = 0;
-        int storageKeyHash = 0;
-        for (Map.Entry<ItemStack, Long> entry : storage.entrySet()) {
-            storageTotalAmount += entry.getValue();
-            storageKeyHash = storageKeyHash * 31 + entry.getKey().getType().hashCode();
-        }
-
-        // F7: 检查排序结果缓存
+        // F7: 检查排序结果缓存（使用 StorageCollection 的 O(1) 内容指纹做脏检测，
+        // 避免每 tick 对整网存储做全量遍历）
         SortedItemsCache cachedResult = sortedItemsCacheMap.get(loc);
         List<Map.Entry<ItemStack, Long>> items;
         int pinnedCount = 0;
 
         if (cachedResult != null
-                && cachedResult.isValid(
-                        filter,
-                        sortId,
-                        storageSize,
-                        storageTotalAmount,
-                        storageKeyHash,
-                        storage instanceof CreativeItemMap)) {
+                && cachedResult.isValid(filter, sortId, storageSignature, storage instanceof CreativeItemMap)) {
             // F5+F7: 缓存命中，数据未变化，复用上次的过滤+排序结果
             items = cachedResult.items;
             pinnedCount = cachedResult.pinnedCount;
@@ -292,9 +292,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
                     new SortedItemsCache(
                             filter,
                             sortId,
-                            storageSize,
-                            storageTotalAmount,
-                            storageKeyHash,
+                            storageSignature,
                             storage instanceof CreativeItemMap,
                             items,
                             pinnedCount));
@@ -684,9 +682,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
     private static class SortedItemsCache {
         final String filter;
         final int sortId;
-        final int storageSize;
-        final long storageTotalAmount;
-        final int storageKeyHash;
+        final String storageSignature;
         final boolean isCreative;
         final List<Map.Entry<ItemStack, Long>> items;
         final int pinnedCount;
@@ -696,36 +692,24 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         SortedItemsCache(
                 String filter,
                 int sortId,
-                int storageSize,
-                long storageTotalAmount,
-                int storageKeyHash,
+                String storageSignature,
                 boolean isCreative,
                 List<Map.Entry<ItemStack, Long>> items,
                 int pinnedCount) {
             this.filter = filter;
             this.sortId = sortId;
-            this.storageSize = storageSize;
-            this.storageTotalAmount = storageTotalAmount;
-            this.storageKeyHash = storageKeyHash;
+            this.storageSignature = storageSignature;
             this.isCreative = isCreative;
             this.items = items;
             this.pinnedCount = pinnedCount;
             this.createTime = System.currentTimeMillis();
         }
 
-        boolean isValid(
-                String filter,
-                int sortId,
-                int storageSize,
-                long storageTotalAmount,
-                int storageKeyHash,
-                boolean isCreative) {
+        boolean isValid(String filter, int sortId, String storageSignature, boolean isCreative) {
             if (System.currentTimeMillis() - createTime > CACHE_TTL) return false;
             return this.filter.equals(filter)
                     && this.sortId == sortId
-                    && this.storageSize == storageSize
-                    && this.storageTotalAmount == storageTotalAmount
-                    && this.storageKeyHash == storageKeyHash
+                    && this.storageSignature.equals(storageSignature)
                     && this.isCreative == isCreative;
         }
     }

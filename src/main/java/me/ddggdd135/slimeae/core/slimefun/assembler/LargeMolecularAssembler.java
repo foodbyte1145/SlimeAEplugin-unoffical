@@ -11,9 +11,11 @@ import io.github.thebusybiscuit.slimefun4.implementation.handlers.SimpleBlockBre
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import org.bukkit.Location;
 import me.ddggdd135.guguslimefunlib.api.abstracts.TickingBlock;
 import me.ddggdd135.guguslimefunlib.api.interfaces.InventoryBlock;
 import me.ddggdd135.slimeae.api.abstracts.Card;
@@ -34,6 +36,8 @@ import org.bukkit.inventory.ItemStack;
 public class LargeMolecularAssembler extends TickingBlock
         // 如果不是TickingBlock的话 玩家不打开一次方块就没法自动合成 奇怪的bug
         implements IMEVirtualCraftDevice, InventoryBlock, ICardHolder {
+    private static final Object NO_RECIPE = new Object();
+    private static final Map<Location, Object> LAST_DISPLAY = new ConcurrentHashMap<>();
 
     @Override
     public boolean isSynchronized() {
@@ -56,7 +60,10 @@ public class LargeMolecularAssembler extends TickingBlock
         SlimefunBlockData slimefunBlockData = StorageCacheUtils.getBlock(block.getLocation());
         BlockMenu menu = slimefunBlockData.getBlockMenu();
         if (menu == null) return;
-        if (!menu.hasViewer()) return;
+        if (!menu.hasViewer()) {
+            LAST_DISPLAY.remove(block.getLocation());
+            return;
+        }
 
         CraftingRecipe recipe = null;
         for (AutoCraftingTask autoCraftingTask : networkInfo.getAutoCraftingSessions()) {
@@ -65,10 +72,15 @@ public class LargeMolecularAssembler extends TickingBlock
                     autoCraftingTask.getCraftingSteps().get(0).getRecipe().getCraftType();
             if (getSupportedCraftTypes().contains(stepType)) {
                 recipe = autoCraftingTask.getCraftingSteps().get(0).getRecipe();
+                break;
             }
         }
 
-        for (int slot : getCraftingInputSlots()) {
+        Object display = recipe == null ? NO_RECIPE : recipe;
+        if (display.equals(LAST_DISPLAY.put(block.getLocation(), display))) return;
+
+        int[] inputSlots = getCraftingInputSlots();
+        for (int slot : inputSlots) {
             menu.replaceExistingItem(slot, MenuItems.EMPTY);
         }
 
@@ -76,10 +88,10 @@ public class LargeMolecularAssembler extends TickingBlock
         if (recipe == null) return;
 
         ItemStack[] input = recipe.getInput();
-        for (int i = 0; i < input.length; i++) {
+        for (int i = 0; i < input.length && i < inputSlots.length; i++) {
             ItemStack itemStack = input[i];
             if (itemStack == null || itemStack.getType().isAir()) continue;
-            ItemUtils.setSettingItem(menu.getInventory(), getCraftingInputSlots()[i], itemStack);
+            ItemUtils.setSettingItem(menu.getInventory(), inputSlots[i], itemStack);
         }
 
         ItemStack[] output = recipe.getOutput();
@@ -166,6 +178,7 @@ public class LargeMolecularAssembler extends TickingBlock
 
             @Override
             public void onBlockBreak(@Nonnull Block b) {
+                LAST_DISPLAY.remove(b.getLocation());
                 BlockMenu blockMenu = StorageCacheUtils.getMenu(b.getLocation());
                 if (blockMenu == null) return;
 

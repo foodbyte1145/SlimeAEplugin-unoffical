@@ -34,9 +34,26 @@ public class NetworkData {
 
     @Nullable public NetworkInfo getNetworkInfo(Location location) {
         NetworkInfo info = locationToNetwork.get(location);
-        if (info != null) return info;
+        if (info != null) {
+            if (!info.isDisposed()) return info;
+            locationToNetwork.remove(location, info);
+        }
+
+        if (!AllControllers.containsKey(location)) {
+            for (BlockFace face : IMEObject.Valid_Faces) {
+                Location neighbor = location.clone().add(face.getDirection());
+                if (!AllNetworkBlocks.containsKey(neighbor)) continue;
+                NetworkInfo neighborInfo = locationToNetwork.get(neighbor);
+                if (neighborInfo == null || neighborInfo.isDisposed()) continue;
+                if (neighborInfo.getController().equals(neighbor)
+                        || neighborInfo.getChildren().contains(neighbor)) {
+                    return locationToNetwork.computeIfAbsent(location, k -> neighborInfo);
+                }
+            }
+        }
 
         for (NetworkInfo ni : AllNetworkData) {
+            if (ni.isDisposed()) continue;
             if (ni.getController().equals(location)) {
                 locationToNetwork.put(location, ni);
                 return ni;
@@ -44,6 +61,7 @@ public class NetworkData {
         }
 
         for (NetworkInfo ni : AllNetworkData) {
+            if (ni.isDisposed()) continue;
             if (ni.getChildren().contains(location)) {
                 locationToNetwork.put(location, ni);
                 return ni;
@@ -156,6 +174,7 @@ public class NetworkData {
 
     public boolean updateStorage(@Nonnull NetworkInfo info) {
         StorageCollection storageNoNetworks = new StorageCollection();
+        StorageCollection storageCells = new StorageCollection();
         NetworksStorage networksStorage = null;
         for (Location location : info.getChildren()) {
             if (!AllStorageObjects.containsKey(location)) continue;
@@ -167,10 +186,16 @@ public class NetworkData {
                 networksStorage = networksStorage1;
                 continue;
             }
-            if (storage != null) storageNoNetworks.addStorage(storage);
+            if (storage != null) {
+                storageNoNetworks.addStorage(storage);
+                if (storage instanceof me.ddggdd135.slimeae.api.items.MEStorageCellCache) {
+                    storageCells.addStorage(storage);
+                }
+            }
         }
         storageNoNetworks.addStorage(info.getTempStorage());
         info.setStorageNoNetworks(storageNoNetworks);
+        info.setStorageCells(storageCells);
         StorageCollection storageCollection = new StorageCollection(storageNoNetworks);
         storageCollection.addStorage(networksStorage);
         info.setStorage(storageCollection);

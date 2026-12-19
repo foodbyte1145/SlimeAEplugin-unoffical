@@ -31,7 +31,7 @@ public class MEStorageCellCache implements IStorage {
     public MEStorageCellCache(ItemStack itemStack) {
         storageData = MEStorageCellStorageData.getMEStorageCellStorageData(itemStack);
         filterData = MEStorageCellFilterData.getMEStorageCellFilterData(itemStack);
-        cache.put(storageData.getUuid(), this);
+        cache.putIfAbsent(storageData.getUuid(), this);
     }
 
     public MEStorageCellCache(
@@ -39,7 +39,7 @@ public class MEStorageCellCache implements IStorage {
         this.storageData = storageData;
         this.filterData = filterData;
         if (storageData.getUuid() != null) {
-            cache.put(storageData.getUuid(), this);
+            cache.putIfAbsent(storageData.getUuid(), this);
         }
     }
 
@@ -53,10 +53,11 @@ public class MEStorageCellCache implements IStorage {
             return null;
         }
 
-        UUID uuid = UUID.randomUUID();
+        UUID uuid;
         if (!NBT.get(itemStack, x -> {
             return x.hasTag(MEItemStorageCell.UUID_KEY, NBTType.NBTTagIntArray);
         })) {
+            uuid = UUID.randomUUID();
             UUID finalUuid = uuid;
             NBT.modify(itemStack, x -> {
                 x.setUUID(MEItemStorageCell.UUID_KEY, finalUuid);
@@ -65,10 +66,14 @@ public class MEStorageCellCache implements IStorage {
             uuid = NBT.get(itemStack, x -> {
                 return x.getUUID(MEItemStorageCell.UUID_KEY);
             });
-            if (getMEStorageCellCache(uuid) != null) return getMEStorageCellCache(uuid);
+            if (uuid == null) return null;
+            MEStorageCellCache existing = cache.get(uuid);
+            if (existing != null) return existing;
         }
 
-        return new MEStorageCellCache(itemStack);
+        MEStorageCellCache created = new MEStorageCellCache(itemStack);
+        MEStorageCellCache canonical = cache.get(created.getUuid());
+        return canonical != null ? canonical : created;
     }
 
     @Nullable public static MEStorageCellCache getMEStorageCellCache(@Nonnull UUID uuid) {
@@ -306,7 +311,8 @@ public class MEStorageCellCache implements IStorage {
 
     @Override
     public int getTier(@Nonnull ItemKey key) {
-        if (storageData.getStorage().containsKey(key)) return 1000;
+        ItemHashMap<Long> storages = storageData.getStorage();
+        if (storages != null && storages.containsKey(key)) return 1000;
 
         return 0;
     }

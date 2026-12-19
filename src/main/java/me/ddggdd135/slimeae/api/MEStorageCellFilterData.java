@@ -15,11 +15,11 @@ import org.bukkit.inventory.ItemStack;
 
 public class MEStorageCellFilterData {
     private static final Map<UUID, MEStorageCellFilterData> cache = new ConcurrentHashMap<>();
-    private UUID uuid;
-    private ItemHashSet filters = new ItemHashSet();
-    private Set<ItemType> filterItemTypes = new HashSet<>();
-    private boolean isReversed;
-    private boolean isFuzzy;
+    private volatile UUID uuid;
+    private volatile ItemHashSet filters = new ItemHashSet();
+    private volatile Set<ItemType> filterItemTypes = new HashSet<>();
+    private volatile boolean isReversed;
+    private volatile boolean isFuzzy;
 
     public MEStorageCellFilterData() {}
 
@@ -37,22 +37,24 @@ public class MEStorageCellFilterData {
             });
         }
         uuid = tmp;
-        cache.put(uuid, this);
+        cache.putIfAbsent(uuid, this);
     }
 
     /*
      * 允许存入则返回true
      */
     public boolean matches(@Nonnull ItemKey itemKey) {
-        if (filters.isEmpty()) return true;
+        ItemHashSet currentFilters = filters;
+        if (currentFilters.isEmpty()) return true;
 
+        boolean reversed = isReversed;
         if (!isFuzzy) {
-            if (!isReversed) return filters.contains(itemKey);
-            return !filters.contains(itemKey);
+            boolean contains = currentFilters.contains(itemKey);
+            return reversed != contains;
         }
 
-        if (!isReversed) return filterItemTypes.contains(itemKey.getType());
-        return !filterItemTypes.contains(itemKey.getType());
+        boolean contains = filterItemTypes.contains(itemKey.getType());
+        return reversed != contains;
     }
 
     @Nonnull
@@ -132,7 +134,12 @@ public class MEStorageCellFilterData {
             if (getMEStorageCellFilterData(uuid) != null) return getMEStorageCellFilterData(uuid);
         }
 
-        return SlimeAEPlugin.getStorageCellFilterDataController().loadData(itemStack);
+        MEStorageCellFilterData loaded = SlimeAEPlugin.getStorageCellFilterDataController().loadData(itemStack);
+        if (loaded == null) return null;
+        MEStorageCellFilterData canonical = cache.get(loaded.getUuid());
+        if (canonical != null) return canonical;
+        cache.putIfAbsent(loaded.getUuid(), loaded);
+        return cache.getOrDefault(loaded.getUuid(), loaded);
     }
 
     public boolean isFuzzy() {
@@ -144,10 +151,10 @@ public class MEStorageCellFilterData {
     }
 
     public void updateItemTypes() {
-        filterItemTypes.clear();
-
+        Set<ItemType> updated = new HashSet<>();
         for (ItemKey itemKey : filters) {
-            filterItemTypes.add(itemKey.getType());
+            updated.add(itemKey.getType());
         }
+        filterItemTypes = updated;
     }
 }

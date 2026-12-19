@@ -17,10 +17,10 @@ import org.bukkit.inventory.ItemStack;
 
 public class MEStorageCellStorageData {
     private static final Map<UUID, MEStorageCellStorageData> cache = new ConcurrentHashMap<>();
-    private UUID uuid;
-    private ItemHashMap<Long> storages;
-    private long stored;
-    private long size;
+    private volatile UUID uuid;
+    private volatile ItemHashMap<Long> storages;
+    private volatile long stored;
+    private volatile long size;
     private final AtomicLong dirtySequence = new AtomicLong();
 
     public MEStorageCellStorageData() {}
@@ -45,7 +45,7 @@ public class MEStorageCellStorageData {
             });
         }
         uuid = tmp;
-        cache.put(uuid, this);
+        cache.putIfAbsent(uuid, this);
     }
 
     public UUID getUuid() {
@@ -105,7 +105,12 @@ public class MEStorageCellStorageData {
             if (getMEStorageCellStorageData(uuid) != null) return getMEStorageCellStorageData(uuid);
         }
 
-        return SlimeAEPlugin.getStorageCellStorageDataController().loadData(itemStack);
+        MEStorageCellStorageData loaded = SlimeAEPlugin.getStorageCellStorageDataController().loadData(itemStack);
+        if (loaded == null) return null;
+        MEStorageCellStorageData canonical = cache.get(loaded.getUuid());
+        if (canonical != null) return canonical;
+        cache.putIfAbsent(loaded.getUuid(), loaded);
+        return cache.getOrDefault(loaded.getUuid(), loaded);
     }
 
     @Override

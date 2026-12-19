@@ -3,6 +3,7 @@ package me.ddggdd135.slimeae.api.items;
 import it.unimi.dsi.fastutil.objects.ObjectIntImmutablePair;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
@@ -24,7 +25,7 @@ public class StorageCollection implements IStorage {
     private volatile Map<ItemKey, List<IStorage>> itemToStorageIndex = null;
     private volatile long lastCacheTime = 0;
     private static final long STORAGE_CACHE_INTERVAL = 200;
-    private volatile long changeVersion = 0;
+    private final AtomicLong changeVersion = new AtomicLong();
     private volatile long cachedVersion = -1;
 
     // 终端 GUI 用的 O(1) 内容指纹：缓存重建时全量计算，adjustCache 时增量维护。
@@ -109,9 +110,11 @@ public class StorageCollection implements IStorage {
         for (ObjectIntImmutablePair<IStorage> storage : sorted) {
             int beforeAmount = itemStack.getAmount();
             storage.left().pushItem(itemStackCache);
-            pushCache.put(key, storage.left());
             int pushed = beforeAmount - itemStack.getAmount();
-            if (pushed > 0) adjustCache(key, pushed);
+            if (pushed > 0) {
+                pushCache.put(key, storage.left());
+                adjustCache(key, pushed);
+            }
             if (itemStack.getType().isAir() || itemStack.getAmount() == 0) return;
         }
     }
@@ -148,9 +151,11 @@ public class StorageCollection implements IStorage {
         for (ObjectIntImmutablePair<IStorage> storage : sorted) {
             long beforeAmount = itemInfo.getAmount();
             storage.left().pushItem(itemInfo);
-            pushCache.put(key, storage.left());
             long pushed = beforeAmount - itemInfo.getAmount();
-            if (pushed > 0) adjustCache(key, pushed);
+            if (pushed > 0) {
+                pushCache.put(key, storage.left());
+                adjustCache(key, pushed);
+            }
             if (itemInfo.isEmpty()) return;
         }
     }
@@ -318,7 +323,7 @@ public class StorageCollection implements IStorage {
     }
 
     public void invalidateStorageCache() {
-        changeVersion++;
+        changeVersion.incrementAndGet();
     }
 
     /**
@@ -327,9 +332,10 @@ public class StorageCollection implements IStorage {
      */
     @Nonnull
     public String getContentFingerprint() {
-        // 触发一次缓存刷新：若外部存储发生变化，重建时会自动重算指纹；否则直接命中缓存。
-        getStorageUnsafe();
-        return fpKeyCount + "|" + fpAmountSum + "|" + fpTypeHash;
+        synchronized (cacheLock) {
+            getStorageUnsafe();
+            return fpKeyCount + "|" + fpAmountSum + "|" + fpTypeHash;
+        }
     }
 
     private static int typeHashOf(@Nonnull ItemStack item) {
@@ -361,12 +367,13 @@ public class StorageCollection implements IStorage {
         synchronized (cacheLock) {
             ItemHashMap<Long> cached = cachedStorage;
             if (cached == null || cached instanceof CreativeItemMap) return;
+            if (cachedVersion != changeVersion.get()) return;
             Long current = cached.getKey(key);
             long oldValue = current != null ? current : 0L;
             long newValue = oldValue + delta;
             if (newValue <= 0) {
                 cached.removeKey(key);
-            } else if (current == null) {
+            } else {
                 cached.putKey(key, newValue);
             }
             // 增量维护指纹（顺序无关求和，与 recomputeFingerprint 一致）
@@ -392,7 +399,7 @@ public class StorageCollection implements IStorage {
 
     @Override
     public @Nonnull ItemHashMap<Long> getStorageUnsafe() {
-        long currentVersion = changeVersion;
+        long currentVersion = changeVersion.get();
         ItemHashMap<Long> cached = cachedStorage;
         if (cached != null && cachedVersion == currentVersion) {
             long now = System.currentTimeMillis();
@@ -401,24 +408,47 @@ public class StorageCollection implements IStorage {
             }
         }
 
-        ItemHashMap<Long> result = new ItemHashMap<>();
-        Map<ItemKey, List<IStorage>> newIndex = new HashMap<>();
+        synchronized (cacheLock) {
+            currentVersion = changeVersion.get();
+            cached = cachedStorage;
+            if (cached != null && cachedVersion == currentVersion) {
+                long now = System.currentTimeMillis();
+                if ((now - lastCacheTime) < STORAGE_CACHE_INTERVAL) {
+                    return cached;
+                }
+            }
+            return rebuildStorageCacheLocked(currentVersion);
+        }
+    }
 
-        for (IStorage storage : storages) {
+    @Nonnull
+    private ItemHashMap<Long> rebuildStorageCacheLocked(long currentVersion) {
+        List<IStorage> snapshot = new ArrayList<>(storages);
+        List<ItemHashMap<Long>> maps = new ArrayList<>(snapshot.size());
+        for (IStorage storage : snapshot) {
             ItemHashMap<Long> tmp = storage.getStorageUnsafe();
             if (tmp instanceof CreativeItemMap) {
                 itemToStorageIndex = null;
                 recomputeFingerprint(tmp);
+                cachedStorage = tmp;
+                lastCacheTime = System.currentTimeMillis();
+                cachedVersion = currentVersion;
                 return tmp;
             }
+            maps.add(tmp);
+        }
+
+        ItemHashMap<Long> result = new ItemHashMap<>();
+        Map<ItemKey, List<IStorage>> newIndex = new HashMap<>();
+        for (int i = 0; i < snapshot.size(); i++) {
+            IStorage storage = snapshot.get(i);
+            ItemHashMap<Long> tmp = maps.get(i);
             for (ItemKey itemKey : tmp.sourceKeySet()) {
                 Long currentValue = tmp.getKey(itemKey);
                 if (currentValue == null) {
                     continue;
                 }
-
                 newIndex.computeIfAbsent(itemKey, k -> new ArrayList<>()).add(storage);
-
                 Long existingValue = result.getKey(itemKey);
                 if (existingValue != null) {
                     result.putKey(itemKey, existingValue + currentValue);
@@ -427,12 +457,11 @@ public class StorageCollection implements IStorage {
                 }
             }
         }
-
+        recomputeFingerprint(result);
         itemToStorageIndex = newIndex;
         cachedStorage = result;
         lastCacheTime = System.currentTimeMillis();
         cachedVersion = currentVersion;
-        recomputeFingerprint(result);
         return result;
     }
 

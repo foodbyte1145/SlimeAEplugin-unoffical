@@ -317,6 +317,30 @@ public class AutoCraftingTask implements IDisposable {
         if (taskState != TaskState.RUNNING && taskState != TaskState.CANCELLING) return;
         taskState = TaskState.SUSPENDED;
 
+        // 结算在制进度：退还在途原料、回收流程配方设备上已完成的产物
+        settleInProgress();
+
+        if (SlimeAEPlugin.getCraftTaskPersistence() != null) {
+            SlimeAEPlugin.getCraftTaskPersistence().saveSuspended(this);
+        }
+
+        info.removeAutoCraftingTask(this);
+    }
+
+    /**
+     * 优先级调位后的软重启：与 {@link #suspend()} 一样结算在制进度，但保持 RUNNING、
+     * 不写挂起存档、不改为 SUSPENDED——仅把任务从队列中摘下，由调用方按新优先级顺序
+     * 重新 {@link #start()}。这样流程配方的在制原料/设备与虚拟合成进度都不会丢失。
+     */
+    public synchronized void restartForPriority() {
+        if (taskState != TaskState.RUNNING) return;
+        settleInProgress();
+        info.removeAutoCraftingTask(this);
+        // 菜单签名会随步骤进度变化而重建，无需强制刷新
+    }
+
+    /** 结算所有步骤的在制进度：虚拟在途原料退还、流程配方设备的在制原料回收/产物收取。 */
+    private void settleInProgress() {
         for (CraftStep step : craftingSteps) {
             if (step.getVirtualRunning() > 0) {
                 ItemHashMap<Long> refund = new ItemHashMap<>();
@@ -370,12 +394,6 @@ public class AutoCraftingTask implements IDisposable {
                 }
             }
         }
-
-        if (SlimeAEPlugin.getCraftTaskPersistence() != null) {
-            SlimeAEPlugin.getCraftTaskPersistence().saveSuspended(this);
-        }
-
-        info.removeAutoCraftingTask(this);
     }
 
     @Nonnull

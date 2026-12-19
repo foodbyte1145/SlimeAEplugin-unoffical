@@ -48,9 +48,10 @@ public class NetworkInfo implements IDisposable {
     private final Object autoCraftingTaskLock = new Object();
     /** 合成任务优先级顺序快照：索引 0 优先级最高、最先执行。 */
     private volatile List<AutoCraftingTask> autoCraftingTaskOrder = Collections.emptyList();
-    /** 优先级调节冷却（每玩家独立，5 秒）。 */
-    private static final long PRIORITY_COOLDOWN_MS = 5_000L;
-    private static final Map<UUID, Long> priorityCooldown = new ConcurrentHashMap<>();
+    /** 优先级调位后的重启防抖：每次调节把计时器重置为 10 秒，期间无新操作才真正重启任务。 */
+    private static final long PRIORITY_RESTART_DELAY_TICKS = 200L; // 10s × 20tps
+    private final Object priorityRestartLock = new Object();
+    private org.bukkit.scheduler.BukkitTask priorityRestartTask = null;
     private final AEMenu autoCraftingMenu = new AEMenu("&e自动合成任务");
     private final ItemStorage tempStorage = new ItemStorage();
 
@@ -200,6 +201,14 @@ public class NetworkInfo implements IDisposable {
     @Override
     public synchronized void dispose() {
         if (disposed) return;
+
+        // 取消待执行的优先级重启，避免网络销毁后定时器仍触发任务 start
+        synchronized (priorityRestartLock) {
+            if (priorityRestartTask != null) {
+                priorityRestartTask.cancel();
+                priorityRestartTask = null;
+            }
+        }
 
         for (AutoCraftingTask task : autoCraftingTasks) {
             task.suspend();
@@ -490,13 +499,44 @@ public class NetworkInfo implements IDisposable {
         return autoCraftingTaskOrder;
     }
 
-    private static synchronized boolean tryConsumePriorityCooldown(@Nonnull Player player) {
-        long now = System.currentTimeMillis();
-        UUID uuid = player.getUniqueId();
-        Long last = priorityCooldown.get(uuid);
-        if (last != null && now - last < PRIORITY_COOLDOWN_MS) return false;
-        priorityCooldown.put(uuid, now);
-        return true;
+    /**
+     * 调度一次优先级重启：若已有计时器则取消并重新开始 10 秒倒计时（防抖）。
+     * 倒计时结束且期间无新调节时，才对所有任务执行软重启并按新优先级顺序重新入队，
+     * 避免玩家连续调位导致任务被反复中断。
+     */
+    private void schedulePriorityRestart() {
+        synchronized (priorityRestartLock) {
+            if (priorityRestartTask != null) {
+                priorityRestartTask.cancel();
+                priorityRestartTask = null;
+            }
+            priorityRestartTask = org.bukkit.Bukkit.getScheduler()
+                    .runTaskLater(
+                            SlimeAEPlugin.getInstance(),
+                            () -> {
+                                synchronized (priorityRestartLock) {
+                                    priorityRestartTask = null;
+                                }
+                                if (disposed) return;
+                                applyPriorityRestart();
+                            },
+                            PRIORITY_RESTART_DELAY_TICKS);
+        }
+    }
+
+    /** 按当前优先级顺序，对所有任务先软重启再按新顺序重新入队。 */
+    private void applyPriorityRestart() {
+        List<AutoCraftingTask> ordered = new ArrayList<>(getOrderedAutoCraftingTasks());
+        if (ordered.isEmpty()) return;
+        for (AutoCraftingTask task : ordered) {
+            task.restartForPriority();
+        }
+        // 按新顺序依次 start，addAutoCraftingTask 会把它们追加到队列末尾，
+        // 因此重建后的队列顺序 = 玩家调位后的顺序。
+        for (AutoCraftingTask task : ordered) {
+            task.start();
+        }
+        updateAutoCraftingMenu(true);
     }
 
     public void openAutoCraftingSessionsMenu(@Nonnull Player player) {
@@ -550,13 +590,10 @@ public class NetworkInfo implements IDisposable {
                         player.sendMessage(CMIChatColor.translate("&e该任务已处于最高优先级"));
                         return false;
                     }
-                    if (!tryConsumePriorityCooldown(player)) {
-                        player.sendMessage(CMIChatColor.translate("&4冷却中..."));
-                        return false;
-                    }
-                    // 仅交换优先级队列中的相邻位置，不中断任务，流程配方在制步骤不受影响
+                    // 立即交换队列中的位置用于展示；任务的实际重启延迟到 10 秒无操作后统一执行
                     if (moveAutoCraftingTaskForward(task)) {
                         updateAutoCraftingMenu(true);
+                        schedulePriorityRestart();
                     }
                     return false;
                 }

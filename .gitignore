@@ -48,3 +48,5 @@ server/
 
 # Gradle build output
 build/
+
+/bin

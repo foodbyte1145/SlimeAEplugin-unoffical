@@ -23,7 +23,7 @@ SlimeAE 是一个 Slimefun 附属插件：新增完整的 ME 存储网络——�
 > [!NOTE]
 > 在该优化项目中
 > 95%以上代码均由ai提供！（仅针对新增代码）
-> 如果你遇到问题或者是有好的想法，可以在[这里](https://github.com/foodbyte1145/SlimeAEplugin-unoffical/issues)提个issue
+> 如果你遇到问题或者是有好的想法，可以在[反馈提交入口](https://github.com/foodbyte1145/SlimeAEplugin-unoffical/issues)提个issue
 > 当然如果你有能力，欢迎给本仓库提个pr。awa
 
 ### 新增功能、优化以及bug修复

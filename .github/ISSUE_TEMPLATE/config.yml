@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: 提交反馈或查看已知问题
+    url: https://github.com/foodbyte1145/SlimeAEplugin-unoffical/issues
+    about: 前往本仓库的 GitHub Issues 提交 Bug、功能建议或查看已有问题
   - name: 没有 Github 账号? 不会使用 Github?
     url: https://qm.qq.com/q/Lc63ig6hCU
     about: 加作者QQ进行反馈

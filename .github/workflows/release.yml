@@ -1,66 +1,81 @@
-name: Auto Release on Version Change
+name: Release on Version Change
 
 on:
   push:
-    branches:
-      - master
+    branches: [ "main" ]
     paths:
       - 'gradle.properties'
-      - 'build.gradle'
       - 'build.gradle.kts'
+      - '.github/workflows/release.yml'
   workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 30
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - name: Set up JDK
-        uses: actions/setup-java@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
         with:
+          distribution: temurin
           java-version: '21'
-          distribution: 'temurin'
+          cache: gradle
 
-      - name: Extract version
+      - name: Read project version
         id: version
+        shell: bash
         run: |
-          if [ -f "gradle.properties" ]; then
-            VERSION=$(grep "^version=" gradle.properties | cut -d'=' -f2)
-          elif [ -f "build.gradle" ]; then
-            VERSION=$(grep "^version" build.gradle | grep -o "'.*'" | tr -d "'")
-          elif [ -f "build.gradle.kts" ]; then
-            VERSION=$(grep "^version" build.gradle.kts | grep -o "\".*\"" | tr -d '"')
+          VERSION="$(grep -m1 '^version=' gradle.properties | cut -d= -f2- | tr -d '\r' | xargs)"
+          if [ -z "$VERSION" ]; then
+            echo "::error::version is missing from gradle.properties"
+            exit 1
           fi
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          if ! [[ "$VERSION" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+            echo "::error::Unsupported version format: $VERSION"
+            exit 1
+          fi
+          echo "value=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Project version: $VERSION"
 
-      - name: Check if tag exists
+      - name: Check whether this version is already released
         id: tag_check
+        shell: bash
         run: |
-          if git rev-parse "v${{ steps.version.outputs.version }}" >/dev/null 2>&1; then
-            echo "exists=true" >> $GITHUB_OUTPUT
+          TAG="v${{ steps.version.outputs.value }}"
+          if git rev-parse --quiet --verify "refs/tags/$TAG" >/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Tag $TAG already exists; skipping build and release."
           else
-            echo "exists=false" >> $GITHUB_OUTPUT
+            echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build with Gradle
+      - name: Make Gradle wrapper executable
         if: steps.tag_check.outputs.exists == 'false'
-        run: |
-          chmod +x gradlew
-          ./gradlew build
+        run: chmod +x gradlew
 
-      - name: Create Release
+      - name: Test and build release with Gradle
         if: steps.tag_check.outputs.exists == 'false'
-        uses: softprops/action-gh-release@v1
+        run: ./gradlew clean build --no-daemon --stacktrace
+
+      - name: Create GitHub Release
+        if: steps.tag_check.outputs.exists == 'false'
+        uses: softprops/action-gh-release@v3
         with:
-          tag_name: v${{ steps.version.outputs.version }}
-          name: Release v${{ steps.version.outputs.version }}
+          tag_name: v${{ steps.version.outputs.value }}
+          name: SlimeAE v${{ steps.version.outputs.value }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: build/libs/*.jar
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

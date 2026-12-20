@@ -39,6 +39,8 @@ public class NetworkInfo implements IDisposable {
     // 不会撞上 clear() 之后 addAll()/putAll() 之前的空窗口。
     private volatile Set<Location> craftingHolders = Collections.emptySet();
     private volatile Map<Location, Set<CraftingRecipe>> recipeMap = Collections.emptyMap();
+    /** 网络中存在样板但缺少可用装配室/设备、因而无法下单的配方快照（不可变）。 */
+    private volatile Set<CraftingRecipe> recipesWithoutDevice = Collections.emptySet();
     private volatile Map<CraftType, Integer> virtualCraftingDeviceSpeeds = Collections.emptyMap();
     private final Map<CraftType, Integer> virtualCraftingDeviceUsed = new ConcurrentHashMap<>();
     private volatile StorageCollection storage = new StorageCollection();
@@ -349,6 +351,17 @@ public class NetworkInfo implements IDisposable {
             snapshot.put(entry.getKey(), Collections.unmodifiableSet(new HashSet<>(entry.getValue())));
         }
         this.recipeMap = Collections.unmodifiableMap(snapshot);
+    }
+
+    /** 网络中存在样板但缺少可用装配室/设备、无法下单的配方集合（不可变快照）。 */
+    @Nonnull
+    public Set<CraftingRecipe> getRecipesWithoutDevice() {
+        return recipesWithoutDevice;
+    }
+
+    /** 以不可变快照整体替换"缺少装配室"配方集合。 */
+    public void replaceRecipesWithoutDevice(@Nonnull Set<CraftingRecipe> recipes) {
+        this.recipesWithoutDevice = Collections.unmodifiableSet(new HashSet<>(recipes));
     }
 
     @Nonnull

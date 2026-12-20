@@ -12,8 +12,10 @@ import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.*;
 import java.util.HashSet;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import me.ddggdd135.guguslimefunlib.api.AEMenu;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
+import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.guguslimefunlib.libraries.colors.CMIChatColor;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.AutoCraftingTask;
@@ -62,7 +64,9 @@ public class MECraftPlanningTerminal extends METerminal {
         ItemHashMap<Long> storage = networkStorage.getStorageUnsafe();
 
         Set<CraftingRecipe> recipes = info.getRecipes();
-        ArrayList<RecipeEntry> recipeEntries = createRecipeEntries(recipes, storage);
+        // 缺少装配室的配方同样显示为产物按钮（带红色提示），但不可下单。
+        Set<CraftingRecipe> recipesWithoutDevice = info.getRecipesWithoutDevice();
+        ArrayList<RecipeEntry> recipeEntries = createRecipeEntries(recipes, recipesWithoutDevice, storage);
 
         String filter = getFilter(block).toLowerCase(Locale.ROOT);
         updateFilterButton(blockMenu, filter);
@@ -113,7 +117,11 @@ public class MECraftPlanningTerminal extends METerminal {
         lore.add("");
         setRecipeLore(recipe, lore, storage);
         lore.add("");
-        lore.add("  &e可合成");
+        if (entry.getMissingDevice() != null) {
+            lore.add("&4缺少 " + entry.getMissingDevice() + "！");
+        } else {
+            lore.add("  &e可合成");
+        }
         if (entry.isPinned()) lore.add("&e===已置顶===");
         meta.setLore(CMIChatColor.translate(lore));
         displayItem.setItemMeta(meta);
@@ -148,6 +156,12 @@ public class MECraftPlanningTerminal extends METerminal {
     }
 
     private void handleItemClick(Player player, RecipeEntry recipeEntry, NetworkInfo info, Block block) {
+        // 缺少对应装配室/设备：仅展示，拦截下单并提示所需设备
+        if (recipeEntry.getMissingDevice() != null) {
+            player.sendMessage(CMIChatColor.translate(
+                    "&4缺少 " + recipeEntry.getMissingDevice() + "，无法下单！"));
+            return;
+        }
         if (SlimefunUtils.isItemSimilar(player.getItemOnCursor(), SlimeAEItems.AE_TERMINAL_TOPPER, true, false)) {
             ItemStack template = recipeEntry.getItemStack().getKey().asOne();
             PinnedManager pinnedManager = SlimeAEPlugin.getPinnedManager();
@@ -267,6 +281,7 @@ public class MECraftPlanningTerminal extends METerminal {
                         entry.getItemStack().getKey(),
                         entry.getRecipe(),
                         entry.getItemStack().getValue(),
+                        entry.getMissingDevice(),
                         true);
                 pinnedEntries.add(pinned);
             }
@@ -299,12 +314,29 @@ public class MECraftPlanningTerminal extends METerminal {
         }
     }
 
-    private ArrayList<RecipeEntry> createRecipeEntries(Set<CraftingRecipe> recipes, ItemHashMap<Long> storage) {
+    private ArrayList<RecipeEntry> createRecipeEntries(
+            Set<CraftingRecipe> recipes, Set<CraftingRecipe> recipesWithoutDevice, ItemHashMap<Long> storage) {
         ArrayList<RecipeEntry> entries = new ArrayList<>();
         for (CraftingRecipe recipe : recipes) {
             ItemStack output = recipe.getOutput()[0];
             Long stock = storage.get(output);
-            entries.add(new RecipeEntry(output, recipe, stock != null ? stock : 0L));
+            entries.add(new RecipeEntry(output, recipe, stock != null ? stock : 0L, null));
+        }
+        // 缺少装配室的配方：产物按钮仍展示，但附带警示 lore 并禁止下单。
+        // 若同一产物已有可下单配方，则不重复添加一条"缺设备"按钮。
+        Set<ItemKey> craftableOutputs = new HashSet<>();
+        for (CraftingRecipe recipe : recipes) {
+            craftableOutputs.add(new ItemKey(recipe.getOutput()[0].asOne()));
+        }
+        for (CraftingRecipe recipe : recipesWithoutDevice) {
+            ItemStack output = recipe.getOutput()[0];
+            if (craftableOutputs.contains(new ItemKey(output.asOne()))) continue;
+            Long stock = storage.get(output);
+            entries.add(new RecipeEntry(
+                    output,
+                    recipe,
+                    stock != null ? stock : 0L,
+                    recipe.getCraftType().getRequiredDeviceName()));
         }
         return entries;
     }
@@ -315,16 +347,24 @@ public class MECraftPlanningTerminal extends METerminal {
     private static class RecipeEntry {
         private final AbstractMap.SimpleEntry<ItemStack, Long> itemStack;
         private final CraftingRecipe recipe;
+        /** 缺少的设备名称；非 null 表示该配方无法下单，仅作展示。 */
+        private final String missingDevice;
         private boolean isPinned = false;
 
-        private RecipeEntry(ItemStack itemStack, CraftingRecipe recipe, long stock) {
+        private RecipeEntry(ItemStack itemStack, CraftingRecipe recipe, long stock, String missingDevice) {
             this.itemStack = new AbstractMap.SimpleEntry<>(itemStack, stock);
             this.recipe = recipe;
+            this.missingDevice = missingDevice;
         }
 
         private RecipeEntry(ItemStack itemStack, CraftingRecipe recipe, long stock, boolean isPinned) {
+            this(itemStack, recipe, stock, null, isPinned);
+        }
+
+        private RecipeEntry(ItemStack itemStack, CraftingRecipe recipe, long stock, String missingDevice, boolean isPinned) {
             this.itemStack = new AbstractMap.SimpleEntry<>(itemStack, stock);
             this.recipe = recipe;
+            this.missingDevice = missingDevice;
             this.isPinned = isPinned;
         }
 
@@ -334,6 +374,10 @@ public class MECraftPlanningTerminal extends METerminal {
 
         public CraftingRecipe getRecipe() {
             return recipe;
+        }
+
+        @Nullable public String getMissingDevice() {
+            return missingDevice;
         }
 
         public boolean isPinned() {

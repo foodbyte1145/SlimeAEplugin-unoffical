@@ -39,6 +39,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
 
 public class MEAllInOneTerminal extends METerminal {
 
@@ -78,10 +79,17 @@ public class MEAllInOneTerminal extends METerminal {
     /** 携带"可合成"标记的简单 Map.Entry；标记随条目一起过滤/排序，无需并行列表对齐。 */
     private static final class DisplayEntry extends java.util.AbstractMap.SimpleEntry<ItemStack, Long> {
         final boolean craftable;
+        /** 缺少的设备名称；非 null 表示该产物配方存在但缺少装配室，仅展示不可下单。 */
+        final String missingDevice;
 
         DisplayEntry(ItemStack stack, long amount, boolean craftable) {
+            this(stack, amount, craftable, null);
+        }
+
+        DisplayEntry(ItemStack stack, long amount, boolean craftable, String missingDevice) {
             super(stack, amount);
             this.craftable = craftable;
+            this.missingDevice = missingDevice;
         }
     }
 
@@ -184,8 +192,18 @@ public class MEAllInOneTerminal extends METerminal {
             }
         }
 
+        // 缺少装配室的配方也纳入签名：设备变化导致缺/不缺状态切换时能触发列表重建
+        int noDeviceHash = 0;
+        for (CraftingRecipe recipe : info.getRecipesWithoutDevice()) {
+            for (ItemStack output : recipe.getOutput()) {
+                if (output == null || output.getType().isAir()) continue;
+                noDeviceHash = noDeviceHash * 31 + output.getType().hashCode();
+            }
+        }
+
         return storageFingerprint + "|"
                 + info.getRecipes().size() + "|" + recipeHash + "|"
+                + info.getRecipesWithoutDevice().size() + "|" + noDeviceHash + "|"
                 + filter + "|" + sortId + "|" + pinnedCount;
     }
 
@@ -208,17 +226,32 @@ public class MEAllInOneTerminal extends METerminal {
             }
         }
 
+        // 缺少装配室的配方：产物仍作为按钮展示，但不可下单。
+        // 同一产物已有可下单配方时不重复标注缺设备。
+        java.util.Map<ItemKey, String> missingDeviceKeys = new java.util.HashMap<>();
+        for (CraftingRecipe recipe : info.getRecipesWithoutDevice()) {
+            String deviceName = recipe.getCraftType().getRequiredDeviceName();
+            for (ItemStack output : recipe.getOutput()) {
+                if (output == null || output.getType().isAir()) continue;
+                ItemKey key = new ItemKey(output);
+                if (craftableKeys.contains(key)) continue;
+                missingDeviceKeys.putIfAbsent(key, deviceName);
+            }
+        }
+
         // 一条 ItemKey 只构造一次：既作为去重键，也用于 craftable 判定，显示项直接复用其 ItemStack
         LinkedHashMap<ItemKey, Long> merged = new LinkedHashMap<>();
         for (Map.Entry<ItemStack, Long> entry : storage.entrySet()) {
             merged.put(new ItemKey(entry.getKey()), entry.getValue());
         }
         for (ItemKey key : craftableKeys) merged.putIfAbsent(key, 0L);
+        for (ItemKey key : missingDeviceKeys.keySet()) merged.putIfAbsent(key, 0L);
 
         List<DisplayEntry> items = new ArrayList<>(merged.size());
         for (Map.Entry<ItemKey, Long> entry : merged.entrySet()) {
             boolean craftable = craftableKeys.contains(entry.getKey());
-            items.add(new DisplayEntry(entry.getKey().getItemStack(), entry.getValue(), craftable));
+            String missingDevice = craftable ? null : missingDeviceKeys.get(entry.getKey());
+            items.add(new DisplayEntry(entry.getKey().getItemStack(), entry.getValue(), craftable, missingDevice));
         }
 
         if (!filter.isEmpty()) {
@@ -247,7 +280,9 @@ public class MEAllInOneTerminal extends METerminal {
                 ItemKey pinnedKey = new ItemKey(pinned);
                 Long amt = merged.get(pinnedKey);
                 if (amt == null) continue;
-                items.add(0, new DisplayEntry(pinned, amt, craftableKeys.contains(pinnedKey)));
+                boolean craftable = craftableKeys.contains(pinnedKey);
+                String missingDevice = craftable ? null : missingDeviceKeys.get(pinnedKey);
+                items.add(0, new DisplayEntry(pinned, amt, craftable, missingDevice));
                 pinnedCount++;
             }
         }
@@ -310,27 +345,41 @@ public class MEAllInOneTerminal extends METerminal {
             boolean isPinned = index < pinnedCount;
             long amount = entry.getValue();
             boolean hasCraftRecipe = entry.craftable;
+            String missingDevice = entry.missingDevice;
 
             // 方案4：槽位内容未变则跳过（包括 replaceExistingItem 与 handler 重建）
-            if (slotCache.isUnchanged(slot, itemStack, amount, isPinned, hasCraftRecipe)) continue;
+            if (slotCache.isUnchanged(slot, itemStack, amount, isPinned, hasCraftRecipe, missingDevice)) continue;
 
-            blockMenu.replaceExistingItem(slot, cachedDisplayItem(itemStack, amount, isPinned, hasCraftRecipe));
+            blockMenu.replaceExistingItem(
+                    slot, cachedDisplayItem(itemStack, amount, isPinned, hasCraftRecipe, missingDevice));
             blockMenu.addMenuClickHandler(
-                    slot, handleAllInOneClick(block, blockMenu, itemStack, amount > 0, hasCraftRecipe));
-            slotCache.update(slot, itemStack, amount, isPinned, hasCraftRecipe);
+                    slot, handleAllInOneClick(block, blockMenu, itemStack, amount > 0, hasCraftRecipe, missingDevice));
+            slotCache.update(slot, itemStack, amount, isPinned, hasCraftRecipe, missingDevice);
         }
     }
 
     /** 带内容缓存的显示项获取：命中返回模板 clone，未命中才走 clone+setItemMeta 全流程。 */
-    private ItemStack cachedDisplayItem(ItemStack itemStack, long amount, boolean isPinned, boolean craftable) {
+    private ItemStack cachedDisplayItem(
+            ItemStack itemStack, long amount, boolean isPinned, boolean craftable, String missingDevice) {
         long key = 0;
         key = key * 31 + itemStack.hashCode();
         key = key * 31 + amount;
         key = key * 31 + (isPinned ? 3 : 7);
         key = key * 31 + (craftable ? 11 : 13);
+        key = key * 31 + (missingDevice == null ? 17 : missingDevice.hashCode());
         ItemStack template = DISPLAY_ITEM_CACHE.get(key);
         if (template == null) {
             template = ItemUtils.createDisplayItem(itemStack, amount, true, isPinned, craftable);
+            if (missingDevice != null) {
+                ItemMeta meta = template.getItemMeta();
+                if (meta != null) {
+                    List<String> lore = meta.getLore();
+                    if (lore == null) lore = new ArrayList<>();
+                    lore.add(CMIChatColor.translate("&4缺少 " + missingDevice + "！"));
+                    meta.setLore(lore);
+                    template.setItemMeta(meta);
+                }
+            }
             if (DISPLAY_ITEM_CACHE.size() >= DISPLAY_ITEM_CACHE_MAX) DISPLAY_ITEM_CACHE.clear();
             DISPLAY_ITEM_CACHE.put(key, template);
         }
@@ -339,7 +388,12 @@ public class MEAllInOneTerminal extends METerminal {
     }
 
     private ChestMenu.AdvancedMenuClickHandler handleAllInOneClick(
-            Block block, BlockMenu menu, ItemStack display, boolean hasStock, boolean hasCraftRecipe) {
+            Block block,
+            BlockMenu menu,
+            ItemStack display,
+            boolean hasStock,
+            boolean hasCraftRecipe,
+            String missingDevice) {
         return new ChestMenu.AdvancedMenuClickHandler() {
             @Override
             public boolean onClick(
@@ -359,6 +413,11 @@ public class MEAllInOneTerminal extends METerminal {
                 }
 
                 if (clickAction.isRightClicked()) {
+                    if (missingDevice != null) {
+                        player.sendMessage(
+                                CMIChatColor.translate("&4缺少 " + missingDevice + "，无法下单！"));
+                        return false;
+                    }
                     if (!hasCraftRecipe) {
                         player.sendMessage(CMIChatColor.translate("&c&l该物品没有可用的自动合成配方"));
                         return false;

@@ -753,11 +753,23 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
 
         /** 子类扩展：把 craftable 标记纳入签名，避免可合成状态变化时槽位不刷新。 */
         boolean isUnchanged(int slot, @Nonnull ItemStack itemStack, long amount, boolean isPinned, boolean craftable) {
+            return isUnchanged(slot, itemStack, amount, isPinned, craftable, null);
+        }
+
+        /** 子类扩展：把"缺少装配室"设备名也纳入签名，缺设备状态变化时槽位及时刷新。 */
+        boolean isUnchanged(
+                int slot,
+                @Nonnull ItemStack itemStack,
+                long amount,
+                boolean isPinned,
+                boolean craftable,
+                String missingDevice) {
             SlotState state = slotStates.get(slot);
             if (state == null || state.isEmpty) return false;
             return state.amount == amount
                     && state.isPinned == isPinned
                     && state.craftable == craftable
+                    && java.util.Objects.equals(state.missingDevice, missingDevice)
                     && state.itemType == itemStack.getType()
                     && state.itemHash == itemStack.hashCode();
         }
@@ -767,7 +779,12 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         }
 
         void update(int slot, @Nonnull ItemStack itemStack, long amount, boolean isPinned, boolean craftable) {
-            slotStates.put(slot, new SlotState(itemStack.getType(), itemStack.hashCode(), amount, isPinned, craftable));
+            update(slot, itemStack, amount, isPinned, craftable, null);
+        }
+
+        void update(int slot, @Nonnull ItemStack itemStack, long amount, boolean isPinned, boolean craftable, String missingDevice) {
+            slotStates.put(
+                    slot, new SlotState(itemStack.getType(), itemStack.hashCode(), amount, isPinned, craftable, missingDevice));
         }
 
         private static class SlotState {
@@ -778,18 +795,26 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
             final long amount;
             final boolean isPinned;
             final boolean craftable;
+            final String missingDevice;
             final boolean isEmpty;
 
             SlotState(org.bukkit.Material itemType, int itemHash, long amount, boolean isPinned) {
-                this(itemType, itemHash, amount, isPinned, false);
+                this(itemType, itemHash, amount, isPinned, false, null);
             }
 
-            SlotState(org.bukkit.Material itemType, int itemHash, long amount, boolean isPinned, boolean craftable) {
+            SlotState(
+                    org.bukkit.Material itemType,
+                    int itemHash,
+                    long amount,
+                    boolean isPinned,
+                    boolean craftable,
+                    String missingDevice) {
                 this.itemType = itemType;
                 this.itemHash = itemHash;
                 this.amount = amount;
                 this.isPinned = isPinned;
                 this.craftable = craftable;
+                this.missingDevice = missingDevice;
                 this.isEmpty = (itemType == null);
             }
         }

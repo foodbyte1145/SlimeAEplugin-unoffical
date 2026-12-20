@@ -207,6 +207,8 @@ public class NetworkData {
         Set<Location> newCraftingHolders = new ConcurrentHashSet<>();
         Map<Location, Set<CraftingRecipe>> newRecipeMap = new ConcurrentHashMap<>();
         Map<Location, Block[]> devicesCache = new HashMap<>();
+        // 全部样板配方（含无设备支持的），用于计算"缺少装配室"配方集合
+        Set<CraftingRecipe> allHolderRecipes = new HashSet<>();
 
         Set<CraftType> networkWideSupportedTypes = new HashSet<>();
         for (Location location : info.getChildren()) {
@@ -240,6 +242,7 @@ public class NetworkData {
             } else {
                 holderRecipes = slimefunItem.getSupportedRecipes(location.getBlock());
             }
+            allHolderRecipes.addAll(Arrays.asList(holderRecipes));
             // 先用邻接设备匹配
             for (Block device : devices) {
                 SlimefunBlockData blockData =
@@ -312,6 +315,12 @@ public class NetworkData {
         info.replaceCraftingHolders(newCraftingHolders);
         info.replaceRecipeMap(newRecipeMap);
         info.replaceVirtualCraftingDeviceSpeeds(newSpeeds);
+
+        // 存在样板但没有任何设备支持的配方 = 全部样板配方 - 可下单配方。
+        // 与配方表同一批次原子发布，避免终端读到不一致的旧快照。
+        Set<CraftingRecipe> recipesWithoutDevice = new HashSet<>(allHolderRecipes);
+        recipesWithoutDevice.removeAll(newCachedRecipes);
+        info.replaceRecipesWithoutDevice(recipesWithoutDevice);
 
         return true;
     }

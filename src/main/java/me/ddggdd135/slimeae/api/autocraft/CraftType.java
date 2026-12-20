@@ -113,6 +113,19 @@ public enum CraftType {
                 || this == VANILLA_STONECUTTER;
     }
 
+    /**
+     * 合成该类型配方所需的设备名称，用于终端在缺少对应装配室时给出提示。
+     * 小配方需要分子装配室、大型配方需要大型分子装配室、原版配方需要原版分子装配室、
+     * 流程配方（COOKING）需要流程分配器。
+     */
+    @Nonnull
+    public String getRequiredDeviceName() {
+        if (isVanilla()) return "原版分子装配室";
+        if (this == COOKING) return "流程分配器";
+        if (isLarge()) return "大型分子装配室";
+        return "分子装配室";
+    }
+
     @Nullable public static CraftType fromName(@Nonnull String name) {
         return BY_NAME.get(name);
     }

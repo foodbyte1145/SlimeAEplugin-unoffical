@@ -6,7 +6,9 @@ import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
+import io.github.thebusybiscuit.slimefun4.core.handlers.BlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
+import io.github.thebusybiscuit.slimefun4.implementation.handlers.SimpleBlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -346,9 +348,9 @@ public class ProcessRecipeManagementTerminal extends METerminal {
     public void newInstance(@Nonnull BlockMenu menu, @Nonnull Block block) {
         super.newInstance(menu, block);
 
-        // 第 8 槽位（输入槽位置）本机器不使用：放置无 name 无 lore 的占位玻璃板，
+        // 第 8 槽位（输入槽位置）本机器不使用：放置 _AE_MN_EMPTY_ 菜单占位物品，
         // 并覆盖父类注册的「光标物品推入网络」处理器，避免占位槽误吞玩家手上的样板。
-        menu.replaceExistingItem(getInputSlot(), new ItemStack(Material.LIGHT_GRAY_STAINED_GLASS_PANE));
+        menu.replaceExistingItem(getInputSlot(), MenuItems.EMPTY);
         menu.addMenuClickHandler(getInputSlot(), (player, slot, cursor, action) -> false);
 
         // 17 号槽位（JEG 高级搜索按钮）改为纯展示，填满按键指南，去掉搜索功能
@@ -371,6 +373,24 @@ public class ProcessRecipeManagementTerminal extends METerminal {
     @Override
     public boolean fastInsert() {
         return false;
+    }
+
+    /** 本机器不与网络进行物品交流：第 8 槽是菜单占位物品，不推入网络。 */
+    @Override
+    protected boolean pushInputToNetwork() {
+        return false;
+    }
+
+    /** 第 8 槽是纯菜单占位物品（_AE_MN_EMPTY_），机器被破坏时不应掉落。 */
+    @Override
+    protected BlockBreakHandler onBlockBreak() {
+        return new SimpleBlockBreakHandler() {
+            @Override
+            public void onBlockBreak(@Nonnull Block b) {
+                // 不 dropItems(getInputSlot())：占位物品不属于玩家物品
+                clearSortedItemsCache(b.getLocation());
+            }
+        };
     }
 
     private static class InterfaceEntry {

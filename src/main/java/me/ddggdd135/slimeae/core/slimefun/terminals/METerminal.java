@@ -136,11 +136,18 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         if (blockMenu.hasViewer()) updateGui(block);
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
         if (info == null) return;
-        ItemStack itemStack = blockMenu.getItemInSlot(getInputSlot());
-        if (itemStack != null && !itemStack.getType().isAir()) {
-            info.getStorage().pushItem(itemStack);
-            blockMenu.markDirty();
+        if (pushInputToNetwork()) {
+            ItemStack itemStack = blockMenu.getItemInSlot(getInputSlot());
+            if (itemStack != null && !itemStack.getType().isAir()) {
+                info.getStorage().pushItem(itemStack);
+                blockMenu.markDirty();
+            }
         }
+    }
+
+    /** 输入槽物品是否随 tick 自动推入网络存储。子类若有专属分发逻辑（如样板管理终端）应覆写为 false。 */
+    protected boolean pushInputToNetwork() {
+        return true;
     }
 
     public METerminal(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {

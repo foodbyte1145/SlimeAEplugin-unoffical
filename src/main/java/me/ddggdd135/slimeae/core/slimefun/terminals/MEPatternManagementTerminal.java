@@ -419,6 +419,12 @@ public class MEPatternManagementTerminal extends METerminal {
         return false;
     }
 
+    /** 输入槽的样板由 distributePatternFromInput 直接分发到样板接口，不进入网络存储。 */
+    @Override
+    protected boolean pushInputToNetwork() {
+        return false;
+    }
+
     private static class PatternEntry {
         final Location holderLocation;
         final int slotInHolder;

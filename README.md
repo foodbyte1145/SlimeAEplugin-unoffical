@@ -17,11 +17,10 @@ SlimeAE 是一个 Slimefun 附属插件：新增完整的 ME 存储网络——�
 而ea作为一个非常强大的附属依然被众多玩家与腐竹所选择。  
 但是其孱弱的性能以及成堆的bug使得玩家使用体验大幅下降。  
 为此，就有了本仓库。
-代码部分由[养坤场管理员](https://github.com/ykcgly)提供  
-由[食物字节](https://github.com/foodbyte1145)与`xineloveni`提供功能测试与bug筛查。
+代码部分由[**养坤场管理员**](https://github.com/ykcgly)提供  
+由[**食物字节**](https://github.com/foodbyte1145)与**芝士蛋糕**`xineloveni`提供功能测试与bug筛查。
 
 > [!NOTE]
-> 在该优化项目中
 > 如果你遇到问题或者是有好的想法，可以在[反馈提交入口](https://github.com/foodbyte1145/SlimeAEplugin-unoffical/issues)提个issue
 > 当然如果你有能力，欢迎给本仓库提个pr。awa
 

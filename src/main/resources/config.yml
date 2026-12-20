@@ -1,5 +1,5 @@
 #自动更新
-auto-update: true
+auto-update: false
 #自动保存间隔(s)
 auto-save-period: 300
 

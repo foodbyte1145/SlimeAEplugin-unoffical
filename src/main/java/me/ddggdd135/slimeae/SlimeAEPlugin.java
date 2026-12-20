@@ -26,6 +26,7 @@ import me.ddggdd135.slimeae.core.slimefun.MECleaner;
 import me.ddggdd135.slimeae.core.slimefun.MECraftingTrigger;
 import me.ddggdd135.slimeae.core.slimefun.MELevelEmitter;
 import me.ddggdd135.slimeae.core.slimefun.NetworksExpansionSwitch;
+import me.ddggdd135.slimeae.core.slimefun.Pattern;
 import me.ddggdd135.slimeae.core.slimefun.cards.CraftingCard;
 import me.ddggdd135.slimeae.integrations.*;
 import me.ddggdd135.slimeae.tasks.*;
@@ -35,6 +36,9 @@ import net.guizhanss.minecraft.guizhanlib.updater.GuizhanUpdater;
 import org.bstats.bukkit.Metrics;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
 /**
@@ -148,6 +152,18 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
         craftTaskPersistence.initSchema();
 
         Bukkit.getPluginManager().registerEvents(new ReskinListener(), this);
+
+        // 延后样板配方解析：ServerLoadEvent（启动/重载完成）后再等待若干 tick，待附属物品与配方表
+        // 全部就绪，才允许把解析失败的样板标记为"已废弃"，并开始尝试复活历史废弃样板。
+        Bukkit.getPluginManager().registerEvents(new Listener() {
+            @EventHandler
+            public void onServerLoad(ServerLoadEvent event) {
+                Pattern.resetResolutionReady();
+                long delay = Math.max(0L, getConfig().getLong("recipe-resolve-delay-ticks", 200L));
+                Bukkit.getScheduler()
+                        .runTaskLater(SlimeAEPlugin.this, Pattern::markResolutionReady, delay);
+            }
+        }, this);
 
         for (World world : Bukkit.getWorlds()) {
             world.getPopulators().add(new SlimefunBlockPopulator());

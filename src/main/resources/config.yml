@@ -6,6 +6,10 @@ auto-save-period: 300
 #调试模式
 debug: false
 
+#样板配方解析延后(tick)：服务器加载完成(ServerLoadEvent)后等待该时长，待附属物品/配方表
+#全部就绪后才允许把解析失败的样板标记为"已废弃"，并开始尝试复活历史废弃样板
+recipe-resolve-delay-ticks: 200
+
 #接入蓬松科技
 support-fluffy-machines: true
 

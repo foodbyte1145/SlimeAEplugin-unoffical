@@ -7,6 +7,7 @@ import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.guguslimefunlib.libraries.colors.CMIChatColor;
@@ -17,6 +18,8 @@ import me.ddggdd135.guguslimefunlib.libraries.nbtapi.iface.ReadableNBT;
 import me.ddggdd135.slimeae.api.autocraft.CraftTaskSerializer;
 import me.ddggdd135.slimeae.api.autocraft.CraftType;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
+import me.ddggdd135.slimeae.SlimeAEPlugin;
+import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.ddggdd135.slimeae.utils.RecipeUtils;
@@ -25,6 +28,10 @@ import org.bukkit.inventory.meta.ItemMeta;
 
 public class Pattern extends SlimefunItem {
     private static final Map<UUID, CraftingRecipe> cache = new HashMap<>();
+    /** 服务器完全加载后为 true：此后才允许把解析失败的样板标记为废弃，并尝试复活历史废弃样板。 */
+    private static volatile boolean recipeResolutionReady = false;
+    /** 本次会话已尝试复活过的样板 uuid（每次重启清空，避免同一会话内反复重试）。 */
+    private static final Set<UUID> retriedThisSession = Collections.newSetFromMap(new ConcurrentHashMap<>());
     public static final String UUID_KEY = "uuid";
     public static final String RECIPE_KEY = "recipe";
     public static final String DEPRECATED_KEY = "deprecated";
@@ -54,10 +61,16 @@ public class Pattern extends SlimefunItem {
             return x.hasTag(DEPRECATED_KEY, NBTType.NBTTagByte);
         });
         if (deprecated) {
-            if (uuid != null) {
-                cache.put(uuid, null);
+            // 废弃样板保留配方数据：服务器完全加载后（附属物品/配方表就绪）每次重启尝试复活一次。
+            // 不写缓存：保证 ready 后的每次读取都能走到重试分支，而不是被缓存中的 null 短路。
+            boolean canRetry = recipeResolutionReady
+                    && uuid != null
+                    && retriedThisSession.add(uuid)
+                    && hasRecipeData(itemStack);
+            if (!canRetry) {
+                return null;
             }
-            return null;
+            clearDeprecatedMark(itemStack);
         }
 
         CraftingRecipe craftingRecipe = cache.get(uuid);
@@ -95,7 +108,10 @@ public class Pattern extends SlimefunItem {
             });
 
             if (craftingRecipe == null) {
-                markDeprecated(itemStack, uuid);
+                // 服务器完全加载前不标记废弃：等附属物品/配方表就绪后再判，避免启动早期误判不可逆
+                if (recipeResolutionReady) {
+                    markDeprecated(itemStack, uuid);
+                }
                 return null;
             }
 
@@ -106,7 +122,10 @@ public class Pattern extends SlimefunItem {
                     CraftingRecipe newRecipe =
                             RecipeUtils.getRecipe(craftingRecipe.getInput(), craftingRecipe.getOutput());
                     if (newRecipe == null) {
-                        markDeprecated(itemStack, uuid);
+                        // 服务器完全加载前不标记废弃：配方表可能尚未注册完成
+                        if (recipeResolutionReady) {
+                            markDeprecated(itemStack, uuid);
+                        }
                         return null;
                     } else if (!newRecipe.equals(craftingRecipe)) {
                         craftingRecipe = newRecipe;
@@ -141,9 +160,8 @@ public class Pattern extends SlimefunItem {
 
         NBT.modify(itemStack, x -> {
             x.setBoolean(DEPRECATED_KEY, true);
-            if (x.hasTag(RECIPE_KEY)) {
-                x.removeKey(RECIPE_KEY);
-            }
+            // 保留 RECIPE_KEY 配方数据：废弃可能只是"暂时解析失败"（附属物品/配方表未就绪），
+            // 删数据会导致不可逆损坏。下次重启（cache 清空）后由 getRecipe 的重试分支尝试复活。
         });
 
         UUID currentUuid = NBT.get(itemStack, x -> {
@@ -154,6 +172,53 @@ public class Pattern extends SlimefunItem {
         } else if (oldUuid != null) {
             cache.put(oldUuid, null);
         }
+    }
+
+    /** 服务器完全加载后调用：此后允许标记废弃，并触发全网重新收集配方，补上延后期漏掉的样板。 */
+    public static void markResolutionReady() {
+        recipeResolutionReady = true;
+        try {
+            SlimeAEPlugin plugin = SlimeAEPlugin.getInstance();
+            if (plugin != null) {
+                for (NetworkInfo info : plugin.getNetworkData().AllNetworkData) {
+                    info.setNeedsRecipeUpdate(true);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 新会话开始（启动/重载）时重置：禁止标记废弃，清空本会话重试记录。 */
+    public static void resetResolutionReady() {
+        recipeResolutionReady = false;
+        retriedThisSession.clear();
+    }
+
+    /** 样板是否带有废弃标记。 */
+    public static boolean isDeprecated(@Nonnull ItemStack itemStack) {
+        return NBT.get(itemStack, x -> {
+            return x.hasTag(DEPRECATED_KEY, NBTType.NBTTagByte);
+        });
+    }
+
+    private static boolean hasRecipeData(@Nonnull ItemStack itemStack) {
+        return NBT.get(itemStack, x -> {
+            return x.hasTag(RECIPE_KEY, NBTType.NBTTagCompound);
+        });
+    }
+
+    /** 清除废弃标记与 lore 中的"已废弃"行（先改 meta 再改 NBT，避免修改顺序导致名称丢失）。 */
+    private static void clearDeprecatedMark(@Nonnull ItemStack itemStack) {
+        ItemMeta meta = itemStack.getItemMeta();
+        if (meta != null && meta.hasLore()) {
+            List<String> lore = new ArrayList<>(meta.getLore());
+            lore.removeIf(line -> CMIChatColor.stripColor(line).contains("已废弃"));
+            meta.setLore(lore.isEmpty() ? null : CMIChatColor.translate(lore));
+            itemStack.setItemMeta(meta);
+        }
+        NBT.modify(itemStack, x -> {
+            x.removeKey(DEPRECATED_KEY);
+        });
     }
 
     @Nonnull

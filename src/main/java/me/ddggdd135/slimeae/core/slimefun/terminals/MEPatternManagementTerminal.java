@@ -178,7 +178,12 @@ public class MEPatternManagementTerminal extends METerminal {
                 if (ItemUtils.getSlimefunItemFast(patternItem, Pattern.class) == null) continue;
                 try {
                     CraftingRecipe recipe = Pattern.getRecipe(patternItem);
-                    if (recipe == null) continue;
+                    if (recipe == null) {
+                        // 已废弃样板同样纳入列表展示与无效检查；产物展示直接用样板本体（lore 保留原配方）
+                        if (!Pattern.isDeprecated(patternItem)) continue;
+                        result.add(new PatternEntry(holderLoc, slot, patternItem, patternItem.clone(), null));
+                        continue;
+                    }
                     ItemStack output = recipe.getOutput()[0];
                     result.add(new PatternEntry(holderLoc, slot, patternItem, output, recipe));
                 } catch (Exception ignored) {
@@ -219,6 +224,9 @@ public class MEPatternManagementTerminal extends METerminal {
         List<String> lore = display.getLore();
         if (lore == null) lore = new ArrayList<>();
         lore.add("");
+        if (entry.recipe == null) {
+            lore.add(CMIChatColor.translate("&c该样板已废弃，无法用于自动合成"));
+        }
         lore.add(CMIChatColor.translate("&7样板位置: &f" + formatLocation(entry.holderLocation)));
         lore.add(CMIChatColor.translate("&e点击取出样板"));
         display.setLore(lore);
@@ -238,7 +246,11 @@ public class MEPatternManagementTerminal extends METerminal {
             if (holderMenu == null) return false;
 
             ItemStack patternItem = holderMenu.getItemInSlot(entry.slotInHolder);
-            if (patternItem == null || patternItem.getType().isAir()) {
+            if (patternItem == null
+                    || patternItem.getType().isAir()
+                    || ItemUtils.getSlimefunItemFast(patternItem, Pattern.class) == null) {
+                // 展示条目构建后样板可能已被移除，接口槽位此时是 _AE_MN_PATTERN_ 占位玻璃：
+                // 不能把占位物品 clone 给玩家，必须按"已移除"拦截（与 collectPatterns 的过滤判定一致）
                 player.sendMessage(CMIChatColor.translate("&c该样板已被移除"));
                 return false;
             }
@@ -385,13 +397,13 @@ public class MEPatternManagementTerminal extends METerminal {
         return result;
     }
 
-    /** 检查网络中无法被正常下单的样板：配方不在网络可下单配方集合中。 */
+    /** 检查网络中无法被正常下单的样板：配方不在网络可下单配方集合中；已废弃样板（recipe=null）必然无效。 */
     private Set<String> checkInvalidPatterns(NetworkInfo info) {
         Set<CraftingRecipe> craftable = info.getRecipes();
         List<PatternEntry> patterns = collectPatterns(info);
         Set<String> result = new HashSet<>();
         for (PatternEntry entry : patterns) {
-            if (!craftable.contains(entry.recipe)) result.add(entryKey(entry));
+            if (entry.recipe == null || !craftable.contains(entry.recipe)) result.add(entryKey(entry));
         }
         return result;
     }

@@ -524,6 +524,9 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
 
         for (int slot : getDisplaySlots()) {
             menu.replaceExistingItem(slot, MenuItems.EMPTY);
+            // 首开窗口期（newInstance 到首次 tick updateGui 之间）也必须禁止拿取：
+            // 否则玩家在打开瞬间点击展示槽位会经 ChestMenu 默认处理器取走 _AE_MN_EMPTY_ 占位物品
+            menu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
         }
 
         menu.addMenuClickHandler(getInputSlot(), (player, slot, cursor, clickAction) -> {

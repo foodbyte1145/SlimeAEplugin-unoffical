@@ -111,16 +111,6 @@ SlimeAE 是一个 Slimefun 附属插件：新增完整的 ME 存储网络——�
 
 部分扩展依赖（蓬松机器、网络拓展等）以本地 `lib/*.jar` 形式提供，编译期使用，运行时按服务器实际安装的插件接入。
 
-### 自动化
-
-GitHub Actions 使用 **Temurin JDK 21**：推送到 `main` 或提交面向 `main` 的 Pull Request 时，自动运行测试和完整构建，并把构建出的插件 JAR 上传为 Actions 产物；也可以在 Actions 页面手动触发。
-
-向 `main` 推送新的 `gradle.properties` 中 `version` 后，会自动创建 `v<version>` 标签并发布附带构建后 JAR 的 GitHub Release；如果该标签已存在则跳过，避免重复发布。
-
-## 下载
-
-[![构建状态](https://builds.guizhanss.com/api/badge/balugaq/SlimeAE/master/latest)](https://builds.guizhanss.com/balugaq/SlimeAE/master)
-
 ## 许可
 
 [MIT](LICENSE) © 2024 Ddggdd135

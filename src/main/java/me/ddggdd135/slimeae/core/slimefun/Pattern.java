@@ -62,7 +62,6 @@ public class Pattern extends SlimefunItem {
         });
         if (deprecated) {
             // 废弃样板保留配方数据：服务器完全加载后（附属物品/配方表就绪）每次重启尝试复活一次。
-            // 不写缓存：保证 ready 后的每次读取都能走到重试分支，而不是被缓存中的 null 短路。
             boolean canRetry = recipeResolutionReady
                     && uuid != null
                     && retriedThisSession.add(uuid)
@@ -115,25 +114,21 @@ public class Pattern extends SlimefunItem {
                 return null;
             }
 
-            if (craftingRecipe != null) {
-                if (craftingRecipe.getCraftType().isSmall()
-                        && !craftingRecipe.getCraftType().isVanilla()
-                        && craftingRecipe.getCraftType() != CraftType.COOKING) {
-                    CraftingRecipe newRecipe =
-                            RecipeUtils.getRecipe(craftingRecipe.getInput(), craftingRecipe.getOutput());
-                    if (newRecipe == null) {
-                        // 服务器完全加载前不标记废弃：配方表可能尚未注册完成
-                        if (recipeResolutionReady) {
-                            markDeprecated(itemStack, uuid);
-                        }
-                        return null;
-                    } else if (!newRecipe.equals(craftingRecipe)) {
-                        craftingRecipe = newRecipe;
-                        setRecipe(itemStack, craftingRecipe);
-                        uuid = NBT.get(itemStack, x -> {
-                            return x.getUUID(UUID_KEY);
-                        });
-                    }
+            if (craftingRecipe.getCraftType().isSmall()
+                    && !craftingRecipe.getCraftType().isVanilla()
+                    && craftingRecipe.getCraftType() != CraftType.COOKING) {
+                CraftingRecipe newRecipe =
+                        RecipeUtils.getRecipe(craftingRecipe.getInput(), craftingRecipe.getOutput());
+                // 反查只是"规范化更新"：命中则用注册表中的规范配方覆写并换新 UUID；
+                // 反查失败不代表配方不存在（可能是配方类型未进 SUPPORTED_RECIPE_TYPES、
+                // 候选索引未覆盖，或原版回退无法把堆叠物品映射到 3x3 网格）。
+                // 样板自带配方（上面 NBT 解析的结果）是完好的，此时应信任并保留它，绝不误判废弃。
+                if (newRecipe != null && !newRecipe.equals(craftingRecipe)) {
+                    craftingRecipe = newRecipe;
+                    setRecipe(itemStack, craftingRecipe);
+                    uuid = NBT.get(itemStack, x -> {
+                        return x.getUUID(UUID_KEY);
+                    });
                 }
             }
 

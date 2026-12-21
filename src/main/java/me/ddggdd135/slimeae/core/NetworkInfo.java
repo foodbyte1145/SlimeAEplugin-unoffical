@@ -83,6 +83,54 @@ public class NetworkInfo implements IDisposable {
 
     private volatile int parallelProcessorCount = 0;
 
+    /**
+     * 配方重建分帧状态。非 null 表示存在尚未完成的分帧重建。
+     * 仅在 Bukkit 主线程由 NetworkTickerTask / NetworkData 访问，不需并发集合。
+     */
+    private volatile RecipeRefreshState recipeRefreshState = null;
+
+    /** updateAutoCraft 的可恢复中间状态；每个 tick 推进一段，全部完成后一次性发布快照。 */
+    public static final class RecipeRefreshState {
+        public enum Phase { SCAN, HOLDERS, SPEEDS, FINALIZE }
+
+        public Phase phase = Phase.SCAN;
+        /** 本轮重建开始时的 children 快照，保证分帧期间拓扑视图一致。 */
+        public final List<Location> children;
+        public final List<Location> holders = new ArrayList<>();
+        public int scanIndex = 0;
+        public int holderIndex = 0;
+        public int speedIndex = 0;
+        /** 当前 holder 的样板槽游标：单个接口可能有 54 槽，需继续细分以免单帧超时。 */
+        public int slotIndex = 0;
+        public Set<CraftingRecipe> currentHolderRecipes = null;
+        public Block[] currentDevices = null;
+
+        public final Set<CraftType> networkWideSupportedTypes = new HashSet<>();
+        public final Set<Location> newCraftingHolders = new HashSet<>();
+        public final Map<Location, Set<CraftingRecipe>> newRecipeMap = new HashMap<>();
+        public final Map<Location, Block[]> devicesCache = new HashMap<>();
+        public final Set<CraftingRecipe> allHolderRecipes = new HashSet<>();
+        public final Map<CraftType, Integer> newSpeeds = new HashMap<>();
+        public int totalParallelProcessors = 0;
+
+        public RecipeRefreshState(Collection<Location> children) {
+            this.children = new ArrayList<>(children);
+        }
+    }
+
+    @Nullable public RecipeRefreshState getRecipeRefreshState() {
+        return recipeRefreshState;
+    }
+
+    public void setRecipeRefreshState(@Nullable RecipeRefreshState state) {
+        this.recipeRefreshState = state;
+    }
+
+    /** 是否存在尚未完成的分帧配方重建。 */
+    public boolean isRecipeRefreshPending() {
+        return recipeRefreshState != null;
+    }
+
     private static int maxCraftingSessions;
     private static int maxCraftingAmount;
     private static int maxDevicesPerTick;
@@ -216,6 +264,9 @@ public class NetworkInfo implements IDisposable {
     public synchronized void dispose() {
         if (disposed) return;
 
+        // 网络销毁后丢弃未完成的分帧重建，避免残留状态被后续误用
+        recipeRefreshState = null;
+
         // 取消待执行的优先级重启，避免网络销毁后定时器仍触发任务 start
         synchronized (priorityRestartLock) {
             if (priorityRestartTask != null) {
@@ -271,6 +322,8 @@ public class NetworkInfo implements IDisposable {
         this.needsChildrenUpdate = true;
         this.needsStorageUpdate = true;
         this.needsRecipeUpdate = true;
+        // 拓扑变化后正在进行的分帧快照的 children/holder 列表已失效，丢弃重来
+        this.recipeRefreshState = null;
     }
 
     public boolean needsStorageUpdate() {
@@ -407,8 +460,7 @@ public class NetworkInfo implements IDisposable {
 
     /**
      * 直接设置配方缓存快照。
-     * 用于在 updateAutoCraft() 中原子替换底层数据时，先设置新缓存，
-     * 确保 getRecipes() 在 clear()+putAll() 之间不会返回空集合。
+     * 用于分帧重建全部完成后一次性发布，确保 getRecipes() 不会看到 clear()+putAll() 的中间空集合。
      */
     public void setRecipeCache(@Nonnull Set<CraftingRecipe> cache) {
         cachedRecipes = cache;

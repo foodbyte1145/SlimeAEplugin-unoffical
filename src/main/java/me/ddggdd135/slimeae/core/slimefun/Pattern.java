@@ -177,6 +177,8 @@ public class Pattern extends SlimefunItem {
     /** 服务器完全加载后调用：此后允许标记废弃，并触发全网重新收集配方，补上延后期漏掉的样板。 */
     public static void markResolutionReady() {
         recipeResolutionReady = true;
+        // 附属配方此时已注册完整，清掉可能过早固化的输入/候选索引
+        RecipeUtils.invalidateRecipeIndex();
         try {
             SlimeAEPlugin plugin = SlimeAEPlugin.getInstance();
             if (plugin != null) {

@@ -8,6 +8,7 @@ import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import javax.annotation.Nonnull;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
@@ -29,6 +30,9 @@ import org.bukkit.Location;
 
 public class NetworkTickerTask implements Runnable {
     private static final int MAX_TRANSIENT_CONTROLLER_MISSES = 5;
+    /** 单帧配方重建预算：4ms，远低于 watchdog 阈值，同时能持续推进。 */
+    private static final long RECIPE_REFRESH_BUDGET_NANOS = 4_000_000L;
+    private final AtomicBoolean recipeFollowUpScheduled = new AtomicBoolean(false);
     public Object2IntOpenHashMap<Location> errorTimes = new Object2IntOpenHashMap<>();
     private int tickRate;
     private int errorResetTime = 2000;
@@ -79,16 +83,21 @@ public class NetworkTickerTask implements Runnable {
                 for (NetworkInfo info : allNetworkData) {
                     if (info.isDisposed()) continue;
 
-                    // 事件驱动的分阶段消费：拓扑 -> 存储 -> 配方
+                    // 事件驱动的分阶段消费：拓扑 -> 存储 -> 配方。
+                    // 配方重建按预算分帧推进；未完成时保留 needsRecipeUpdate，由轻量 follow-up 在后续 tick 继续。
                     if (info.needsChildrenUpdate()) {
                         if (!networkData.updateChildren(info)) continue;
+                        info.setNeedsChildrenUpdate(false);
                         info.setNeedsStorageUpdate(true);
                         info.setNeedsRecipeUpdate(true);
                     }
-                    if (info.needsStorageUpdate() || info.needsRecipeUpdate()) {
-                        if (info.needsStorageUpdate()) networkData.updateStorage(info);
-                        if (info.needsRecipeUpdate()) networkData.updateAutoCraft(info);
-                        info.clearDirtyFlags();
+                    if (info.needsStorageUpdate()) {
+                        networkData.updateStorage(info);
+                        info.setNeedsStorageUpdate(false);
+                    }
+                    if (info.needsRecipeUpdate()
+                            && networkData.tickRecipeRefresh(info, RECIPE_REFRESH_BUDGET_NANOS)) {
+                        info.setNeedsRecipeUpdate(false);
                     }
 
                     // 任务恢复与网络构造解耦，保持原有 160 tick 节奏；每个网络对象只查一次挂起任务，
@@ -172,6 +181,8 @@ public class NetworkTickerTask implements Runnable {
 
                 AEPostTaskEvent postTaskEvent = new AEPostTaskEvent(AETaskType.NETWORK_TICKER);
                 Bukkit.getPluginManager().callEvent(postTaskEvent);
+
+                scheduleRecipeFollowUpIfNeeded();
             }
         } catch (Exception | LinkageError x) {
             SlimeAEPlugin.getInstance()
@@ -181,6 +192,36 @@ public class NetworkTickerTask implements Runnable {
                             x,
                             () -> "An Exception was caught while ticking the Network Tickers Task for SlimeAE");
         }
+    }
+
+    /**
+     * 配方重建可能跨多个 tick。用轻量 follow-up 每 tick 只推进配方分帧，
+     * 不等待完整 ticker 周期，也不重复执行节点 tick / 自动合成等重逻辑。
+     */
+    private void scheduleRecipeFollowUpIfNeeded() {
+        if (paused || halted || recipeFollowUpScheduled.get()) return;
+        NetworkData networkData = SlimeAEPlugin.getNetworkData();
+        boolean anyPending = false;
+        for (NetworkInfo info : networkData.AllNetworkData) {
+            if (info.isDisposed()) continue;
+            if (info.needsRecipeUpdate() || info.isRecipeRefreshPending()) {
+                anyPending = true;
+                break;
+            }
+        }
+        if (!anyPending || !recipeFollowUpScheduled.compareAndSet(false, true)) return;
+
+        Bukkit.getScheduler().runTaskLater(SlimeAEPlugin.getInstance(), () -> {
+            recipeFollowUpScheduled.set(false);
+            NetworkData data = SlimeAEPlugin.getNetworkData();
+            for (NetworkInfo info : data.AllNetworkData) {
+                if (info.isDisposed() || !info.needsRecipeUpdate()) continue;
+                if (data.tickRecipeRefresh(info, RECIPE_REFRESH_BUDGET_NANOS)) {
+                    info.setNeedsRecipeUpdate(false);
+                }
+            }
+            scheduleRecipeFollowUpIfNeeded();
+        }, 1L);
     }
 
     public boolean isHalted() {

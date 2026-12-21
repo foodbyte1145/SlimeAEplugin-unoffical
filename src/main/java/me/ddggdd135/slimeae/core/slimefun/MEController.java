@@ -1,6 +1,7 @@
 package me.ddggdd135.slimeae.core.slimefun;
 
 import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
+import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
@@ -32,6 +33,10 @@ public class MEController extends TickingBlock implements IMEController {
     }
 
     protected void tickOnMainThread(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
+        // 该方块可能已被多控制器合并逻辑拆除（数据 removeBlock + 置空）；残留 tick 不得重新注册，
+        // 否则被拆控制器会复活并与 root 互相拆除。
+        if (StorageCacheUtils.getBlock(block.getLocation()) == null) return;
+
         SlimeAEPlugin.getNetworkData().AllControllers.put(block.getLocation(), (IMEController) item);
         SlimeAEPlugin.getNetworkData().AllNetworkBlocks.put(block.getLocation(), (IMEObject) item);
 

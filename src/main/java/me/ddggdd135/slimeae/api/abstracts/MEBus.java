@@ -11,7 +11,6 @@ import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import io.github.thebusybiscuit.slimefun4.implementation.handlers.SimpleBlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.libraries.dough.items.CustomItemStack;
 import io.github.thebusybiscuit.slimefun4.libraries.dough.protection.Interaction;
-import io.github.thebusybiscuit.slimefun4.libraries.paperlib.PaperLib;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -35,7 +34,6 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
-import org.bukkit.block.Container;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
 import org.bukkit.event.block.BlockPlaceEvent;
@@ -325,10 +323,8 @@ public abstract class MEBus extends TickingBlock implements IMEObject, Inventory
             if (item.canUse(player, true) && hasPermission) {
                 targetMenu.open(player);
             }
-        } else if (PaperLib.getBlockState(targetBlock, false).getState() instanceof Container container
-                && hasPermission) {
-            player.openInventory(container.getInventory());
         }
+        // 仅允许打开朝向的 Slimefun 方块菜单，不再通过 PaperLib 打开原版 Container
     }
 
     private static long computeSlotFingerprint(Block neighbor, boolean isActive) {

@@ -15,10 +15,16 @@ import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
 import me.ddggdd135.slimeae.api.enums.NetworkNodeType;
 import me.ddggdd135.slimeae.api.interfaces.*;
 import me.ddggdd135.slimeae.api.items.StorageCollection;
+import me.ddggdd135.slimeae.core.slimefun.MEInterface;
+import me.ddggdd135.slimeae.core.slimefun.MEPatternInterface;
 import me.ddggdd135.slimeae.core.slimefun.ParallelDriver;
+import me.ddggdd135.slimeae.core.slimefun.Pattern;
 import me.ddggdd135.slimeae.integrations.networks.NetworksStorage;
+import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.ddggdd135.slimeae.utils.NetworkUtils;
+import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.inventory.ItemStack;
@@ -81,7 +87,9 @@ public class NetworkData {
 
         if (!updateChildren(info)) return null;
         if (!updateStorage(info)) return null;
-        if (!updateAutoCraft(info)) return null;
+        // 配方重建不再在控制器 tick 内同步全量执行：仅置脏，交给 NetworkTickerTask 分帧消费。
+        // 这样 refreshNetwork 的耗时稳定在拓扑/存储刷新级别，不会把样板反查的秒级开销压到主线程单 tick。
+        info.setNeedsRecipeUpdate(true);
 
         return info;
     }
@@ -106,10 +114,12 @@ public class NetworkData {
 
         if (needsScan) {
             Set<Location> children = NetworkUtils.scan(controller.getBlock());
-            for (Location location : children) {
+            // 参考 NetworksExpansion 的 NetworkNode.addAllChildren：同一连通网络只允许一个控制器。
+            // 遇到非 root 的额外控制器直接拆除（掉落物品 + 清数据），而不是把整个网络 dispose 掉。
+            for (Location location : new HashSet<>(children)) {
                 if (AllControllers.containsKey(location) && !location.equals(controller)) {
-                    info.dispose();
-                    return false;
+                    killAdditionalController(location);
+                    children.remove(location);
                 }
             }
 
@@ -133,6 +143,29 @@ public class NetworkData {
         info.setTickableChildren(tickable);
 
         return true;
+    }
+
+    /**
+     * 拆除连通网络中的额外 ME 控制器（非 root），参考 NetworksExpansion 的 killAdditionalController。
+     * 清除 Slimefun 方块数据、掉落控制器、置空方块，并清理该位置的网络映射与所属网络。
+     */
+    private void killAdditionalController(@Nonnull Location location) {
+        SlimefunItem sfItem = StorageCacheUtils.getSfItem(location);
+        if (sfItem == null) return;
+
+        // 先清掉该位置自身登记的网络，避免残留 NetworkInfo 继续 tick / 重建
+        NetworkInfo orphan = locationToNetwork.remove(location);
+        if (orphan != null && orphan.getController().equals(location)) {
+            orphan.dispose();
+        }
+        AllControllers.remove(location);
+        AllNetworkBlocks.remove(location);
+        AllStorageObjects.remove(location);
+        AllCraftHolders.remove(location);
+
+        Slimefun.getDatabaseManager().getBlockDataController().removeBlock(location);
+        location.getWorld().dropItemNaturally(location, sfItem.getItem());
+        location.getBlock().setType(Material.AIR);
     }
 
     /**
@@ -208,93 +241,171 @@ public class NetworkData {
         return true;
     }
 
-    public boolean updateAutoCraft(@Nonnull NetworkInfo info) {
-        Set<Location> newCraftingHolders = new ConcurrentHashSet<>();
-        Map<Location, Set<CraftingRecipe>> newRecipeMap = new ConcurrentHashMap<>();
-        Map<Location, Block[]> devicesCache = new HashMap<>();
-        // 全部样板配方（含无设备支持的），用于计算"缺少装配室"配方集合
-        Set<CraftingRecipe> allHolderRecipes = new HashSet<>();
+    /**
+     * 推进一次配方重建分帧。
+     *
+     * @param budgetNanos 本帧预算；&lt; 0 表示不设预算（同步兼容入口使用）
+     * @return true 表示本轮重建已完成并已发布快照
+     */
+    public boolean tickRecipeRefresh(@Nonnull NetworkInfo info, long budgetNanos) {
+        if (info.isDisposed()) return true;
 
-        Set<CraftType> networkWideSupportedTypes = new HashSet<>();
-        for (Location location : info.getChildren()) {
-            IMEObject obj = AllNetworkBlocks.get(location);
-            if (!(obj instanceof IMECraftDevice)) continue;
-            SlimefunBlockData bd =
-                    Slimefun.getDatabaseManager().getBlockDataController().getBlockData(location);
-            if (bd == null) continue;
-            SlimefunItem si = SlimefunItem.getById(bd.getSfId());
-            if (si instanceof IMEVirtualCraftDevice vcd) {
-                networkWideSupportedTypes.addAll(vcd.getSupportedCraftTypes());
-            } else if (si instanceof IMECraftDevice) {
-                // 非 IMEVirtualCraftDevice 的 IMECraftDevice，无法提前知道支持哪些类型
-                // 但这种情况在当前代码中很少见，忽略即可
+        NetworkInfo.RecipeRefreshState state = info.getRecipeRefreshState();
+        if (state == null) {
+            state = new NetworkInfo.RecipeRefreshState(info.getChildren());
+            info.setRecipeRefreshState(state);
+        }
+        long deadline = budgetNanos < 0 ? Long.MAX_VALUE : System.nanoTime() + budgetNanos;
+
+        while (true) {
+            switch (state.phase) {
+                case SCAN -> {
+                    if (state.scanIndex < state.children.size()) {
+                        Location location = state.children.get(state.scanIndex++);
+                        IMEObject obj = AllNetworkBlocks.get(location);
+                        if (obj instanceof IMECraftDevice) {
+                            SlimefunBlockData bd = Slimefun.getDatabaseManager()
+                                    .getBlockDataController()
+                                    .getBlockData(location);
+                            if (bd != null) {
+                                SlimefunItem si = SlimefunItem.getById(bd.getSfId());
+                                if (si instanceof IMEVirtualCraftDevice vcd) {
+                                    state.networkWideSupportedTypes.addAll(vcd.getSupportedCraftTypes());
+                                }
+                            }
+                        }
+                        if (AllCraftHolders.containsKey(location)) state.holders.add(location);
+                        break;
+                    }
+                    state.phase = NetworkInfo.RecipeRefreshState.Phase.HOLDERS;
+                }
+                case HOLDERS -> {
+                    if (state.holderIndex < state.holders.size()) {
+                        if (!processHolderStep(state, deadline)) break;
+                        state.holderIndex++;
+                        state.slotIndex = 0;
+                        state.currentHolderRecipes = null;
+                        state.currentDevices = null;
+                        break;
+                    }
+                    state.phase = NetworkInfo.RecipeRefreshState.Phase.SPEEDS;
+                }
+                case SPEEDS -> {
+                    if (state.speedIndex < state.children.size()) {
+                        Location location = state.children.get(state.speedIndex++);
+                        IMEObject obj = AllNetworkBlocks.get(location);
+                        if (obj instanceof IMECraftDevice) {
+                            SlimefunBlockData bd = Slimefun.getDatabaseManager()
+                                    .getBlockDataController()
+                                    .getBlockData(location);
+                            if (bd != null) {
+                                SlimefunItem si = SlimefunItem.getById(bd.getSfId());
+                                if (si instanceof IMEVirtualCraftDevice device) {
+                                    int speed = device.getSpeed(location.getBlock());
+                                    for (CraftType type : device.getSupportedCraftTypes()) {
+                                        state.newSpeeds.merge(type, speed, Integer::sum);
+                                    }
+                                }
+                            }
+                        }
+                        if (obj instanceof ParallelDriver driver) {
+                            SlimefunBlockData bd = StorageCacheUtils.getBlock(location);
+                            if (bd != null && SlimefunItem.getById(bd.getSfId()) instanceof ParallelDriver) {
+                                state.totalParallelProcessors += driver.getProcessorCount(location.getBlock());
+                            }
+                        }
+                        break;
+                    }
+                    state.phase = NetworkInfo.RecipeRefreshState.Phase.FINALIZE;
+                }
+                case FINALIZE -> {
+                    publishRecipeSnapshot(info, state);
+                    info.setRecipeRefreshState(null);
+                    return true;
+                }
+            }
+            if (System.nanoTime() >= deadline) return false;
+        }
+    }
+
+    /** 推进单个 holder；返回 false 表示预算耗尽、该 holder 尚未处理完。 */
+    private boolean processHolderStep(@Nonnull NetworkInfo.RecipeRefreshState state, long deadline) {
+        Location location = state.holders.get(state.holderIndex);
+        IMECraftHolder holder = AllCraftHolders.get(location);
+        if (holder == null) return true;
+
+        Block block = location.getBlock();
+        if (state.currentDevices == null) {
+            state.currentDevices = holder.getCraftingDevices(block);
+            state.newCraftingHolders.add(location);
+            state.devicesCache.put(location, state.currentDevices);
+        }
+        Block[] devices = state.currentDevices;
+
+        if (state.currentHolderRecipes == null) state.currentHolderRecipes = new HashSet<>();
+        Set<CraftingRecipe> parsed = state.currentHolderRecipes;
+
+        int[] slots = null;
+        if (holder instanceof MEPatternInterface mpi) slots = mpi.getPatternSlots();
+        else if (holder instanceof MEInterface mi) slots = mi.getPatternSlots();
+
+        CraftingRecipe[] holderRecipes;
+        if (slots == null) {
+            // 其余 holder 不含可逐槽解析的样板，一次取完即可
+            holderRecipes = holder.getSupportedRecipes(block);
+        } else {
+            BlockMenu menu = StorageCacheUtils.getMenu(location);
+            if (menu == null) {
+                holderRecipes = new CraftingRecipe[0];
+            } else {
+                // 逐槽解析：单个样板接口最多 54 槽，每次只解析到预算耗尽为止
+                for (; state.slotIndex < slots.length; state.slotIndex++) {
+                    ItemStack patternItem = menu.getItemInSlot(slots[state.slotIndex]);
+                    if (patternItem != null && !patternItem.getType().isAir()) {
+                        try {
+                            if (ItemUtils.getSlimefunItemFast(patternItem, Pattern.class) != null) {
+                                CraftingRecipe recipe = Pattern.getRecipe(patternItem);
+                                if (recipe != null) parsed.add(recipe);
+                            }
+                        } catch (NullPointerException | IllegalStateException ignored) {
+                            // 与原 getRecipes() 的容错保持一致
+                        }
+                    }
+                    if (System.nanoTime() >= deadline) return false;
+                }
+                holderRecipes = parsed.toArray(CraftingRecipe[]::new);
             }
         }
 
-        for (Location location : info.getChildren()) {
-            if (!AllCraftHolders.containsKey(location)) continue;
-            IMECraftHolder slimefunItem = AllCraftHolders.get(location);
-            newCraftingHolders.add(location);
-            Block[] devices = slimefunItem.getCraftingDevices(location.getBlock());
-            devicesCache.put(location, devices);
-            Set<CraftingRecipe> supported = new HashSet<>();
-            CraftingRecipe[] holderRecipes;
-            if (slimefunItem instanceof me.ddggdd135.slimeae.core.slimefun.MEInterface meInterface) {
-                holderRecipes = meInterface.getRecipes(location.getBlock());
-            } else if (slimefunItem
-                    instanceof me.ddggdd135.slimeae.core.slimefun.MEPatternInterface mePatternInterface) {
-                holderRecipes = mePatternInterface.getRecipes(location.getBlock());
-            } else {
-                holderRecipes = slimefunItem.getSupportedRecipes(location.getBlock());
-            }
-            allHolderRecipes.addAll(Arrays.asList(holderRecipes));
-            // 先用邻接设备匹配
-            for (Block device : devices) {
-                SlimefunBlockData blockData =
-                        Slimefun.getDatabaseManager().getBlockDataController().getBlockData(device.getLocation());
-                if (blockData == null) continue;
-                SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
-                if (sfItem instanceof IMECraftDevice craftDevice) {
-                    for (CraftingRecipe recipe : holderRecipes) {
-                        if (!supported.contains(recipe) && craftDevice.isSupport(device, recipe)) {
-                            supported.add(recipe);
-                        }
+        state.allHolderRecipes.addAll(Arrays.asList(holderRecipes));
+        Set<CraftingRecipe> supported = new HashSet<>();
+        for (Block device : devices) {
+            SlimefunBlockData blockData = Slimefun.getDatabaseManager()
+                    .getBlockDataController()
+                    .getBlockData(device.getLocation());
+            if (blockData == null) continue;
+            SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
+            if (sfItem instanceof IMECraftDevice craftDevice) {
+                for (CraftingRecipe recipe : holderRecipes) {
+                    if (!supported.contains(recipe) && craftDevice.isSupport(device, recipe)) {
+                        supported.add(recipe);
                     }
                 }
             }
-            for (CraftingRecipe recipe : holderRecipes) {
-                if (!supported.contains(recipe) && networkWideSupportedTypes.contains(recipe.getCraftType())) {
-                    supported.add(recipe);
-                }
-            }
-            newRecipeMap.put(location, supported);
         }
-
-        Map<CraftType, Integer> newSpeeds = new ConcurrentHashMap<>();
-        for (Location location : info.getChildren()) {
-            IMEObject obj = AllNetworkBlocks.get(location);
-            if (!(obj instanceof IMECraftDevice)) continue;
-            SlimefunBlockData bd = StorageCacheUtils.getBlock(location);
-            if (bd == null) continue;
-            SlimefunItem si = SlimefunItem.getById(bd.getSfId());
-            if (!(si instanceof IMEVirtualCraftDevice device)) continue;
-            int speed = device.getSpeed(location.getBlock());
-            for (CraftType craftType : device.getSupportedCraftTypes()) {
-                newSpeeds.merge(craftType, speed, Integer::sum);
+        for (CraftingRecipe recipe : holderRecipes) {
+            if (!supported.contains(recipe) && state.networkWideSupportedTypes.contains(recipe.getCraftType())) {
+                supported.add(recipe);
             }
         }
+        state.newRecipeMap.put(location, supported);
+        return true;
+    }
 
-        int totalParallelProcessors = 0;
-        for (Location location : info.getChildren()) {
-            IMEObject obj = AllNetworkBlocks.get(location);
-            if (!(obj instanceof ParallelDriver driver)) continue;
-            totalParallelProcessors += driver.getProcessorCount(location.getBlock());
-        }
-        info.setParallelProcessorCount(totalParallelProcessors);
-
+    private void publishRecipeSnapshot(@Nonnull NetworkInfo info, @Nonnull NetworkInfo.RecipeRefreshState state) {
         Map<ItemKey, CraftingRecipe> newOutputIndex = new HashMap<>();
         Map<CraftingRecipe, List<Location>> newRecipeToHolders = new HashMap<>();
-        for (Map.Entry<Location, Set<CraftingRecipe>> entry : newRecipeMap.entrySet()) {
+        for (Map.Entry<Location, Set<CraftingRecipe>> entry : state.newRecipeMap.entrySet()) {
             Location loc = entry.getKey();
             for (CraftingRecipe r : entry.getValue()) {
                 for (ItemStack output : r.getOutput()) {
@@ -304,29 +415,34 @@ public class NetworkData {
             }
         }
 
-        // 先计算新的配方缓存快照
         Set<CraftingRecipe> newCachedRecipes = new HashSet<>();
-        for (Set<CraftingRecipe> recipes : newRecipeMap.values()) {
+        for (Set<CraftingRecipe> recipes : state.newRecipeMap.values()) {
             newCachedRecipes.addAll(recipes);
         }
 
-        // 原子地替换底层数据：先设置 F9 缓存快照，使 getRecipes() 返回新结果，
-        // 再通过 volatile 写入整体发布不可变快照。读方（异步终端 tick / 自动合成任务）
-        // 要么看到完整旧快照、要么看到完整新快照，不存在 clear()+putAll() 的中间空窗口。
+        // 全部中间结果计算完成后才一次性 volatile 发布，读方只会看到完整旧/新快照
         info.setRecipeCache(Collections.unmodifiableSet(newCachedRecipes));
         info.setOutputIndex(newOutputIndex);
         info.setRecipeToHolders(newRecipeToHolders);
-        info.setCachedCraftingDevices(devicesCache);
-        info.replaceCraftingHolders(newCraftingHolders);
-        info.replaceRecipeMap(newRecipeMap);
-        info.replaceVirtualCraftingDeviceSpeeds(newSpeeds);
+        info.setCachedCraftingDevices(state.devicesCache);
+        info.replaceCraftingHolders(state.newCraftingHolders);
+        info.replaceRecipeMap(state.newRecipeMap);
+        info.replaceVirtualCraftingDeviceSpeeds(state.newSpeeds);
+        info.setParallelProcessorCount(state.totalParallelProcessors);
 
-        // 存在样板但没有任何设备支持的配方 = 全部样板配方 - 可下单配方。
-        // 与配方表同一批次原子发布，避免终端读到不一致的旧快照。
-        Set<CraftingRecipe> recipesWithoutDevice = new HashSet<>(allHolderRecipes);
+        Set<CraftingRecipe> recipesWithoutDevice = new HashSet<>(state.allHolderRecipes);
         recipesWithoutDevice.removeAll(newCachedRecipes);
+        // 流程配方（COOKING）依赖流程分配器而非装配室；缺少分配器时不再提示，也不在合成终端显示。
+        // 从快照源头排除，两个消费终端（AllInOne / CraftPlanning）自然都不会生成对应按钮与 lore。
+        recipesWithoutDevice.removeIf(recipe -> recipe.getCraftType() == CraftType.COOKING);
         info.replaceRecipesWithoutDevice(recipesWithoutDevice);
+    }
 
+    /** 同步兼容入口：一次性跑完分帧状态机。热路径已改为 tickRecipeRefresh 分帧调用。 */
+    public boolean updateAutoCraft(@Nonnull NetworkInfo info) {
+        if (info.isDisposed()) return false;
+        info.setRecipeRefreshState(null);
+        tickRecipeRefresh(info, -1L);
         return true;
     }
 }

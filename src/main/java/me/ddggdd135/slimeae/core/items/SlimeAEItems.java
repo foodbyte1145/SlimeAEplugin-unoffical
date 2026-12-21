@@ -106,6 +106,15 @@ public class SlimeAEItems {
                     "",
                     "{#3366ff>}将物品存储元件里的物品输入至ME网络{#33ccf3<}",
                     "{#3366ff>}或者将ME网络里的物品输出至物品元件{#33ccf3<}"));
+    public static final SlimefunItemStack QUANTUM_IO_PORT = new SlimefunItemStack(
+            "QUANTUM_IO_PORT",
+            new AdvancedCustomItemStack(
+                    Version.getCurrent().isEqualOrHigher(Version.v1_20_R1)
+                            ? Material.CHISELED_BOOKSHELF
+                            : Material.BOOKSHELF,
+                    "&e量子io端口",
+                    "",
+                    "&d用于将ae元件内物品转移到量子储存中"));
     public static final SlimefunItemStack MOLECULAR_ASSEMBLER = new SlimefunItemStack(
             "MOLECULAR_ASSEMBLER",
             new AdvancedCustomItemStack(
@@ -840,6 +849,22 @@ public class SlimeAEItems {
                     LOGIC_PROCESSOR,
                     new ItemStack(Material.IRON_INGOT)
                 })
+                .register(plugin);
+        new QuantumIOPort(
+                        SlimeAEItemGroups.MACHINE,
+                        QUANTUM_IO_PORT,
+                        RecipeType.ENHANCED_CRAFTING_TABLE,
+                        new ItemStack[] {
+                            null,
+                            null,
+                            null,
+                            ME_DRIVE,
+                            NETWORKS_EXPANSION_SWITCH,
+                            io.github.sefiraat.networks.slimefun.NetworksSlimefunItemStacks.NETWORK_MONITOR,
+                            null,
+                            null,
+                            null
+                        })
                 .register(plugin);
         new MolecularAssembler(
                         SlimeAEItemGroups.MACHINE,

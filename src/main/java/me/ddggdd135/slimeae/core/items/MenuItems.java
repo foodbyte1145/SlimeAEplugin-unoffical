@@ -90,5 +90,13 @@ public class MenuItems {
                     "&b左键检查重复样板",
                     "&e右键检查无效样板",
                     "&7shift+左键取消结果展示"));
+    /** 量子 IO 端口：40 槽操作按钮（装填 / 设定数量 / 导出）。 */
+    public static final SlimefunItemStack QUANTUM_IO_OPERATE = new SlimefunItemStack(
+            "_AE_MN_QUANTUM_IO_OPERATE_",
+            new AdvancedCustomItemStack(Material.YELLOW_STAINED_GLASS_PANE, "&6点击操作"));
+    /** 量子 IO 端口：49 槽操作指南（lore 由 QuantumIOPort 运行时填充）。 */
+    public static final SlimefunItemStack QUANTUM_IO_GUIDE = new SlimefunItemStack(
+            "_AE_MN_QUANTUM_IO_GUIDE_",
+            new AdvancedCustomItemStack(Material.KNOWLEDGE_BOOK, "&a操作指南"));
     public static final NamespacedKey MENU_ITEM = new NamespacedKey(SlimeAEPlugin.getInstance(), "menu_item");
 }

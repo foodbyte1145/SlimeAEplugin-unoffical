@@ -188,12 +188,17 @@ public class NetworkData {
             }
             if (storage != null) {
                 storageNoNetworks.addStorage(storage);
-                if (storage instanceof me.ddggdd135.slimeae.api.items.MEStorageCellCache) {
-                    storageCells.addStorage(storage);
-                }
             }
         }
         storageNoNetworks.addStorage(info.getTempStorage());
+        // MEDrive 等返回的 StorageCollection 会被 addStorage 展开为多个 MEStorageCellCache，
+        // 因此必须从展开后的集合中筛选元件；直接在循环里判断 storage instanceof 会漏掉这些元件，
+        // 导致 getStorageCells() 恒为空（量子 IO 端口、ME 清理器均依赖它）。
+        for (me.ddggdd135.slimeae.api.interfaces.IStorage storage : storageNoNetworks.getStorages()) {
+            if (storage instanceof me.ddggdd135.slimeae.api.items.MEStorageCellCache) {
+                storageCells.addStorage(storage);
+            }
+        }
         info.setStorageNoNetworks(storageNoNetworks);
         info.setStorageCells(storageCells);
         StorageCollection storageCollection = new StorageCollection(storageNoNetworks);

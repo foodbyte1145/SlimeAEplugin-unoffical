@@ -176,6 +176,7 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
 
         slimeAECommand.addSubCommand(new ApplyUUIDCommand());
         slimeAECommand.addSubCommand(new CleardataCommand());
+        slimeAECommand.addSubCommand(new CleanCommand());
         slimeAECommand.addSubCommand(new HelpCommand());
         slimeAECommand.addSubCommand(new ReloadCommand());
         slimeAECommand.addSubCommand(new SavedataCommand());

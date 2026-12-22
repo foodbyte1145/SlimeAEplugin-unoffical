@@ -32,7 +32,9 @@ public class NetworkTickerTask implements Runnable {
     private static final int MAX_TRANSIENT_CONTROLLER_MISSES = 5;
     /** 单帧配方重建预算：4ms，远低于 watchdog 阈值，同时能持续推进。 */
     private static final long RECIPE_REFRESH_BUDGET_NANOS = 4_000_000L;
-    private final AtomicBoolean recipeFollowUpScheduled = new AtomicBoolean(false);
+    /** 单帧存储重建预算：4ms，逐元件/逐槽推进，防止单个大网络卡死主线程。 */
+    private static final long STORAGE_REFRESH_BUDGET_NANOS = 4_000_000L;
+    private final AtomicBoolean refreshFollowUpScheduled = new AtomicBoolean(false);
     public Object2IntOpenHashMap<Location> errorTimes = new Object2IntOpenHashMap<>();
     private int tickRate;
     private int errorResetTime = 2000;
@@ -91,8 +93,8 @@ public class NetworkTickerTask implements Runnable {
                         info.setNeedsStorageUpdate(true);
                         info.setNeedsRecipeUpdate(true);
                     }
-                    if (info.needsStorageUpdate()) {
-                        networkData.updateStorage(info);
+                    if (info.needsStorageUpdate()
+                            && networkData.tickStorageRefresh(info, STORAGE_REFRESH_BUDGET_NANOS)) {
                         info.setNeedsStorageUpdate(false);
                     }
                     if (info.needsRecipeUpdate()
@@ -182,7 +184,7 @@ public class NetworkTickerTask implements Runnable {
                 AEPostTaskEvent postTaskEvent = new AEPostTaskEvent(AETaskType.NETWORK_TICKER);
                 Bukkit.getPluginManager().callEvent(postTaskEvent);
 
-                scheduleRecipeFollowUpIfNeeded();
+                scheduleRefreshFollowUpIfNeeded();
             }
         } catch (Exception | LinkageError x) {
             SlimeAEPlugin.getInstance()
@@ -195,32 +197,40 @@ public class NetworkTickerTask implements Runnable {
     }
 
     /**
-     * 配方重建可能跨多个 tick。用轻量 follow-up 每 tick 只推进配方分帧，
+     * 存储与配方重建可能跨多个 tick。用轻量 follow-up 每 tick 只推进分帧，
      * 不等待完整 ticker 周期，也不重复执行节点 tick / 自动合成等重逻辑。
      */
-    private void scheduleRecipeFollowUpIfNeeded() {
-        if (paused || halted || recipeFollowUpScheduled.get()) return;
+    private void scheduleRefreshFollowUpIfNeeded() {
+        if (paused || halted || refreshFollowUpScheduled.get()) return;
         NetworkData networkData = SlimeAEPlugin.getNetworkData();
         boolean anyPending = false;
         for (NetworkInfo info : networkData.AllNetworkData) {
             if (info.isDisposed()) continue;
-            if (info.needsRecipeUpdate() || info.isRecipeRefreshPending()) {
+            if (info.needsStorageUpdate()
+                    || info.isStorageRefreshPending()
+                    || info.needsRecipeUpdate()
+                    || info.isRecipeRefreshPending()) {
                 anyPending = true;
                 break;
             }
         }
-        if (!anyPending || !recipeFollowUpScheduled.compareAndSet(false, true)) return;
+        if (!anyPending || !refreshFollowUpScheduled.compareAndSet(false, true)) return;
 
         Bukkit.getScheduler().runTaskLater(SlimeAEPlugin.getInstance(), () -> {
-            recipeFollowUpScheduled.set(false);
+            refreshFollowUpScheduled.set(false);
             NetworkData data = SlimeAEPlugin.getNetworkData();
             for (NetworkInfo info : data.AllNetworkData) {
-                if (info.isDisposed() || !info.needsRecipeUpdate()) continue;
-                if (data.tickRecipeRefresh(info, RECIPE_REFRESH_BUDGET_NANOS)) {
+                if (info.isDisposed()) continue;
+                if (info.needsStorageUpdate()
+                        && data.tickStorageRefresh(info, STORAGE_REFRESH_BUDGET_NANOS)) {
+                    info.setNeedsStorageUpdate(false);
+                }
+                if (info.needsRecipeUpdate()
+                        && data.tickRecipeRefresh(info, RECIPE_REFRESH_BUDGET_NANOS)) {
                     info.setNeedsRecipeUpdate(false);
                 }
             }
-            scheduleRecipeFollowUpIfNeeded();
+            scheduleRefreshFollowUpIfNeeded();
         }, 1L);
     }
 

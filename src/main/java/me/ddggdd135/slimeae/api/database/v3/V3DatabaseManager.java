@@ -123,6 +123,13 @@ public class V3DatabaseManager {
         }
     }
 
+    /** 立即落盘 journal 并应用 checkpoint，供管理命令清理后即时生效。 */
+    public void forceCheckpoint() {
+        storageController.flushPendingDirty();
+        journalWriter.flush();
+        checkpointTask.doCheckpoint();
+    }
+
     public void flushCellOnUnload(java.util.UUID cellUUID) {
         if (storageConfig.isFlushOnCellUnload()) {
             journalWriter.flushCell(cellUUID);

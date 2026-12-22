@@ -85,6 +85,10 @@ public class MEStorageCellStorageData {
         return cache.getOrDefault(uuid, null);
     }
 
+    public static void clearCache(@Nonnull UUID uuid) {
+        cache.remove(uuid);
+    }
+
     @Nullable public static MEStorageCellStorageData getMEStorageCellStorageData(@Nonnull ItemStack itemStack) {
         if (!MEItemStorageCell.isCurrentServer(itemStack)) {
             return null;

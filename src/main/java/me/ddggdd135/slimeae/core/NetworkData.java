@@ -15,7 +15,10 @@ import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
 import me.ddggdd135.slimeae.api.enums.NetworkNodeType;
 import me.ddggdd135.slimeae.api.interfaces.*;
 import me.ddggdd135.slimeae.api.items.StorageCollection;
+import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
+import me.ddggdd135.slimeae.core.slimefun.MEDrive;
 import me.ddggdd135.slimeae.core.slimefun.MEInterface;
+import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
 import me.ddggdd135.slimeae.core.slimefun.MEPatternInterface;
 import me.ddggdd135.slimeae.core.slimefun.ParallelDriver;
 import me.ddggdd135.slimeae.core.slimefun.Pattern;
@@ -86,9 +89,9 @@ public class NetworkData {
         }
 
         if (!updateChildren(info)) return null;
-        if (!updateStorage(info)) return null;
-        // 配方重建不再在控制器 tick 内同步全量执行：仅置脏，交给 NetworkTickerTask 分帧消费。
-        // 这样 refreshNetwork 的耗时稳定在拓扑/存储刷新级别，不会把样板反查的秒级开销压到主线程单 tick。
+        // 存储与配方重建均不再在控制器 tick 内同步全量执行：仅置脏，交给 NetworkTickerTask 分帧消费。
+        // 单个异常元件可能含大量 CUSTOM 模板反序列化，同步执行会把秒级开销压在单 tick 上触发 watchdog。
+        info.setNeedsStorageUpdate(true);
         info.setNeedsRecipeUpdate(true);
 
         return info;
@@ -205,40 +208,106 @@ public class NetworkData {
         }
     }
 
+    /**
+     * 同步兼容入口：不设预算一次性完成存储重建。热路径已改用 {@link #tickStorageRefresh} 分帧消费。
+     */
     public boolean updateStorage(@Nonnull NetworkInfo info) {
-        StorageCollection storageNoNetworks = new StorageCollection();
-        StorageCollection storageCells = new StorageCollection();
-        NetworksStorage networksStorage = null;
-        for (Location location : info.getChildren()) {
-            if (!AllStorageObjects.containsKey(location)) continue;
-            IMEStorageObject slimefunItem = AllStorageObjects.get(location);
-            IStorage storage = slimefunItem.getStorage(location.getBlock());
-            if (storage instanceof NetworksStorage networksStorage1) {
-                if (networksStorage != null) continue;
+        return tickStorageRefresh(info, -1);
+    }
 
-                networksStorage = networksStorage1;
+    /**
+     * 推进一次存储重建分帧。
+     *
+     * @param budgetNanos 本帧预算；&lt; 0 表示不设预算（同步兼容入口使用）
+     * @return true 表示本轮重建已完成并已一次性发布快照
+     */
+    public boolean tickStorageRefresh(@Nonnull NetworkInfo info, long budgetNanos) {
+        if (info.isDisposed()) return true;
+
+        NetworkInfo.StorageRefreshState state = info.getStorageRefreshState();
+        if (state == null) {
+            state = new NetworkInfo.StorageRefreshState(info.getChildren());
+            info.setStorageRefreshState(state);
+        }
+        long deadline = budgetNanos < 0 ? Long.MAX_VALUE : System.nanoTime() + budgetNanos;
+
+        while (state.index < state.children.size()) {
+            Location location = state.children.get(state.index);
+            if (!AllStorageObjects.containsKey(location)) {
+                state.index++;
+                state.currentDrive = null;
+                state.currentSlots = null;
+                state.slotIndex = 0;
                 continue;
             }
-            if (storage != null) {
-                storageNoNetworks.addStorage(storage);
+            IMEStorageObject slimefunItem = AllStorageObjects.get(location);
+
+            // MEDrive 的每个元件槽位都可能触发一次完整 loadData（DB 查询 + 模板反序列化），
+            // 因此按槽位细分让出，避免单个驱动器占满一帧。
+            if (slimefunItem instanceof MEDrive drive) {
+                if (!location.equals(state.currentDrive)) {
+                    state.currentDrive = location;
+                    state.currentSlots = drive.getMEItemStorageCellSlots();
+                    state.slotIndex = 0;
+                }
+                BlockMenu blockMenu = StorageCacheUtils.getMenu(location);
+                if (blockMenu == null) {
+                    state.index++;
+                    state.currentDrive = null;
+                    state.currentSlots = null;
+                    state.slotIndex = 0;
+                    continue;
+                }
+                int[] slots = state.currentSlots;
+                while (state.slotIndex < slots.length) {
+                    ItemStack itemStack = blockMenu.getItemInSlot(slots[state.slotIndex++]);
+                    if (MEItemStorageCell.isStorageCell(itemStack)
+                            && MEItemStorageCell.isCurrentServer(itemStack)) {
+                        MEStorageCellCache result = MEItemStorageCell.getStorageFast(itemStack);
+                        if (result != null) state.storageNoNetworks.addStorage(result);
+                    }
+                    if (System.nanoTime() >= deadline) return false;
+                }
+                state.index++;
+                state.currentDrive = null;
+                state.currentSlots = null;
+                state.slotIndex = 0;
+                continue;
             }
+
+            IStorage storage = slimefunItem.getStorage(location.getBlock());
+            if (storage instanceof NetworksStorage networksStorage1) {
+                if (state.networksStorage == null) state.networksStorage = networksStorage1;
+            } else if (storage != null) {
+                state.storageNoNetworks.addStorage(storage);
+            }
+            state.index++;
+            if (System.nanoTime() >= deadline) return false;
         }
+
+        publishStorageSnapshot(info, state);
+        info.setStorageRefreshState(null);
+        return true;
+    }
+
+    /** 一次性发布存储快照，读方只会看到完整旧快照或完整新快照。 */
+    private void publishStorageSnapshot(@Nonnull NetworkInfo info, @Nonnull NetworkInfo.StorageRefreshState state) {
+        StorageCollection storageNoNetworks = state.storageNoNetworks;
         storageNoNetworks.addStorage(info.getTempStorage());
         // MEDrive 等返回的 StorageCollection 会被 addStorage 展开为多个 MEStorageCellCache，
         // 因此必须从展开后的集合中筛选元件；直接在循环里判断 storage instanceof 会漏掉这些元件，
         // 导致 getStorageCells() 恒为空（量子 IO 端口、ME 清理器均依赖它）。
-        for (me.ddggdd135.slimeae.api.interfaces.IStorage storage : storageNoNetworks.getStorages()) {
-            if (storage instanceof me.ddggdd135.slimeae.api.items.MEStorageCellCache) {
+        StorageCollection storageCells = new StorageCollection();
+        for (IStorage storage : storageNoNetworks.getStorages()) {
+            if (storage instanceof MEStorageCellCache) {
                 storageCells.addStorage(storage);
             }
         }
         info.setStorageNoNetworks(storageNoNetworks);
         info.setStorageCells(storageCells);
         StorageCollection storageCollection = new StorageCollection(storageNoNetworks);
-        storageCollection.addStorage(networksStorage);
+        storageCollection.addStorage(state.networksStorage);
         info.setStorage(storageCollection);
-
-        return true;
     }
 
     /**

@@ -9,10 +9,13 @@ import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.items.ItemStackCache;
+import me.ddggdd135.guguslimefunlib.libraries.colors.CMIChatColor;
 import me.ddggdd135.guguslimefunlib.libraries.nbtapi.NBT;
 import me.ddggdd135.guguslimefunlib.libraries.nbtapi.NBTType;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.MEStorageCellFilterData;
+import me.ddggdd135.slimeae.api.database.v3.V3StorageCellController;
+import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.api.MEStorageCellStorageData;
 import me.ddggdd135.slimeae.api.annotation.Unsafe;
 import me.ddggdd135.slimeae.api.interfaces.IStorage;
@@ -20,10 +23,16 @@ import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.ddggdd135.slimeae.utils.ShulkerBoxUtils;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
 
 public class MEStorageCellCache implements IStorage {
     private static final Map<UUID, MEStorageCellCache> cache = new ConcurrentHashMap<>();
+    private static final Set<UUID> warnedCells = ConcurrentHashMap.newKeySet();
     private static volatile MEStorageCellCache creativeInstance;
+    /** 超出 CUSTOM 模板上限时显示在元件 lore 最上行的修复提示。 */
+    public static final String OVERSIZE_LORE =
+            "&c该元件存储数据过大，请联系管理手持该元件运行/ae clean customdata以修复！";
+    private static final String OVERSIZE_LORE_PLAIN = CMIChatColor.stripColor(OVERSIZE_LORE);
     private final ReentrantReadWriteLock rwLock = new ReentrantReadWriteLock();
     private final MEStorageCellStorageData storageData;
     private final MEStorageCellFilterData filterData;
@@ -71,6 +80,31 @@ public class MEStorageCellCache implements IStorage {
             if (existing != null) return existing;
         }
 
+        // 加载前护栏：单个元件的 loadData 会逐个 Bukkit 反序列化 CUSTOM 模板，
+        // 该过程不可中断；数量异常时会在单 tick 内拖垮主线程（10s watchdog）。
+        // 仅在缓存未命中时检查，超限则跳过该元件并告警，避免拖累整个网络。
+        int maxCustom = NetworkInfo.getStorageMaxCustomTemplatesPerCell();
+        if (maxCustom > 0) {
+            try {
+                V3StorageCellController controller = SlimeAEPlugin.getStorageCellStorageDataController();
+                if (controller != null) {
+                    int customCount = controller.countCustomTemplates(uuid.toString());
+                    if (customCount > maxCustom) {
+                        if (warnedCells.add(uuid)) {
+                            SlimeAEPlugin.getInstance()
+                                    .getLogger()
+                                    .warning("[SlimeAE] 存储元件 " + uuid + " 含 " + customCount
+                                            + " 种 CUSTOM 模板，超过上限 " + maxCustom
+                                            + "，已跳过加载以防止主线程卡死；请清理该元件异常数据后重启。");
+                        }
+                        return null;
+                    }
+                }
+            } catch (Throwable ignored) {
+                // 预检失败不应阻断正常加载
+            }
+        }
+
         MEStorageCellCache created = new MEStorageCellCache(itemStack);
         MEStorageCellCache canonical = cache.get(created.getUuid());
         return canonical != null ? canonical : created;
@@ -78,6 +112,37 @@ public class MEStorageCellCache implements IStorage {
 
     @Nullable public static MEStorageCellCache getMEStorageCellCache(@Nonnull UUID uuid) {
         return cache.getOrDefault(uuid, null);
+    }
+
+    /** 清除指定元件的内存缓存与告警记录，供管理命令清理数据后即时恢复。 */
+    public static void clearCache(@Nonnull UUID uuid) {
+        cache.remove(uuid);
+        warnedCells.remove(uuid);
+    }
+
+    /** 在元件 lore 最上行添加"数据过大"提示（幂等）；返回 true 表示本次实际修改了 lore。 */
+    public static boolean applyOversizeLore(@Nonnull ItemStack itemStack) {
+        ItemMeta meta = itemStack.getItemMeta();
+        if (meta == null) return false;
+        List<String> lore = meta.getLore() == null ? new ArrayList<>() : new ArrayList<>(meta.getLore());
+        if (!lore.isEmpty() && CMIChatColor.stripColor(lore.get(0)).contains(OVERSIZE_LORE_PLAIN)) return false;
+        lore.add(0, CMIChatColor.translate(OVERSIZE_LORE));
+        meta.setLore(lore);
+        itemStack.setItemMeta(meta);
+        return true;
+    }
+
+    /** 移除元件 lore 中的"数据过大"提示（清理后调用）；返回 true 表示本次实际修改了 lore。 */
+    public static boolean removeOversizeLore(@Nonnull ItemStack itemStack) {
+        ItemMeta meta = itemStack.getItemMeta();
+        if (meta == null || !meta.hasLore()) return false;
+        List<String> lore = new ArrayList<>(meta.getLore());
+        if (lore.removeIf(line -> CMIChatColor.stripColor(line).contains(OVERSIZE_LORE_PLAIN))) {
+            meta.setLore(lore.isEmpty() ? null : lore);
+            itemStack.setItemMeta(meta);
+            return true;
+        }
+        return false;
     }
 
     @Nonnull

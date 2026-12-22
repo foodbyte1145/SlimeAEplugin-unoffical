@@ -76,6 +76,63 @@ public class V3StorageCellController {
         return data;
     }
 
+    /**
+     * 统计指定元件中 CUSTOM（完整 ItemStack NBT 序列化）模板的物品种类数。
+     * 供加载前护栏使用：CUSTOM 模板加载需要逐个 Bukkit 反序列化，数量异常时不可中断地卡死主线程。
+     */
+    public int countCustomTemplates(@Nonnull String cellUuid) {
+        String sql = "SELECT COUNT(*) FROM ae_v3_cell_items ci "
+                + "JOIN ae_v3_item_templates t ON ci.tpl_id = t.tpl_id "
+                + "WHERE ci.cell_uuid = ? AND t.item_id = 'CUSTOM'";
+        try (Connection conn = connMgr.getReadConnection();
+                PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, cellUuid);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) return rs.getInt(1);
+            }
+        } catch (SQLException e) {
+            logger.log(Level.WARNING, "Count custom templates error: " + e.getMessage(), e);
+        }
+        return 0;
+    }
+
+    /**
+     * 清除指定元件中全部 CUSTOM 模板的存储行，保留 SLIMEFUN_/VANILLA_ 数据不变。
+     * 通过 journal 的 'R' 删除操作逐条记录，再由 checkpoint 精确删除对应 (cell_uuid, tpl_id) 行，
+     * 与正常写回链路一致，不会误伤同元件其他行或与其他脏数据产生竞争。
+     *
+     * @return 被清除的 CUSTOM 行数
+     */
+    public int cleanCustomTemplates(@Nonnull String cellUuid) {
+        List<Long> customTplIds = new ArrayList<>();
+        String sql = "SELECT ci.tpl_id FROM ae_v3_cell_items ci "
+                + "JOIN ae_v3_item_templates t ON ci.tpl_id = t.tpl_id "
+                + "WHERE ci.cell_uuid = ? AND t.item_id = 'CUSTOM'";
+        try (Connection conn = connMgr.getReadConnection();
+                PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, cellUuid);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) customTplIds.add(rs.getLong("tpl_id"));
+            }
+        } catch (SQLException e) {
+            logger.log(Level.WARNING, "Query custom templates error: " + e.getMessage(), e);
+            return 0;
+        }
+        UUID uuid;
+        try {
+            uuid = UUID.fromString(cellUuid);
+        } catch (IllegalArgumentException e) {
+            logger.log(Level.WARNING, "Invalid cell uuid: " + cellUuid);
+            return 0;
+        }
+        // 使用高 sequence 确保 'R' 一定胜过该元件可能尚未落盘的旧 'P' 记录
+        long sequence = Long.MAX_VALUE / 2;
+        for (Long tplId : customTplIds) {
+            dirtyTracker.record(uuid, tplId, 0, 'R', sequence++);
+        }
+        return customTplIds.size();
+    }
+
     public void markDirty(@Nonnull MEStorageCellStorageData data, @Nonnull ItemKey key, long finalAmount) {
         markDirty(data, key, finalAmount, data.nextDirtySequence());
     }

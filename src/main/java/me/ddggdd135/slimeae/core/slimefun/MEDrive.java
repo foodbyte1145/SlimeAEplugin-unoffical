@@ -80,6 +80,18 @@ public class MEDrive extends SlimefunItem implements IMEStorageObject, Inventory
             MEStorageCellCache result = MEItemStorageCell.getStorageFast(itemStack);
             if (result != null) {
                 storageCollection.addStorage(result);
+                if (MEStorageCellCache.removeOversizeLore(itemStack)) {
+                    blockMenu.markDirty();
+                    Slimefun.getDatabaseManager()
+                            .getBlockDataController()
+                            .saveBlockInventorySlot(StorageCacheUtils.getBlock(block.getLocation()), slot);
+                }
+            } else if (MEStorageCellCache.applyOversizeLore(itemStack)) {
+                // 护栏拦截的元件：在 lore 最上行提示修复命令并立即持久化（幂等，仅首次写入）
+                blockMenu.markDirty();
+                Slimefun.getDatabaseManager()
+                        .getBlockDataController()
+                        .saveBlockInventorySlot(StorageCacheUtils.getBlock(block.getLocation()), slot);
             }
         }
         return storageCollection;

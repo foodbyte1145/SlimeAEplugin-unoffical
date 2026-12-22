@@ -89,6 +89,42 @@ public class NetworkInfo implements IDisposable {
      */
     private volatile RecipeRefreshState recipeRefreshState = null;
 
+    /**
+     * 存储重建分帧状态。非 null 表示存在尚未完成的分帧重建。
+     * 仅在 Bukkit 主线程由 NetworkTickerTask / NetworkData 访问，不需并发集合。
+     */
+    private volatile StorageRefreshState storageRefreshState = null;
+
+    /** updateStorage 的可恢复中间状态；每个 tick 推进一段，全部完成后一次性发布快照。 */
+    public static final class StorageRefreshState {
+        /** 本轮重建开始时的 children 快照，保证分帧期间拓扑视图一致。 */
+        public final List<Location> children;
+        public int index = 0;
+        /** 当前正在分槽处理的 MEDrive 位置；null 表示当前不在 MEDrive 内。 */
+        public Location currentDrive = null;
+        public int[] currentSlots = null;
+        public int slotIndex = 0;
+        public final StorageCollection storageNoNetworks = new StorageCollection();
+        public IStorage networksStorage = null;
+
+        public StorageRefreshState(Collection<Location> children) {
+            this.children = new ArrayList<>(children);
+        }
+    }
+
+    @Nullable public StorageRefreshState getStorageRefreshState() {
+        return storageRefreshState;
+    }
+
+    public void setStorageRefreshState(@Nullable StorageRefreshState state) {
+        this.storageRefreshState = state;
+    }
+
+    /** 是否存在尚未完成的分帧存储重建。 */
+    public boolean isStorageRefreshPending() {
+        return storageRefreshState != null;
+    }
+
     /** updateAutoCraft 的可恢复中间状态；每个 tick 推进一段，全部完成后一次性发布快照。 */
     public static final class RecipeRefreshState {
         public enum Phase { SCAN, HOLDERS, SPEEDS, FINALIZE }
@@ -138,6 +174,7 @@ public class NetworkInfo implements IDisposable {
     private static int maxParallelism;
     private static int topologyVerifyIntervalTicks;
     private static int topologyVerifyMaxPerPass;
+    private static int storageMaxCustomTemplatesPerCell;
 
     public static int getMaxCraftingSessions() {
         return maxCraftingSessions;
@@ -167,6 +204,10 @@ public class NetworkInfo implements IDisposable {
         return topologyVerifyMaxPerPass;
     }
 
+    public static int getStorageMaxCustomTemplatesPerCell() {
+        return storageMaxCustomTemplatesPerCell;
+    }
+
     // 重载配置
     public static void reloadConfig() {
         maxCraftingSessions = SlimeAEPlugin.getInstance().getConfig().getInt("auto-crafting.max-tasks", 32);
@@ -178,6 +219,9 @@ public class NetworkInfo implements IDisposable {
                 Math.max(20, SlimeAEPlugin.getInstance().getConfig().getInt("network.topology-verify-interval-ticks", 160));
         topologyVerifyMaxPerPass =
                 Math.max(1, SlimeAEPlugin.getInstance().getConfig().getInt("network.topology-verify-max-per-pass", 8));
+        storageMaxCustomTemplatesPerCell = SlimeAEPlugin.getInstance()
+                .getConfig()
+                .getInt("network.storage-max-custom-templates-per-cell", 2048);
     }
 
     // 静态初始化块,在类加载时加载配置
@@ -266,6 +310,7 @@ public class NetworkInfo implements IDisposable {
 
         // 网络销毁后丢弃未完成的分帧重建，避免残留状态被后续误用
         recipeRefreshState = null;
+        storageRefreshState = null;
 
         // 取消待执行的优先级重启，避免网络销毁后定时器仍触发任务 start
         synchronized (priorityRestartLock) {
@@ -324,6 +369,7 @@ public class NetworkInfo implements IDisposable {
         this.needsRecipeUpdate = true;
         // 拓扑变化后正在进行的分帧快照的 children/holder 列表已失效，丢弃重来
         this.recipeRefreshState = null;
+        this.storageRefreshState = null;
     }
 
     public boolean needsStorageUpdate() {

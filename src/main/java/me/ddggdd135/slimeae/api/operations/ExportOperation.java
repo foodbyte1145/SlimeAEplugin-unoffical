@@ -40,7 +40,7 @@ public final class ExportOperation {
                 int toPlace = (int) Math.min(remaining, maxStack);
                 targetInv.replaceExistingItem(slot, template.asQuantity(toPlace));
                 remaining -= toPlace;
-            } else if (key.equals(new ItemKey(existing))) {
+            } else if (key.matches(existing)) {
                 int spaceInSlot = maxStack - existing.getAmount();
                 if (spaceInSlot > 0) {
                     int toAdd = (int) Math.min(remaining, spaceInSlot);
@@ -64,7 +64,7 @@ public final class ExportOperation {
                 int toPlace = (int) Math.min(remaining, maxStack);
                 inventory.setItem(slot, template.asQuantity(toPlace));
                 remaining -= toPlace;
-            } else if (key.equals(new ItemKey(existing))) {
+            } else if (key.matches(existing)) {
                 int spaceInSlot = maxStack - existing.getAmount();
                 if (spaceInSlot > 0) {
                     int toAdd = (int) Math.min(remaining, spaceInSlot);

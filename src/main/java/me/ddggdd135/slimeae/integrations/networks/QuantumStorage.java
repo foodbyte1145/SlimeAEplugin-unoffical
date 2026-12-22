@@ -28,6 +28,12 @@ public class QuantumStorage implements IStorage {
     private final Location location;
     private final SlimefunBlockData originalBlockData;
 
+    /** 上次同步到 Slimefun blockData 的量子缓存状态，避免每 tick 无条件写盘调度。 */
+    private boolean syncedOnce = false;
+    private long lastSyncedAmount = Long.MIN_VALUE;
+    private boolean lastSyncedVoidExcess = false;
+    private long lastSyncedCustomMax = Long.MIN_VALUE;
+
     public QuantumStorage(@Nonnull Block block) {
         this(block, false);
     }
@@ -154,8 +160,23 @@ public class QuantumStorage implements IStorage {
         return 0;
     }
 
+    /** 仅当 amount / voidExcess / customMaxAmount 变化时写回 Slimefun blockData。 */
     public void sync() {
-        if (quantumCache != null && StorageCacheUtils.getBlock(blockMenu.getLocation()) != null)
-            NetworkQuantumStorage.syncBlock(blockMenu.getLocation(), quantumCache);
+        if (quantumCache == null || blockMenu == null || !isBlockValid()) return;
+        long amount = quantumCache.getAmountLong();
+        boolean voidExcess = quantumCache.isVoidExcess();
+        long customMax =
+                quantumCache.supportsCustomMaxAmount() ? quantumCache.getLimitLong() : Long.MIN_VALUE;
+        if (syncedOnce
+                && lastSyncedAmount == amount
+                && lastSyncedVoidExcess == voidExcess
+                && lastSyncedCustomMax == customMax) {
+            return;
+        }
+        NetworkQuantumStorage.syncBlock(blockMenu.getLocation(), quantumCache);
+        lastSyncedAmount = amount;
+        lastSyncedVoidExcess = voidExcess;
+        lastSyncedCustomMax = customMax;
+        syncedOnce = true;
     }
 }

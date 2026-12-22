@@ -2,6 +2,7 @@ package me.ddggdd135.slimeae.core.slimefun;
 
 import com.balugaq.netex.api.enums.FeedbackType;
 import io.github.sefiraat.networks.NetworkStorage;
+import io.github.sefiraat.networks.network.NetworkRoot;
 import io.github.sefiraat.networks.network.NodeDefinition;
 import io.github.sefiraat.networks.network.NodeType;
 import io.github.sefiraat.networks.network.stackcaches.BarrelIdentity;
@@ -10,10 +11,13 @@ import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
+import me.ddggdd135.slimeae.api.items.StorageCollection;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.interfaces.IMEStorageObject;
@@ -31,6 +35,23 @@ import org.bukkit.inventory.ItemStack;
 public class NetworksExpansionSwitch extends NetworkObject implements IMEStorageObject {
     private static boolean allowNetworks2AE;
     private static boolean allowAE2Networks;
+    private static int maxWrappedItems;
+
+    /** NetworksExpansion 每 tick 重建 NetworkRoot，按 root 实例短时缓存构造结果，避免同刻重复全量扫描。 */
+    private static final Map<NetworkRoot, CachedRootStorage> rootStorageCache = new ConcurrentHashMap<>();
+    private static final long ROOT_CACHE_TTL_NANOS = 100_000_000L;
+    private static final int MAX_CACHED_ROOTS = 64;
+    private static volatile long lastWrapperLimitWarnNanos = 0L;
+
+    private static final class CachedRootStorage {
+        final NetworksStorage storage;
+        final long createdAtNanos;
+
+        CachedRootStorage(NetworksStorage storage, long createdAtNanos) {
+            this.storage = storage;
+            this.createdAtNanos = createdAtNanos;
+        }
+    }
 
     public NetworksExpansionSwitch(
             ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {
@@ -53,22 +74,60 @@ public class NetworksExpansionSwitch extends NetworkObject implements IMEStorage
             return null;
         }
 
-        return new NetworksStorage(definition.getNode().getRoot());
+        NetworkRoot root = definition.getNode().getRoot();
+        long now = System.nanoTime();
+        CachedRootStorage cached = rootStorageCache.get(root);
+        if (cached != null && now - cached.createdAtNanos < ROOT_CACHE_TTL_NANOS) {
+            return cached.storage;
+        }
+        if (rootStorageCache.size() >= MAX_CACHED_ROOTS) {
+            rootStorageCache.clear();
+        }
+        NetworksStorage created = new NetworksStorage(root);
+        rootStorageCache.put(root, new CachedRootStorage(created, now));
+        return created;
     }
 
-    public Set<BarrelIdentity> wrapIStorageAsBarrelIdentities(@Nonnull Location location, @Nullable IStorage storage) {
+    /** 异步事件线程只读已预热缓存，禁止触发全量重建；并用上限保护避免异常数据每 tick 生成数万 wrapper。 */
+    public Set<BarrelIdentity> wrapIStorageAsBarrelIdentities(
+            @Nonnull Location location, @Nonnull NetworkInfo networkInfo, @Nullable IStorage storage) {
         if (storage == null) {
             return new HashSet<>();
         }
 
-        ItemHashMap<Long> itemMap = storage.getStorageUnsafe();
+        ItemHashMap<Long> itemMap = storage instanceof StorageCollection collection
+                ? collection.getStorageUnsafeIfCached()
+                : null;
+        if (itemMap == null) {
+            return new HashSet<>();
+        }
 
+        int limit = maxWrappedItems;
         Set<BarrelIdentity> result = new HashSet<>();
+        int count = 0;
         for (ItemKey key : itemMap.sourceKeySet()) {
-            result.add(new StorageToBarrelWrapper(location, storage, key));
+            if (limit > 0 && count >= limit) {
+                long now = System.nanoTime();
+                if (now - lastWrapperLimitWarnNanos > 60_000_000_000L) {
+                    lastWrapperLimitWarnNanos = now;
+                    SlimeAEPlugin.getInstance()
+                            .getLogger()
+                            .warning("[SlimeAE] 网络交换机包装 AE 存储条目超过上限 " + limit
+                                    + "，已截断以防止 Networks 侧性能退化；请检查异常存储数据。");
+                }
+                break;
+            }
+            Long amount = itemMap.getKey(key);
+            if (amount == null || amount <= 0) continue;
+            result.add(new StorageToBarrelWrapper(location, networkInfo, key, amount));
+            count++;
         }
 
         return result;
+    }
+
+    public static void invalidateRootCache() {
+        rootStorageCache.clear();
     }
 
     public static void reloadConfig() {
@@ -78,6 +137,11 @@ public class NetworksExpansionSwitch extends NetworkObject implements IMEStorage
         allowAE2Networks = SlimeAEPlugin.getInstance()
                 .getConfig()
                 .getBoolean("networks-expansion-switch.allow-ae-to-networks", true);
+        maxWrappedItems = Math.max(
+                0,
+                SlimeAEPlugin.getInstance()
+                        .getConfig()
+                        .getInt("networks-expansion-switch.max-wrapped-items", 4096));
     }
 
     public static boolean isAllowAE2Networks() {

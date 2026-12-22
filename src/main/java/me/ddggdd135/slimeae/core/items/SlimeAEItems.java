@@ -46,15 +46,6 @@ public class SlimeAEItems {
 
     public static final SlimefunItemStack DEBUGGER2 = new SlimefunItemStack(
             "AE_DEBUGGER2", "73112785f64d814103931505ace00048c087337785550c99a67449c392b39772", "&e测试者 &6balugaq");
-     
-    public static final SlimefunItemStack DEBUGGER3 = new SlimefunItemStack(
-            "AE_DEBUGGER3", "64efb9a18fb8c588ca569b76a2ac3d6524c680fa53de01b735daf5326e8cf9d3", "&d优化 养坤场管理员(ykcgly)");
-
-    public static final SlimefunItemStack DEBUGGER5 = new SlimefunItemStack(
-            "AE_DEBUGGER5", "ef300f6373b807d12e7b7dbafdd87db4f5e131a4101124a1417271f4eec28644", "&a测试者 食物字节(foodbyte)");
-
-    public static final SlimefunItemStack DEBUGGER4 = new SlimefunItemStack(
-            "AE_DEBUGGER4", "d705af60ebed5dd454fbef2db4b6cd91d43759a0bccb0a46483ed410f1a5da60", "&b测试者 芝士蛋糕(ZhiShicake)");
 
     // CABLE
     public static final SlimefunItemStack ME_GLASS_CABLE = new SlimefunItemStack(

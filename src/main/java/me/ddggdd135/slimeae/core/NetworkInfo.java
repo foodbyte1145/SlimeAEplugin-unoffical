@@ -32,6 +32,7 @@ import org.bukkit.inventory.ItemStack;
 
 public class NetworkInfo implements IDisposable {
     private final Location controller;
+    private final int cachedHashCode;
     // volatile：replaceChildren 会换引用，读方（异步 ticker/终端）需立即看到新集合
     private volatile Set<Location> children = new ConcurrentHashSet<>();
     // 以下三者为不可变快照，由 replaceXxx 在 volatile 写入中整体替换发布：
@@ -266,12 +267,14 @@ public class NetworkInfo implements IDisposable {
 
     public NetworkInfo(@Nonnull Location controller) {
         this.controller = controller;
+        this.cachedHashCode = controller.hashCode();
         autoCraftingMenu.setSize(54);
         tempStorage.setReadonly(true);
     }
 
     public NetworkInfo(@Nonnull Location controller, @Nonnull Set<Location> children) {
         this.controller = controller;
+        this.cachedHashCode = controller.hashCode();
         this.children = children;
         autoCraftingMenu.setSize(54);
         tempStorage.setReadonly(true);
@@ -412,7 +415,7 @@ public class NetworkInfo implements IDisposable {
 
     @Override
     public int hashCode() {
-        return controller.hashCode();
+        return cachedHashCode;
     }
 
     @Override

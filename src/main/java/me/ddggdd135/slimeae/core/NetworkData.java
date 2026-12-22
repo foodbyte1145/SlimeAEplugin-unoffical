@@ -303,6 +303,9 @@ public class NetworkData {
                 storageCells.addStorage(storage);
             }
         }
+        // 主线程预热聚合缓存：NetworksExpansion 的异步事件线程只读该缓存构建 barrel 视图，
+        // 避免跨线程触发 rebuildStorageCacheLocked 与底层 ItemStack 操作。
+        storageNoNetworks.getStorageUnsafe();
         info.setStorageNoNetworks(storageNoNetworks);
         info.setStorageCells(storageCells);
         StorageCollection storageCollection = new StorageCollection(storageNoNetworks);

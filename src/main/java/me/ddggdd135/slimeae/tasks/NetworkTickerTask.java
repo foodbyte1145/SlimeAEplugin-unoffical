@@ -6,7 +6,9 @@ import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
@@ -81,7 +83,8 @@ public class NetworkTickerTask implements Runnable {
                 // 错峰巡检只校验拓扑；稳态下不再对全网做存储/配方全量重建
                 networkData.verifyTopology(tick);
 
-                Set<NetworkInfo> allNetworkData = new HashSet<>(networkData.AllNetworkData);
+                // ArrayList 快照：避免每 tick 的 HashSet 哈希计算与桶分配，同时保持快照语义
+                List<NetworkInfo> allNetworkData = new ArrayList<>(networkData.AllNetworkData);
                 for (NetworkInfo info : allNetworkData) {
                     if (info.isDisposed()) continue;
 
@@ -117,8 +120,11 @@ public class NetworkTickerTask implements Runnable {
                             }
                         }
                     }
-                    SlimefunBlockData slimefunBlockData = StorageCacheUtils.getBlock(info.getController());
-                    if (slimefunBlockData == null || !info.getController().isChunkLoaded()) {
+                    Location controller = info.getController();
+                    // 未加载区块无需查 Slimefun 方块缓存（getBlock 会构造字符串键）
+                    SlimefunBlockData slimefunBlockData =
+                            controller.isChunkLoaded() ? StorageCacheUtils.getBlock(controller) : null;
+                    if (slimefunBlockData == null) {
                         if (info.markControllerUnavailable() >= MAX_TRANSIENT_CONTROLLER_MISSES) {
                             info.dispose();
                         }
@@ -144,7 +150,7 @@ public class NetworkTickerTask implements Runnable {
                     }
 
                     NetworkInfo finalInfo = info;
-                    new HashSet<>(info.getTickableChildren()).forEach(x -> {
+                    new ArrayList<>(info.getTickableChildren()).forEach(x -> {
                         int times = errorTimes.getOrDefault(x, 0);
                         if (times >= 4) {
                             return;

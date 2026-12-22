@@ -51,6 +51,8 @@ chained-bus:
 networks-expansion-switch:
   allow-networks-to-ae: true
   allow-ae-to-networks: true
+  # 单个交换机向 Networks 侧包装的 AE 存储条目上限，防止异常数据每 tick 生成数万 wrapper；设为 0 或负数不限制
+  max-wrapped-items: 4096
 
 # ME清除器设置
 me-cleaner:

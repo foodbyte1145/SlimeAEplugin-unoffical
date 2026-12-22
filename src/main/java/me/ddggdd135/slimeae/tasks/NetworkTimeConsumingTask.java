@@ -1,8 +1,8 @@
 package me.ddggdd135.slimeae.tasks;
 
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.logging.Level;
 import javax.annotation.Nonnull;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
@@ -50,7 +50,9 @@ public class NetworkTimeConsumingTask implements Runnable {
                 Bukkit.getPluginManager().callEvent(preTaskEventEvent);
                 if (preTaskEventEvent.isCancelled()) return;
 
-                Set<NetworkInfo> allNetworkData = new HashSet<>(SlimeAEPlugin.getNetworkData().AllNetworkData);
+                // ArrayList 快照：避免每周期 HashSet 哈希计算与桶分配
+                List<NetworkInfo> allNetworkData =
+                        new ArrayList<>(SlimeAEPlugin.getNetworkData().AllNetworkData);
 
                 for (NetworkInfo networkInfo : allNetworkData) {
                     if (networkInfo.isDisposed()) continue;

@@ -8,20 +8,22 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.interfaces.IStorage;
+import me.ddggdd135.slimeae.core.NetworkInfo;
 import org.bukkit.Location;
 import org.bukkit.inventory.ItemStack;
 
 public class StorageToBarrelWrapper extends BarrelIdentity {
-    protected final IStorage storage;
+    protected final NetworkInfo networkInfo;
 
-    public StorageToBarrelWrapper(@Nonnull Location location, @Nonnull IStorage storage, @Nonnull ItemKey key) {
-        super(
-                location,
-                key.getItemStack(),
-                storage.getStorageUnsafe().getOrDefault(key, 0L),
-                Long.MAX_VALUE,
-                BarrelType.UNKNOWN);
-        this.storage = storage;
+    public StorageToBarrelWrapper(
+            @Nonnull Location location, @Nonnull NetworkInfo networkInfo, @Nonnull ItemKey key, long amount) {
+        super(location, key.getItemStack(), amount, Long.MAX_VALUE, BarrelType.UNKNOWN);
+        this.networkInfo = networkInfo;
+    }
+
+    @Nullable private IStorage currentStorage() {
+        if (networkInfo.isDisposed()) return null;
+        return networkInfo.getStorageNoNetworks();
     }
 
     @Override
@@ -29,6 +31,8 @@ public class StorageToBarrelWrapper extends BarrelIdentity {
         if (itemRequest.getItemStack() == null
                 || itemRequest.getItemStack().getType().isAir()) return null;
         if (!SlimefunUtils.isItemSimilar(getItemStack(), itemRequest.getItemStack(), true, false)) return null;
+        IStorage storage = currentStorage();
+        if (storage == null) return null;
 
         ItemStack[] itemStacks = storage.takeItem(new me.ddggdd135.slimeae.api.items.ItemRequest(
                         new ItemKey(itemRequest.getItemStack()),
@@ -40,6 +44,8 @@ public class StorageToBarrelWrapper extends BarrelIdentity {
 
     @Override
     public void depositItemStack(ItemStack[] itemStacks) {
+        IStorage storage = currentStorage();
+        if (storage == null) return;
         storage.pushItem(itemStacks);
     }
 

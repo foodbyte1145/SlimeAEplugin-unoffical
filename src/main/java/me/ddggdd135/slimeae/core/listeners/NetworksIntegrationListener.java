@@ -54,25 +54,26 @@ public class NetworksIntegrationListener implements Listener {
         monitors.addAll(root.getNodes(NodeType.STORAGE_MONITOR));
         monitors.addAll(root.getNodes(NodeType.INPUT_ONLY_MONITOR));
         monitors.addAll(root.getNodes(NodeType.OUTPUT_ONLY_MONITOR));
+        Set<BarrelIdentity> barrelIdentities = new HashSet<>();
         for (Location location : monitors) {
             SlimefunBlockData slimefunBlockData = StorageCacheUtils.getBlock(location);
             if (slimefunBlockData == null) continue;
             SlimefunItem slimefunItem = SlimefunItem.getById(slimefunBlockData.getSfId());
             if (slimefunItem instanceof NetworksExpansionSwitch networksExpansionSwitch) {
                 NetworkInfo networkInfo = SlimeAEPlugin.getNetworkData().getNetworkInfo(location);
-                if (networkInfo == null) return;
-                Set<BarrelIdentity> barrelIdentities = networksExpansionSwitch.wrapIStorageAsBarrelIdentities(
-                        location, networkInfo.getStorageNoNetworks());
-                if (e.isInputAble()) {
-                    root.getInputAbleBarrels().removeIf(x -> x instanceof StorageToBarrelWrapper);
-                    root.getInputAbleBarrels().addAll(barrelIdentities);
-                }
-                if (e.isOutputAble()) {
-                    root.getOutputAbleBarrels().removeIf(x -> x instanceof StorageToBarrelWrapper);
-                    root.getOutputAbleBarrels().addAll(barrelIdentities);
-                }
-                return;
+                if (networkInfo == null) continue;
+                // 新增 wrapper 动态读取当前 NetworkInfo 存储快照，不再持有旧 StorageCollection 引用
+                barrelIdentities.addAll(networksExpansionSwitch.wrapIStorageAsBarrelIdentities(
+                        location, networkInfo, networkInfo.getStorageNoNetworks()));
             }
+        }
+        if (e.isInputAble()) {
+            root.getInputAbleBarrels().removeIf(x -> x instanceof StorageToBarrelWrapper);
+            root.getInputAbleBarrels().addAll(barrelIdentities);
+        }
+        if (e.isOutputAble()) {
+            root.getOutputAbleBarrels().removeIf(x -> x instanceof StorageToBarrelWrapper);
+            root.getOutputAbleBarrels().addAll(barrelIdentities);
         }
     }
 }

@@ -53,6 +53,14 @@ public class ItemKey {
         return new ItemType(false, null, itemStack.getType());
     }
 
+    /**
+     * 与给定 ItemStack 做忽略数量的同键比较，等价于 {@code equals(new ItemKey(other))}
+     * 但跳过 asOne() 克隆、resolveType() 的 NBT 读取与 hashCode() 计算。
+     */
+    public boolean matches(@Nonnull ItemStack other) {
+        return itemStack.getType() == other.getType() && itemStack.isSimilar(other);
+    }
+
     @Override
     public boolean equals(@Nullable Object o) {
         if (this == o) return true;

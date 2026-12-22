@@ -397,6 +397,18 @@ public class StorageCollection implements IStorage {
         pushCache.clear();
     }
 
+    /**
+     * 仅返回已构建且版本一致的缓存，不触发全量重建。
+     * 供 NetworksExpansion 的异步事件线程读取 AE 存储视图，避免跨线程重建缓存与操作底层 ItemStack。
+     */
+    @Nullable public ItemHashMap<Long> getStorageUnsafeIfCached() {
+        ItemHashMap<Long> cached = cachedStorage;
+        if (cached != null && cachedVersion == changeVersion.get()) {
+            return cached;
+        }
+        return null;
+    }
+
     @Override
     public @Nonnull ItemHashMap<Long> getStorageUnsafe() {
         long currentVersion = changeVersion.get();

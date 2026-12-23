@@ -885,7 +885,20 @@ public class ItemUtils {
     }
 
     public static boolean matchesAll(@Nonnull ItemStack[] left, @Nonnull ItemStack[] right, boolean checkAmount) {
-        for (int i = 0; i < Math.max(left.length, right.length); i++) {
+        int length = Math.max(left.length, right.length);
+        for (int i = 0; i < length; i++) {
+            ItemStack l = i < left.length ? left[i] : null;
+            ItemStack r = i < right.length ? right[i] : null;
+            boolean lAir = l == null || l.getType().isAir();
+            boolean rAir = r == null || r.getType().isAir();
+            if (lAir || rAir) {
+                if (lAir != rAir) return false;
+                continue;
+            }
+            if (l.getType() != r.getType()) return false;
+            if (checkAmount && l.getAmount() != r.getAmount()) return false;
+        }
+        for (int i = 0; i < length; i++) {
             ItemStack x = new ItemStack(Material.AIR);
             ItemStack y = new ItemStack(Material.AIR);
             if (left.length > i) {

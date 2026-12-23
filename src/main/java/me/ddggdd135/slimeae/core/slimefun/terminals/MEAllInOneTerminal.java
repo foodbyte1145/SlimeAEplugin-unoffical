@@ -8,6 +8,7 @@ import io.github.thebusybiscuit.slimefun4.utils.ChatUtils;
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,6 +16,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.IntStream;
 import me.ddggdd135.guguslimefunlib.api.AEMenu;
+import me.ddggdd135.slimeae.api.items.CreativeItemMap;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.guguslimefunlib.libraries.colors.CMIChatColor;
@@ -51,11 +53,50 @@ public class MEAllInOneTerminal extends METerminal {
      */
     private static final Map<org.bukkit.Location, GuiPageCache> GUI_PAGE_CACHE = new ConcurrentHashMap<>();
 
+    /**
+     * 创造存储元件的内容来自全局静态的 {@link CreativeItemMap#allItemStacks}（全服原版 + Slimefun 物品）。
+     * 对其中每个条目构造 ItemKey 会触发 SlimefunItemStack.clone() → CraftMetaItem.updateFromPatch
+     * （含玩家头颅 meta 重建），每次打开终端全量重建会卡死主线程。
+     * 因此按静态表内容只构建一次身份键映射，后续打开/翻页/缓存失效时直接浅拷贝复用。
+     */
+    private static volatile Map<ItemKey, Long> creativeMergedCache;
+    private static int creativeMergedSize = -1;
+
+    @javax.annotation.Nonnull private static Map<ItemKey, Long> getCreativeMerged() {
+        int expectedSize = CreativeItemMap.allItemStacks.size();
+        Map<ItemKey, Long> cached = creativeMergedCache;
+        if (cached != null && creativeMergedSize == expectedSize) return cached;
+        synchronized (MEAllInOneTerminal.class) {
+            cached = creativeMergedCache;
+            if (cached == null || creativeMergedSize != expectedSize) {
+                LinkedHashMap<ItemKey, Long> built = new LinkedHashMap<>();
+                for (Map.Entry<ItemStack, Long> entry : CreativeItemMap.allItemStacks.entrySet()) {
+                    built.put(ItemKey.fromSingle(entry.getKey()), entry.getValue());
+                }
+                creativeMergedCache = Collections.unmodifiableMap(built);
+                creativeMergedSize = expectedSize;
+            }
+            return creativeMergedCache;
+        }
+    }
+
     static {
         // 父类清缓存时（取物、置顶、关闭等）连带清理本终端整页缓存；loc 为 null 表示"清空全部"
         addCacheClearHook(loc -> {
-            if (loc == null) GUI_PAGE_CACHE.clear();
-            else GUI_PAGE_CACHE.remove(loc);
+            if (loc == null) {
+                GUI_PAGE_CACHE.clear();
+            } else {
+                // 创造存储元件的内容是全局静态表，取物/关闭/置顶等通用清理不会改变存储内容；
+                // 过滤/排序/置顶/配方变化由 buildSignature 捕获，故保留整页缓存避免重复重建。
+                // 方块已破坏时必须照常清理，防止按 Location 累积缓存。
+                GuiPageCache cached = GUI_PAGE_CACHE.get(loc);
+                if (cached == null
+                        || !cached.creative
+                        || com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils.getBlock(loc)
+                                == null) {
+                    GUI_PAGE_CACHE.remove(loc);
+                }
+            }
         });
     }
 
@@ -68,11 +109,13 @@ public class MEAllInOneTerminal extends METerminal {
         final String signature;
         final List<DisplayEntry> allItems;
         final int pinnedCount;
+        final boolean creative;
 
-        GuiPageCache(String signature, List<DisplayEntry> allItems, int pinnedCount) {
+        GuiPageCache(String signature, List<DisplayEntry> allItems, int pinnedCount, boolean creative) {
             this.signature = signature;
             this.allItems = allItems;
             this.pinnedCount = pinnedCount;
+            this.creative = creative;
         }
     }
 
@@ -139,7 +182,8 @@ public class MEAllInOneTerminal extends METerminal {
             RebuiltAll rebuilt = rebuildAll(info, storage, filter, block, player);
             allItems = rebuilt.allItems;
             pinnedCount = rebuilt.pinnedCount;
-            GUI_PAGE_CACHE.put(loc, new GuiPageCache(signature, allItems, pinnedCount));
+            GUI_PAGE_CACHE.put(
+                    loc, new GuiPageCache(signature, allItems, pinnedCount, storage instanceof CreativeItemMap));
         }
 
         renderPage(block, blockMenu, loc, page, allItems, pinnedCount);
@@ -239,10 +283,16 @@ public class MEAllInOneTerminal extends METerminal {
             }
         }
 
-        // 一条 ItemKey 只构造一次：既作为去重键，也用于 craftable 判定，显示项直接复用其 ItemStack
-        LinkedHashMap<ItemKey, Long> merged = new LinkedHashMap<>();
-        for (Map.Entry<ItemStack, Long> entry : storage.entrySet()) {
-            merged.put(new ItemKey(entry.getKey()), entry.getValue());
+        // 创造存储元件的内容是全局静态表，复用一次性构建的 ItemKey 映射，
+        // 避免每次打开界面/缓存失效时对全服物品重新 new ItemKey（含头颅 meta 重建）
+        boolean creative = storage instanceof CreativeItemMap;
+        LinkedHashMap<ItemKey, Long> merged =
+                creative ? new LinkedHashMap<>(getCreativeMerged()) : new LinkedHashMap<>();
+        if (!creative) {
+            // 一条 ItemKey 只构造一次：既作为去重键，也用于 craftable 判定，显示项直接复用其 ItemStack
+            for (Map.Entry<ItemStack, Long> entry : storage.entrySet()) {
+                merged.put(new ItemKey(entry.getKey()), entry.getValue());
+            }
         }
         for (ItemKey key : craftableKeys) merged.putIfAbsent(key, 0L);
         for (ItemKey key : missingDeviceKeys.keySet()) merged.putIfAbsent(key, 0L);
@@ -268,7 +318,7 @@ public class MEAllInOneTerminal extends METerminal {
             }
         }
 
-        if (storage instanceof me.ddggdd135.slimeae.api.items.CreativeItemMap) items.sort(MATERIAL_SORT);
+        if (creative) items.sort(MATERIAL_SORT);
         else items.sort(getSort(block));
 
         int pinnedCount = 0;

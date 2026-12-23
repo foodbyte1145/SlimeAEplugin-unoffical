@@ -41,12 +41,25 @@ public class SlimeAEItems {
             "85fffd0a33794006c5bacfc3082e70d59e96153f247ea3f787b559004515a02",
             "&e开发者 &bJWJUN233233");
 
+    public static final SlimefunItemStack CONTRIBUTOR2 = new SlimefunItemStack(
+            "AE_CONTRIBUTOR2",
+            "2d461f5c7a9bc81c77910980d821d4a550766c7867e112f040794c4fa949b974",
+            "&e开发者 &dshixinzia");
+
     public static final SlimefunItemStack DEBUGGER1 = new SlimefunItemStack(
             "AE_DEBUGGER1", "6e3818350104939ea10e184c25c60193e6d409c431ea92b6af3a91a745112bbc", "&e测试者 &cZombie_2333");
 
     public static final SlimefunItemStack DEBUGGER2 = new SlimefunItemStack(
             "AE_DEBUGGER2", "73112785f64d814103931505ace00048c087337785550c99a67449c392b39772", "&e测试者 &6balugaq");
+     
+    public static final SlimefunItemStack DEBUGGER3 = new SlimefunItemStack(
+            "AE_DEBUGGER3", "64efb9a18fb8c588ca569b76a2ac3d6524c680fa53de01b735daf5326e8cf9d3", "&d优化 养坤场管理员(ykcgly)");
 
+    public static final SlimefunItemStack DEBUGGER4 = new SlimefunItemStack(
+            "AE_DEBUGGER4", "ef300f6373b807d12e7b7dbafdd87db4f5e131a4101124a1417271f4eec28644", "&a测试者 食物字节(foodbyte)");
+
+    public static final SlimefunItemStack DEBUGGER5 = new SlimefunItemStack(
+            "AE_DEBUGGER5", "d705af60ebed5dd454fbef2db4b6cd91d43759a0bccb0a46483ed410f1a5da60", "&b测试者 芝士蛋糕(ZhiShicake)");
     // CABLE
     public static final SlimefunItemStack ME_GLASS_CABLE = new SlimefunItemStack(
             "ME_GLASS_CABLE",
@@ -751,8 +764,12 @@ public class SlimeAEItems {
 
         new SlimefunItem(SlimeAEItemGroups.INFO, INFO, RecipeType.NULL, new ItemStack[0]).register(plugin);
         new SlimefunItem(SlimeAEItemGroups.INFO, CONTRIBUTOR1, RecipeType.NULL, new ItemStack[0]).register(plugin);
+        new SlimefunItem(SlimeAEItemGroups.INFO, CONTRIBUTOR2, RecipeType.NULL, new ItemStack[0]).register(plugin);
         new SlimefunItem(SlimeAEItemGroups.INFO, DEBUGGER1, RecipeType.NULL, new ItemStack[0]).register(plugin);
         new SlimefunItem(SlimeAEItemGroups.INFO, DEBUGGER2, RecipeType.NULL, new ItemStack[0]).register(plugin);
+        new SlimefunItem(SlimeAEItemGroups.INFO, DEBUGGER3, RecipeType.NULL, new ItemStack[0]).register(plugin);
+        new SlimefunItem(SlimeAEItemGroups.INFO, DEBUGGER4, RecipeType.NULL, new ItemStack[0]).register(plugin);
+        new SlimefunItem(SlimeAEItemGroups.INFO, DEBUGGER5, RecipeType.NULL, new ItemStack[0]).register(plugin);
         // Cables
 
         ItemUtils.setRecipeOutput(

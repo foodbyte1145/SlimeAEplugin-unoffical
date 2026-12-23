@@ -23,10 +23,23 @@ public class ItemKey {
     private final int hash;
 
     public ItemKey(@Nonnull ItemStack itemStack) {
-        ItemStack one = itemStack.asOne();
+        this(itemStack, false);
+    }
+
+    private ItemKey(@Nonnull ItemStack itemStack, boolean alreadySingle) {
+        ItemStack one = alreadySingle ? itemStack : itemStack.asOne();
         this.itemStack = one;
         this.type = resolveType(one);
         this.hash = one.hashCode();
+    }
+
+    /**
+     * 由数量为 1 且调用方保证只读的 ItemStack 构造身份键，跳过 {@link ItemStack#asOne()} 的深拷贝。
+     * 仅适用于静态共享条目（如 {@link CreativeItemMap#allItemStacks}），避免反复触发
+     * SlimefunItemStack.clone() → CraftMetaItem.updateFromPatch 的昂贵重建。
+     */
+    @Nonnull public static ItemKey fromSingle(@Nonnull ItemStack itemStack) {
+        return new ItemKey(itemStack, true);
     }
 
     @Nonnull

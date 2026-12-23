@@ -230,11 +230,35 @@ public class RecipeUtils {
         return getRecipe(input, SUPPORTED_RECIPE_TYPES);
     }
 
+    /**
+     * 零分配快速预筛：逐槽比较材质与数量，空气槽视为等价。
+     * 只读取 Bukkit ItemStack 的材质/数量字段，不触碰 ItemMeta/NBT，
+     * 用于在调用昂贵的 {@link SlimefunUtils#isItemSimilar} 之前排除绝大多数不匹配候选。
+     */
+    public static boolean fastMaterialMatches(@Nonnull ItemStack[] left, @Nonnull ItemStack[] right) {
+        int length = Math.max(left.length, right.length);
+        for (int i = 0; i < length; i++) {
+            ItemStack x = i < left.length ? left[i] : null;
+            ItemStack y = i < right.length ? right[i] : null;
+            boolean xAir = x == null || x.getType().isAir();
+            boolean yAir = y == null || y.getType().isAir();
+            if (xAir || yAir) {
+                if (xAir != yAir) return false;
+                continue;
+            }
+            if (x.getType() != y.getType() || x.getAmount() != y.getAmount()) return false;
+        }
+        return true;
+    }
+
     @Nullable public static CraftingRecipe getRecipe(@Nonnull ItemStack[] input, Map<RecipeType, SlimefunItem> supported) {
         for (Map.Entry<RecipeType, SlimefunItem> entry : supported.entrySet()) {
             if (entry.getValue() == null) continue;
             in:
             for (ItemStack[] input1 : getInputs(entry.getKey())) {
+                // 先做零分配材质/数量预筛：绝大多数候选在第一槽就被排除，
+                // 避免对每条候选都调用 SlimefunUtils.isItemSimilar -> CraftMetaItem.updateFromPatch
+                if (!fastMaterialMatches(input, input1)) continue;
                 for (int i = 0; i < Math.max(input.length, input1.length); i++) {
                     ItemStack x = new ItemStack(Material.AIR);
                     ItemStack y = new ItemStack(Material.AIR);

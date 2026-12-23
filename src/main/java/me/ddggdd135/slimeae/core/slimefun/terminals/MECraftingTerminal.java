@@ -10,8 +10,6 @@ import io.github.thebusybiscuit.slimefun4.core.handlers.BlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.implementation.handlers.SimpleBlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.libraries.dough.inventory.InvUtils;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.stream.IntStream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -110,7 +108,11 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
                     ClickAction clickAction) {
                 NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
                 if (info == null) return false;
-                ItemStack matched = matchItem(block);
+                BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
+                if (blockMenu == null) return false;
+                // 本次点击只做一次全量配方匹配，后续复用该结果
+                CraftingRecipe recipe = matchRecipe(blockMenu);
+                ItemStack matched = recipeOutput(recipe);
                 if (matched == null || matched.getType().isAir()) return false;
                 if (cursor.getType().isAir() || SlimefunUtils.isItemSimilar(matched, cursor, true, false)) {
                     if (inventoryClickEvent.isShiftClick()) {
@@ -124,12 +126,16 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
                                         IntStream.range(0, playerInventory.getSize())
                                                 .toArray())
                                 && count < 64) {
-                            doCraft(block);
+                            doCraft(blockMenu, info, recipe);
                             playerInventory.addItem(matched);
-                            matched = matchItem(block);
+                            // 消耗后只需对当前配方做轻量校验；输入矩阵确实变化时才重新全量匹配
+                            if (!ItemUtils.matchesAll(readCraftInputs(blockMenu), recipe.getInput(), true)) {
+                                recipe = matchRecipe(blockMenu);
+                                matched = recipeOutput(recipe);
+                            }
                             count++;
                         }
-                        updateCraftingGui(block);
+                        updateCraftingGui(blockMenu, matched);
                     } else if (inventoryClickEvent.isLeftClick()
                             && cursor.getAmount() + matched.getAmount() <= matched.getMaxStackSize()) {
                         if (cursor.getType().isAir()
@@ -138,8 +144,8 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
                             ItemStack newCursor = matched.clone();
                             newCursor.add(cursor.getAmount());
                             player.setItemOnCursor(newCursor);
-                            doCraft(block);
-                            updateCraftingGui(block);
+                            doCraft(blockMenu, info, recipe);
+                            updateCraftingGui(blockMenu, matched);
                         }
                     }
                 }
@@ -178,13 +184,20 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
         super.tickOnMainThread(block, item, data);
         BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
         if (blockMenu == null) return;
-        if (blockMenu.hasViewer()) updateCraftingGui(block);
+        if (blockMenu.hasViewer()) updateCraftingGui(blockMenu);
     }
 
     public void updateCraftingGui(@Nonnull Block block) {
         BlockMenu inv = StorageCacheUtils.getMenu(block.getLocation());
         if (inv == null) return;
-        ItemStack matched = matchItem(block);
+        updateCraftingGui(inv);
+    }
+
+    private void updateCraftingGui(@Nonnull BlockMenu inv) {
+        updateCraftingGui(inv, recipeOutput(matchRecipe(inv)));
+    }
+
+    private void updateCraftingGui(@Nonnull BlockMenu inv, @Nullable ItemStack matched) {
         if (matched == null) {
             inv.replaceExistingItem(getCraftOutputSlot(), MenuItems.EMPTY);
             return;
@@ -197,12 +210,17 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
         if (blockMenu == null) return;
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
         if (info == null) return;
-        CraftingRecipe recipe = matchRecipe(block);
+        CraftingRecipe recipe = matchRecipe(blockMenu);
         if (recipe == null) return;
+        doCraft(blockMenu, info, recipe);
+    }
+
+    private void doCraft(@Nonnull BlockMenu blockMenu, @Nonnull NetworkInfo info, @Nonnull CraftingRecipe recipe) {
         IStorage networkStorage = info.getStorage();
         ItemStack[] input = recipe.getInput();
-        for (int i = 0; i < getCraftSlots().length; i++) {
-            ItemStack itemStack = blockMenu.getItemInSlot(getCraftSlots()[i]);
+        int[] craftSlots = getCraftSlots();
+        for (int i = 0; i < craftSlots.length; i++) {
+            ItemStack itemStack = blockMenu.getItemInSlot(craftSlots[i]);
             if (itemStack == null || itemStack.getType().isAir()) continue;
             if (i >= input.length) {
                 itemStack.setAmount(itemStack.getAmount() - 1);
@@ -222,8 +240,10 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
     }
 
     @Nullable public ItemStack matchItem(@Nonnull Block block) {
-        CraftingRecipe recipe = matchRecipe(block);
+        return recipeOutput(matchRecipe(block));
+    }
 
+    @Nullable private ItemStack recipeOutput(@Nullable CraftingRecipe recipe) {
         if (recipe == null || recipe.getOutput().length != 1) return null;
         return recipe.getOutput()[0].clone();
     }
@@ -231,15 +251,20 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
     public CraftingRecipe matchRecipe(@Nonnull Block block) {
         BlockMenu inv = StorageCacheUtils.getMenu(block.getLocation());
         if (inv == null) return null;
+        return matchRecipe(inv);
+    }
 
-        ItemStack[] inputs;
-        List<ItemStack> inputList = new ArrayList<>();
-        for (int slot : getCraftSlots()) {
-            inputList.add(inv.getItemInSlot(slot));
+    private CraftingRecipe matchRecipe(@Nonnull BlockMenu inv) {
+        return RecipeUtils.getRecipe(readCraftInputs(inv), RecipeUtils.CRAFTING_TABLE_TYPES);
+    }
+
+    @Nonnull private ItemStack[] readCraftInputs(@Nonnull BlockMenu inv) {
+        int[] slots = getCraftSlots();
+        ItemStack[] inputs = new ItemStack[slots.length];
+        for (int i = 0; i < slots.length; i++) {
+            inputs[i] = inv.getItemInSlot(slots[i]);
         }
-
-        inputs = inputList.toArray(ItemStack[]::new);
-        return RecipeUtils.getRecipe(inputs, RecipeUtils.CRAFTING_TABLE_TYPES);
+        return inputs;
     }
 
     @Override

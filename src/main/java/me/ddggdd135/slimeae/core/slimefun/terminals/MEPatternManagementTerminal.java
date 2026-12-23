@@ -41,7 +41,7 @@ import org.bukkit.inventory.ItemStack;
 public class MEPatternManagementTerminal extends METerminal {
 
     private static final int PATTERN_INPUT_SLOT = 8;
-    private static final long CHECK_COOLDOWN_MS = 300_000L;
+    private static final long CHECK_COOLDOWN_MS = 30_000L;
 
     /** 每个终端当前展示的检查结果（命中该集合的样板才显示），null 表示正常展示。 */
     private static final Map<Location, Set<String>> checkResults = new ConcurrentHashMap<>();

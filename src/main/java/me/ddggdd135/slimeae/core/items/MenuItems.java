@@ -47,7 +47,7 @@ public class MenuItems {
     public static final SlimefunItemStack PUSH_BACK = new SlimefunItemStack(
             "_AE_MN_PUSH_BACK_", new AdvancedCustomItemStack(Material.BARRIER, "&c&l点击将物品返回ME网络"));
     public static final ItemStack CRAFT_ITEM =
-            new CustomItemStack(Material.LIME_STAINED_GLASS_PANE, "&a合成按钮", "", "&7> 单击合成");
+            new CustomItemStack(Material.LIME_STAINED_GLASS_PANE, "&a编码按钮", "", "&7> 单击编码", "&7不消耗材料");
     public static final ItemStack RECIPE_SELECT =
             new AdvancedCustomItemStack(Material.KNOWLEDGE_BOOK, "&a选择配方", "", "&e放入材料后点击", "&e点击搜索可合成的配方", "&7> 单击打开");
     public static final ItemStack VANILLA_CRAFTING_TABLE =

@@ -9,6 +9,7 @@ import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.Stack;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
@@ -22,6 +23,11 @@ import org.bukkit.block.BlockFace;
 import org.bukkit.inventory.ItemStack;
 
 public class NetworkUtils {
+    /** 防止加速卡/触发器在同一配方计算期间重复提交异步合成任务。 */
+    private static final Set<PendingCraft> PENDING_CRAFTS = ConcurrentHashMap.newKeySet();
+
+    private record PendingCraft(NetworkInfo info, CraftingRecipe recipe) {}
+
     private static boolean loadNetworkObject(@Nonnull Location location) {
         if (!location.isChunkLoaded()) return false;
         SlimefunBlockData blockData = StorageCacheUtils.getBlock(location);
@@ -124,9 +130,11 @@ public class NetworkUtils {
         }
 
         // 如果没有现有任务且未达到最大任务数，则创建新的合成任务
-        if (!hasExistingTask && networkInfo.getAutoCraftingSessions().size() < NetworkInfo.getMaxCraftingSessions()) {
+        if (!hasExistingTask
+                && networkInfo.getAutoCraftingSessions().size() < NetworkInfo.getMaxCraftingSessions()) {
             CraftingRecipe recipe = networkInfo.getRecipeFor(itemStack);
-            if (recipe != null) {
+            PendingCraft pending = recipe == null ? null : new PendingCraft(networkInfo, recipe);
+            if (recipe != null && pending != null && !PENDING_CRAFTS.contains(pending)) {
                 // 检查配方输出是否包含目标物品
                 boolean hasMatchingOutput = false;
                 int onceAmount = 1;
@@ -139,12 +147,25 @@ public class NetworkUtils {
                     }
                 }
 
-                if (hasMatchingOutput) {
+                if (hasMatchingOutput && PENDING_CRAFTS.add(pending)) {
                     try {
-                        // 创建并启动新的合成任务
-                        AutoCraftingTask task = new AutoCraftingTask(networkInfo, recipe, amount / onceAmount);
-                        if (!task.start()) task.dispose();
+                        // 异步计算配方步骤，避免加速卡/触发器高密度触发时卡死主线程
+                        AutoCraftingTask.createAsync(
+                                networkInfo,
+                                recipe,
+                                amount / onceAmount,
+                                task -> {
+                                    PENDING_CRAFTS.remove(pending);
+                                    if (networkInfo.getAutoCraftingSessions().size()
+                                            >= NetworkInfo.getMaxCraftingSessions()) {
+                                        task.dispose();
+                                        return;
+                                    }
+                                    if (!task.start()) task.dispose();
+                                },
+                                ignored -> PENDING_CRAFTS.remove(pending));
                     } catch (Exception e) {
+                        PENDING_CRAFTS.remove(pending);
                         // 忽略合成失败的情况，等待下一次尝试
                     }
                 }

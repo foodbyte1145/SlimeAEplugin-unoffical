@@ -9,6 +9,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 
 public class V3DatabaseManager {
     private static final Logger logger = Logger.getLogger("SlimeAE-V3DB");
@@ -128,6 +130,41 @@ public class V3DatabaseManager {
         storageController.flushPendingDirty();
         journalWriter.flush();
         checkpointTask.doCheckpoint();
+    }
+
+    /**
+     * 提交耗时落盘任务到 checkpoint 单线程执行，与定时 checkpoint 串行，
+     * 避免管理命令在主线程执行大量 JDBC 造成卡顿。线程池未就绪时退回同步执行。
+     */
+    public void submitCheckpointTask(@Nonnull Runnable task) {
+        if (checkpointExecutor == null || checkpointExecutor.isShutdown()) {
+            task.run();
+            return;
+        }
+        try {
+            checkpointExecutor.execute(task);
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            task.run();
+        }
+    }
+
+    /** 异步执行 forceCheckpoint；onComplete 运行于 checkpoint 线程（可为 null）。 */
+    public void forceCheckpointAsync(@Nullable Runnable onComplete) {
+        submitCheckpointTask(() -> {
+            try {
+                forceCheckpoint();
+            } catch (Exception e) {
+                logger.log(Level.WARNING, "Async force checkpoint failed: " + e.getMessage(), e);
+            } finally {
+                if (onComplete != null) {
+                    try {
+                        onComplete.run();
+                    } catch (Exception e) {
+                        logger.log(Level.WARNING, "Async checkpoint callback failed: " + e.getMessage(), e);
+                    }
+                }
+            }
+        });
     }
 
     public void flushCellOnUnload(java.util.UUID cellUUID) {

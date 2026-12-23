@@ -19,6 +19,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import me.ddggdd135.guguslimefunlib.libraries.colors.CMIChatColor;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
@@ -45,6 +46,30 @@ public class MEPatternManagementTerminal extends METerminal {
 
     /** 每个终端当前展示的检查结果（命中该集合的样板才显示），null 表示正常展示。 */
     private static final Map<Location, Set<String>> checkResults = new ConcurrentHashMap<>();
+
+    /**
+     * 样板列表缓存：collectPatterns 每 tick 遍历全部 holder × 54 槽并逐个 Pattern.getRecipe
+     * （NBT 解析 + 反查），样板多时占用主线程。按「holder 槽位内容指纹 + 配方快照身份」缓存，
+     * 只有样板槽位或配方集合实际变化时才重新解析。
+     */
+    private static final Map<Location, PatternListCache> PATTERN_LIST_CACHE = new ConcurrentHashMap<>();
+
+    static {
+        addCacheClearHook(loc -> {
+            if (loc == null) PATTERN_LIST_CACHE.clear();
+            else PATTERN_LIST_CACHE.remove(loc);
+        });
+    }
+
+    private static final class PatternListCache {
+        final long signature;
+        final List<PatternEntry> patterns;
+
+        PatternListCache(long signature, List<PatternEntry> patterns) {
+            this.signature = signature;
+            this.patterns = patterns;
+        }
+    }
 
     /** 重复检查与无效检查的独立冷却：UUID → 上次使用时间(ms)。 */
     private static final Map<UUID, Long> duplicateCooldowns = new ConcurrentHashMap<>();
@@ -109,7 +134,7 @@ public class MEPatternManagementTerminal extends METerminal {
         String filter = getFilter(block).toLowerCase(Locale.ROOT);
         updateFilterButton(blockMenu, filter);
 
-        List<PatternEntry> allPatterns = collectPatterns(info);
+        List<PatternEntry> allPatterns = getPatternEntries(info, block.getLocation());
 
         // 检查结果展示：只保留命中结果集的样板（类似过滤器，但基于检查结果）
         Set<String> resultKeys = checkResults.get(block.getLocation());
@@ -148,25 +173,60 @@ public class MEPatternManagementTerminal extends METerminal {
         }
     }
 
+    /** 返回可修改的样板列表副本；命中缓存时跳过全部 Pattern.getRecipe 解析。 */
+    @Nonnull private List<PatternEntry> getPatternEntries(@Nonnull NetworkInfo info, @Nonnull Location loc) {
+        long signature = computePatternSignature(info);
+        PatternListCache cached = PATTERN_LIST_CACHE.get(loc);
+        if (cached != null && cached.signature == signature) {
+            return new ArrayList<>(cached.patterns);
+        }
+        List<PatternEntry> built = collectPatterns(info);
+        PATTERN_LIST_CACHE.put(loc, new PatternListCache(signature, built));
+        return new ArrayList<>(built);
+    }
+
+    /** 廉价签名：holder 槽位哈希 + 配方快照身份，不调用 Pattern.getRecipe。 */
+    private long computePatternSignature(@Nonnull NetworkInfo info) {
+        long sig = 0x9E3779B97F4A7C15L;
+        sig = sig * 31 + info.getCraftingHolders().size();
+        sig = sig * 31 + System.identityHashCode(info.getRecipes());
+        for (Location holderLoc : info.getCraftingHolders()) {
+            SlimefunBlockData blockData =
+                    Slimefun.getDatabaseManager().getBlockDataController().getBlockData(holderLoc);
+            int[] slots = blockData == null ? null : patternSlotsOf(SlimefunItem.getById(blockData.getSfId()));
+            if (slots == null) {
+                sig = sig * 31 + 1;
+                continue;
+            }
+            BlockMenu holderMenu = blockData.getBlockMenu();
+            if (holderMenu == null) {
+                sig = sig * 31 + 2;
+                continue;
+            }
+            sig = sig * 31 + holderLoc.hashCode() + slots.length;
+            for (int slot : slots) {
+                ItemStack item = holderMenu.getItemInSlot(slot);
+                sig = sig * 31 + (item == null ? 0 : item.hashCode());
+            }
+        }
+        return sig;
+    }
+
+    /** 仅样板接口持有样板槽位（绑定流程分配器的接口同样纳入读取/检查）。 */
+    @Nullable private int[] patternSlotsOf(@Nullable SlimefunItem sfItem) {
+        if (sfItem instanceof MEPatternInterface mpi) return mpi.getPatternSlots();
+        if (sfItem instanceof MEInterface mi) return mi.getPatternSlots();
+        return null;
+    }
+
     private List<PatternEntry> collectPatterns(NetworkInfo info) {
         List<PatternEntry> result = new ArrayList<>();
         for (Location holderLoc : info.getCraftingHolders()) {
             SlimefunBlockData blockData =
                     Slimefun.getDatabaseManager().getBlockDataController().getBlockData(holderLoc);
             if (blockData == null) continue;
-            SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
-            if (sfItem == null) continue;
-
-            // 绑定流程分配器的接口同样纳入读取/取出/检查；仅"自动载入/自动分发"排除它们
-            // （见 PatternAutoLoader.collectFreeSlots 与 distributePatternFromInput）。
-            int[] patternSlots;
-            if (sfItem instanceof MEPatternInterface mpi) {
-                patternSlots = mpi.getPatternSlots();
-            } else if (sfItem instanceof MEInterface mi) {
-                patternSlots = mi.getPatternSlots();
-            } else {
-                continue;
-            }
+            int[] patternSlots = patternSlotsOf(SlimefunItem.getById(blockData.getSfId()));
+            if (patternSlots == null) continue;
 
             BlockMenu holderMenu = blockData.getBlockMenu();
             if (holderMenu == null) continue;

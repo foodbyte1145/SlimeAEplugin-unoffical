@@ -12,6 +12,7 @@ import me.ddggdd135.slimeae.api.SubCommand;
 import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
+import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
@@ -70,26 +71,62 @@ public class CleanCommand extends SubCommand {
             return false;
         }
 
-        int removed = SlimeAEPlugin.getStorageCellStorageDataController()
-                .cleanCustomTemplates(uuid.toString());
-        // 立即落盘 journal 并应用 checkpoint，使清理结果对后续 loadData 即刻生效
-        SlimeAEPlugin.getV3DatabaseManager().forceCheckpoint();
+        // 查询异常 CUSTOM 模板 + 落盘 journal + 应用 checkpoint 全部放到 checkpoint 线程，
+        // 避免异常元件（数千条 CUSTOM 行）阻塞主线程；完成后回主线程清缓存并刷新网络。
+        String cellUuid = uuid.toString();
+        commandSender.sendMessage(CMIChatColor.translate("&e正在异步清理CUSTOM模板数据，请稍候..."));
+        SlimeAEPlugin.getV3DatabaseManager().submitCheckpointTask(() -> {
+            int removed;
+            try {
+                removed = SlimeAEPlugin.getStorageCellStorageDataController()
+                        .cleanCustomTemplates(cellUuid);
+                // 立即落盘 journal 并应用 checkpoint，使清理结果对后续 loadData 即刻生效
+                SlimeAEPlugin.getV3DatabaseManager().forceCheckpoint();
+            } catch (Exception e) {
+                SlimeAEPlugin.getInstance()
+                        .getLogger()
+                        .warning("Async clean customdata failed for " + cellUuid + ": " + e.getMessage());
+                Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
+                    if (player.isOnline()) {
+                        player.sendMessage(CMIChatColor.translate("&c清理失败，请查看后台日志"));
+                    }
+                });
+                return;
+            }
+            Bukkit.getScheduler()
+                    .runTask(SlimeAEPlugin.getInstance(), () -> finishClean(player, uuid, removed));
+        });
+        return false;
+    }
 
+    private void finishClean(@Nonnull Player player, @Nonnull UUID uuid, int removed) {
         MEStorageCellCache.clearCache(uuid);
         MEStorageCellStorageData.clearCache(uuid);
-        MEStorageCellCache.removeOversizeLore(itemStack);
+        // 清理期间玩家可能已换手或下线：仅当仍手持同一元件时才更新 lore
+        if (player.isOnline()) {
+            ItemStack held = player.getInventory().getItemInMainHand();
+            UUID heldUuid = null;
+            if (MEItemStorageCell.isStorageCell(held)) {
+                heldUuid = NBT.get(held, x -> {
+                    return x.getUUID(MEItemStorageCell.UUID_KEY);
+                });
+            }
+            if (uuid.equals(heldUuid)) {
+                MEStorageCellCache.removeOversizeLore(held);
+            }
+        }
 
         for (NetworkInfo info : SlimeAEPlugin.getNetworkData().AllNetworkData) {
             if (!info.isDisposed()) info.setNeedsStorageUpdate(true);
         }
 
+        if (!player.isOnline()) return;
         if (removed > 0) {
-            commandSender.sendMessage(
+            player.sendMessage(
                     CMIChatColor.translate("&a成功清除了 " + removed + " 条CUSTOM模板数据，元件已恢复正常"));
         } else {
-            commandSender.sendMessage(CMIChatColor.translate("&a该元件没有需要清理的CUSTOM模板数据"));
+            player.sendMessage(CMIChatColor.translate("&a该元件没有需要清理的CUSTOM模板数据"));
         }
-        return false;
     }
 
     @Override

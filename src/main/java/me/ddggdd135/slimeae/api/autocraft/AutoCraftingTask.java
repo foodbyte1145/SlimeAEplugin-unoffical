@@ -15,6 +15,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Semaphore;
+import java.util.function.Consumer;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.guguslimefunlib.api.AEMenu;
@@ -56,6 +58,15 @@ public class AutoCraftingTask implements IDisposable {
     }
 
     public static final String CRAFTING_KEY = "auto_crafting";
+    /** 限制后台配方计算并发，防止大量自动触发同时打满 CPU 拖低 TPS。 */
+    private static final Semaphore ASYNC_PLAN_PERMITS = new Semaphore(
+            Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors() / 2)));
+
+    private record ComputationResult(
+            List<CraftStep> steps,
+            Map<CraftStep, Set<CraftStep>> stepDependencies,
+            boolean newAlgorithm) {}
+
     private final UUID taskId;
     private final CraftingRecipe recipe;
     private final NetworkInfo info;
@@ -68,7 +79,6 @@ public class AutoCraftingTask implements IDisposable {
     private volatile List<CraftStep> lastActiveSteps = Collections.emptyList();
     private final AEMenu menu;
     private boolean isCancelling = false;
-    private final Set<CraftingRecipe> craftingPath = new HashSet<>();
     private ItemStorage storage;
     private volatile TaskState taskState = TaskState.RUNNING;
     private final long createdAt;
@@ -84,22 +94,109 @@ public class AutoCraftingTask implements IDisposable {
     }
 
     public AutoCraftingTask(@Nonnull NetworkInfo info, @Nonnull CraftingRecipe recipe, long count) {
-        this.taskId = UUID.randomUUID();
-        this.createdAt = System.currentTimeMillis();
-        this.info = info;
-        this.recipe = recipe;
-        this.count = count;
+        this(info, recipe, count, computeRecipeSteps(info, recipe, count, captureSnapshot(info)));
+    }
 
-        List<CraftStep> newSteps = null;
-        IterativeCraftCalculator successCalculator = null;
+    /**
+     * 异步创建合成任务：配方计算（快照、迭代计算、依赖图）在后台线程执行，
+     * AEMenu 构造与网络扣料回到主线程完成。onSuccess/onFailure 均在主线程回调。
+     * 调用方必须处于主线程。
+     */
+    public static void createAsync(
+            @Nonnull NetworkInfo info,
+            @Nonnull CraftingRecipe recipe,
+            long count,
+            @Nonnull Consumer<AutoCraftingTask> onSuccess,
+            @Nonnull Consumer<Throwable> onFailure) {
+        createAsync(info, recipe, count, onSuccess, onFailure, 0);
+    }
 
-        List<CraftStep> usingSteps;
+    private static void createAsync(
+            @Nonnull NetworkInfo info,
+            @Nonnull CraftingRecipe recipe,
+            long count,
+            @Nonnull Consumer<AutoCraftingTask> onSuccess,
+            @Nonnull Consumer<Throwable> onFailure,
+            int attempt) {
+        if (info.isDisposed() || !SlimeAEPlugin.getNetworkData().AllNetworkData.contains(info)) {
+            onFailure.accept(new IllegalStateException("网络状态已变化"));
+            return;
+        }
+        ItemHashMap<Long> snapshot = captureSnapshot(info);
+        String fingerprint = info.getStorage().getContentFingerprint();
+        try {
+            Bukkit.getScheduler().runTaskAsynchronously(SlimeAEPlugin.getInstance(), () -> {
+                try {
+                    ASYNC_PLAN_PERMITS.acquire();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> onFailure.accept(e));
+                    return;
+                }
+                ComputationResult computed;
+                try {
+                    computed = computeRecipeSteps(info, recipe, count, snapshot);
+                } catch (Throwable t) {
+                    ASYNC_PLAN_PERMITS.release();
+                    Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> onFailure.accept(t));
+                    return;
+                }
+                ASYNC_PLAN_PERMITS.release();
+                Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
+                    if (info.isDisposed() || !SlimeAEPlugin.getNetworkData().AllNetworkData.contains(info)) {
+                        onFailure.accept(new IllegalStateException("网络状态已变化"));
+                        return;
+                    }
+                    // 计算期间网络存储可能变化；指纹不一致时最多重算一次，避免基于旧快照规划
+                    info.getStorage().invalidateStorageCache();
+                    if (!fingerprint.equals(info.getStorage().getContentFingerprint()) && attempt < 1) {
+                        createAsync(info, recipe, count, onSuccess, onFailure, attempt + 1);
+                        return;
+                    }
+                    AutoCraftingTask created = null;
+                    try {
+                        created = new AutoCraftingTask(info, recipe, count, computed);
+                        onSuccess.accept(created);
+                    } catch (Throwable t) {
+                        // 回调异常时归还预扣原料，避免未注册的任务把物品带走
+                        if (created != null) created.dispose();
+                        onFailure.accept(t);
+                    }
+                });
+            });
+        } catch (IllegalStateException e) {
+            // 关服阶段调度器已停止，退回同步执行以保留原有行为
+            AutoCraftingTask created = null;
+            try {
+                created = new AutoCraftingTask(
+                        info, recipe, count, computeRecipeSteps(info, recipe, count, snapshot));
+                onSuccess.accept(created);
+            } catch (Throwable t) {
+                if (created != null) created.dispose();
+                onFailure.accept(t);
+            }
+        }
+    }
+
+    /** 主线程强制刷新存储缓存并拷贝一份独立快照，避免后台计算与共享缓存竞争。 */
+    private static ItemHashMap<Long> captureSnapshot(@Nonnull NetworkInfo info) {
         // 强制使存储缓存失效，确保获取最新数据快照
         // （防止 dispose 归还物品后 F3 缓存仍保存旧数据）
         info.getStorage().invalidateStorageCache();
         info.getStorage().clearNotIncluded();
+        return new ItemHashMap<>(info.getStorage().getStorageUnsafe());
+    }
 
-        ItemHashMap<Long> baseSnapshot = info.getStorage().getStorageUnsafe();
+    /** 纯计算阶段：只依赖主线程捕获的存储快照与网络配方快照，可在异步线程执行。 */
+    private static ComputationResult computeRecipeSteps(
+            @Nonnull NetworkInfo info,
+            @Nonnull CraftingRecipe recipe,
+            long count,
+            @Nonnull ItemHashMap<Long> baseSnapshot) {
+        List<CraftStep> newSteps = null;
+        IterativeCraftCalculator successCalculator = null;
+
+        List<CraftStep> usingSteps;
 
         // === 调试日志 ===
         java.util.logging.Logger debugLog = SlimeAEPlugin.getInstance().getLogger();
@@ -149,7 +246,7 @@ public class AutoCraftingTask implements IDisposable {
                 debugLog.info("[AutoCraft-Debug] 回退到旧版算法 match()");
             }
             try {
-                usingSteps = match(recipe, count, new ItemStorage(baseSnapshot));
+                usingSteps = match(info, recipe, count, new ItemStorage(baseSnapshot), new HashSet<>());
                 if (SlimeAEPlugin.isDebug()) {
                     debugLog.info("[AutoCraft-Debug] 旧版算法成功，步骤数: " + usingSteps.size());
                 }
@@ -166,16 +263,15 @@ public class AutoCraftingTask implements IDisposable {
             }
         }
 
-        craftingSteps = usingSteps;
-
+        Map<CraftStep, Set<CraftStep>> deps = Collections.emptyMap();
         if (successCalculator != null) {
             Map<CraftingRecipe, Set<CraftingRecipe>> recipeDeps = successCalculator.getDependencyMap();
             Map<CraftingRecipe, CraftStep> recipeToStep = new HashMap<>();
-            for (CraftStep step : craftingSteps) {
+            for (CraftStep step : usingSteps) {
                 recipeToStep.put(step.getRecipe(), step);
             }
-            Map<CraftStep, Set<CraftStep>> deps = new HashMap<>();
-            for (CraftStep step : craftingSteps) {
+            Map<CraftStep, Set<CraftStep>> stepDeps = new HashMap<>();
+            for (CraftStep step : usingSteps) {
                 Set<CraftingRecipe> recipeDep = recipeDeps.get(step.getRecipe());
                 if (recipeDep != null) {
                     Set<CraftStep> stepDep = new HashSet<>();
@@ -186,16 +282,31 @@ public class AutoCraftingTask implements IDisposable {
                         }
                     }
                     if (!stepDep.isEmpty()) {
-                        deps.put(step, stepDep);
+                        stepDeps.put(step, stepDep);
                     }
                 }
             }
-            this.stepDependencies = deps;
-        } else {
-            this.stepDependencies = Collections.emptyMap();
+            deps = stepDeps;
         }
 
-        String TitleInfo = craftingSteps == newSteps ? "&2(新版算法)" : "&7(旧版算法)";
+        return new ComputationResult(usingSteps, deps, successCalculator != null);
+    }
+
+    /** 计算完成后的主线程构造：创建 GUI 并从网络实际预扣原料。 */
+    private AutoCraftingTask(
+            @Nonnull NetworkInfo info,
+            @Nonnull CraftingRecipe recipe,
+            long count,
+            @Nonnull ComputationResult computed) {
+        this.taskId = UUID.randomUUID();
+        this.createdAt = System.currentTimeMillis();
+        this.info = info;
+        this.recipe = recipe;
+        this.count = count;
+        this.craftingSteps = computed.steps();
+        this.stepDependencies = computed.stepDependencies();
+
+        String TitleInfo = computed.newAlgorithm() ? "&2(新版算法)" : "&7(旧版算法)";
         menu = new AEMenu("&e合成任务" + TitleInfo);
         menu.setSize(54);
         menu.addMenuCloseHandler(player -> dispose());
@@ -540,7 +651,7 @@ public class AutoCraftingTask implements IDisposable {
         return craftingSteps;
     }
 
-    private boolean checkCraftStepsValid(List<CraftStep> steps, ItemStorage storage) {
+    private static boolean checkCraftStepsValid(List<CraftStep> steps, ItemStorage storage) {
         for (CraftStep step : steps) {
             for (Map.Entry<ItemKey, Long> input :
                     step.getRecipe().getInputAmounts().keyEntrySet()) {
@@ -556,7 +667,12 @@ public class AutoCraftingTask implements IDisposable {
         return true;
     }
 
-    private List<CraftStep> match(CraftingRecipe recipe, long count, ItemStorage storage) {
+    private static List<CraftStep> match(
+            @Nonnull NetworkInfo info,
+            CraftingRecipe recipe,
+            long count,
+            ItemStorage storage,
+            @Nonnull Set<CraftingRecipe> craftingPath) {
         if (!craftingPath.add(recipe)) {
             throw new IllegalStateException("检测到循环依赖的合成配方");
         }
@@ -600,7 +716,7 @@ public class AutoCraftingTask implements IDisposable {
                     }
 
                     // 尝试合成缺少的材料
-                    CraftingRecipe craftingRecipe = getRecipe(key.getItemStack());
+                    CraftingRecipe craftingRecipe = info.getRecipeFor(key.getItemStack());
                     if (craftingRecipe == null) {
                         missing.addItem(new ItemKey(key.getItemStack()), remainingNeed);
                         continue;
@@ -624,7 +740,7 @@ public class AutoCraftingTask implements IDisposable {
                     }
 
                     try {
-                        result.addAll(match(craftingRecipe, countToCraft, storage));
+                        result.addAll(match(info, craftingRecipe, countToCraft, storage, craftingPath));
                         for (Map.Entry<ItemKey, Long> o : output.keyEntrySet()) {
                             storage.addItem(o.getKey(), o.getValue() * countToCraft);
                         }
@@ -650,10 +766,6 @@ public class AutoCraftingTask implements IDisposable {
             // 无论是否成功,都要从路径中移除当前配方
             craftingPath.remove(recipe);
         }
-    }
-
-    @Nullable private CraftingRecipe getRecipe(@Nonnull ItemStack itemStack) {
-        return info.getRecipeFor(itemStack);
     }
 
     public synchronized boolean hasNext() {
@@ -712,13 +824,18 @@ public class AutoCraftingTask implements IDisposable {
 
         if (globalFailTimes >= 32) {
             dispose();
-            try {
-                AutoCraftingTask retry = new AutoCraftingTask(info, recipe, count);
-                // 失败自动重建的新任务继承提交者与原始提交时间，避免完成后提示丢失/耗时被重置
-                retry.copySubmitterFrom(this);
-                retry.start();
-            } catch (Exception ignored) {
-            }
+            AutoCraftingTask failed = this;
+            // 异步重建，避免 tick 线程同步执行配方计算
+            createAsync(
+                    info,
+                    recipe,
+                    count,
+                    retry -> {
+                        // 失败自动重建的新任务继承提交者与原始提交时间，避免完成后提示丢失/耗时被重置
+                        retry.copySubmitterFrom(failed);
+                        retry.start();
+                    },
+                    ignored -> {});
             return;
         }
 

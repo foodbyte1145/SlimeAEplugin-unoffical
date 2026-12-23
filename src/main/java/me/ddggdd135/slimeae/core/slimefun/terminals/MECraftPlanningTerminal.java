@@ -11,11 +11,13 @@ import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.*;
 import java.util.HashSet;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.guguslimefunlib.api.AEMenu;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.api.items.ItemKey;
+import me.ddggdd135.slimeae.api.items.StorageCollection;
 import me.ddggdd135.guguslimefunlib.libraries.colors.CMIChatColor;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.AutoCraftingTask;
@@ -35,6 +37,30 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
 public class MECraftPlanningTerminal extends METerminal {
+
+    /**
+     * 全量配方列表缓存（过滤 + 排序 + 置顶后，不含分页）。
+     * 签名不变时直接复用，避免每 tick 对所有配方输出构造 ItemKey（asOne 深拷贝）与全量排序。
+     */
+    private static final Map<org.bukkit.Location, CachedRecipeEntries> RECIPE_ENTRIES_CACHE =
+            new ConcurrentHashMap<>();
+
+    static {
+        addCacheClearHook(loc -> {
+            if (loc == null) RECIPE_ENTRIES_CACHE.clear();
+            else RECIPE_ENTRIES_CACHE.remove(loc);
+        });
+    }
+
+    private static final class CachedRecipeEntries {
+        final String signature;
+        final List<RecipeEntry> entries;
+
+        CachedRecipeEntries(String signature, List<RecipeEntry> entries) {
+            this.signature = signature;
+            this.entries = entries;
+        }
+    }
 
     public MECraftPlanningTerminal(
             ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {
@@ -63,20 +89,54 @@ public class MECraftPlanningTerminal extends METerminal {
         IStorage networkStorage = info.getStorage();
         ItemHashMap<Long> storage = networkStorage.getStorageUnsafe();
 
-        Set<CraftingRecipe> recipes = info.getRecipes();
-        // 缺少装配室的配方同样显示为产物按钮（带红色提示），但不可下单。
-        Set<CraftingRecipe> recipesWithoutDevice = info.getRecipesWithoutDevice();
-        ArrayList<RecipeEntry> recipeEntries = createRecipeEntries(recipes, recipesWithoutDevice, storage);
-
         String filter = getFilter(block).toLowerCase(Locale.ROOT);
         updateFilterButton(blockMenu, filter);
-        filterRecipeEntries(recipeEntries, player, filter);
-        recipeEntries.sort(Comparator.comparing(RecipeEntry::getItemStack, getSort(block)));
+        int sortId = getSortId(block);
 
-        if (filter.isEmpty()) applyPinnedItems(player, recipeEntries);
+        String signature = buildSignature(info, networkStorage, filter, sortId, player);
+        CachedRecipeEntries cached = RECIPE_ENTRIES_CACHE.get(block.getLocation());
+        List<RecipeEntry> recipeEntries;
+        if (cached != null && cached.signature.equals(signature)) {
+            recipeEntries = cached.entries;
+        } else {
+            Set<CraftingRecipe> recipes = info.getRecipes();
+            // 缺少装配室的配方同样显示为产物按钮（带红色提示），但不可下单。
+            Set<CraftingRecipe> recipesWithoutDevice = info.getRecipesWithoutDevice();
+            ArrayList<RecipeEntry> built = createRecipeEntries(recipes, recipesWithoutDevice, storage);
+            filterRecipeEntries(built, player, filter);
+            built.sort(Comparator.comparing(RecipeEntry::getItemStack, getSort(block)));
+            if (filter.isEmpty()) applyPinnedItems(player, built);
+            recipeEntries = built;
+            RECIPE_ENTRIES_CACHE.put(block.getLocation(), new CachedRecipeEntries(signature, built));
+        }
+
         int page = fuckPage(block, recipeEntries.size());
-
         displayPage(blockMenu, recipeEntries, page, info, block, storage);
+    }
+
+    /** 读取当前排序方式 id（与父类 updateGui 保持一致）。 */
+    private int getSortId(Block block) {
+        String value = StorageCacheUtils.getData(block.getLocation(), SORT_KEY);
+        return value != null ? Integer.parseInt(value) : 0;
+    }
+
+    /** 廉价签名：存储内容指纹（O(1)）+ 配方/缺设备快照身份 + 过滤/排序/置顶。不含分页。 */
+    private String buildSignature(
+            NetworkInfo info, IStorage networkStorage, String filter, int sortId, Player player) {
+        String storageFingerprint = networkStorage instanceof StorageCollection collection
+                ? collection.getContentFingerprint()
+                : "storage";
+        List<ItemStack> pinned = SlimeAEPlugin.getPinnedManager().getPinnedItems(player);
+        int pinnedHash = 0;
+        if (pinned != null) {
+            for (ItemStack item : pinned) {
+                pinnedHash = pinnedHash * 31 + (item == null ? 0 : item.hashCode());
+            }
+        }
+        return storageFingerprint + "|"
+                + System.identityHashCode(info.getRecipes()) + "|"
+                + System.identityHashCode(info.getRecipesWithoutDevice()) + "|"
+                + filter + "|" + sortId + "|" + pinnedHash;
     }
 
     private void displayPage(
@@ -191,62 +251,77 @@ public class MECraftPlanningTerminal extends METerminal {
                         return;
                     }
 
-                    AutoCraftingTask task = new AutoCraftingTask(info, recipeEntry.getRecipe(), amount);
-                    Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
-                        task.refreshGUI(45, false);
-                        AEMenu menu = task.getMenu();
-                        int[] borders = new int[] {45, 46, 48, 49, 50, 52, 53};
-                        int acceptSlot = 47;
-                        int cancelSlot = 51;
-                        for (int slot1 : borders) {
-                            menu.replaceExistingItem(slot1, ChestMenuUtils.getBackground());
-                            menu.addMenuClickHandler(slot1, ChestMenuUtils.getEmptyClickHandler());
-                        }
-                        menu.replaceExistingItem(acceptSlot, MenuItems.ACCEPT);
-                        menu.addMenuClickHandler(acceptSlot, (p, s, itemStack1, action) -> {
-                            if (info.getAutoCraftingSessions().size() >= NetworkInfo.getMaxCraftingSessions()) {
-                                player.sendMessage(CMIChatColor.translate(
-                                        "&c&l这个网络已经有" + NetworkInfo.getMaxCraftingSessions() + "个合成任务了"));
-                                task.dispose();
-                                return false;
-                            }
-                            task.setOwnerPlayer(player.getUniqueId());
-                            if (task.start()) {
-                                player.sendMessage(CMIChatColor.translate("&a&l成功规划了合成任务"));
-                                task.refreshGUI(54);
-                            } else {
-                                player.sendMessage(CMIChatColor.translate("&c&l网络状态已变化，合成任务未启动"));
-                                task.dispose();
-                            }
-                            return false;
-                        });
-                        menu.replaceExistingItem(cancelSlot, MenuItems.CANCEL);
-                        menu.addMenuClickHandler(cancelSlot, (p, s, itemStack1, action) -> {
-                            player.closeInventory();
-                            task.dispose();
-                            reopenTerminal(player, block);
-                            return false;
-                        });
-                        menu.open(player);
-                    });
+                    AutoCraftingTask.createAsync(
+                            info,
+                            recipeEntry.getRecipe(),
+                            amount,
+                            task -> {
+                                if (!player.isOnline()) {
+                                    task.dispose();
+                                    return;
+                                }
+                                showCraftPreview(player, info, block, task);
+                            },
+                            error -> handleCraftError(player, block, error));
                 } catch (NumberFormatException e) {
                     player.sendMessage(CMIChatColor.translate("&c&l无效的数字"));
-                    reopenTerminal(player, block);
-                } catch (NoEnoughMaterialsException e) {
-                    player.sendMessage(CMIChatColor.translate("&c&l没有足够的材料:"));
-                    for (Map.Entry<ItemStack, Long> entry :
-                            e.getMissingMaterials().entrySet()) {
-                        String itemName = ItemUtils.getItemName(entry.getKey());
-                        player.sendMessage(CMIChatColor.translate("  &e- &f" + itemName + " &cx " + entry.getValue()));
-                    }
-                    reopenTerminal(player, block);
-                } catch (Exception e) {
-                    player.sendMessage(CMIChatColor.translate("&c&l" + e.getMessage()));
                     reopenTerminal(player, block);
                 }
             });
             player.sendMessage(CMIChatColor.translate("&a&l计算中..."));
         });
+    }
+
+    private void showCraftPreview(Player player, NetworkInfo info, Block block, AutoCraftingTask task) {
+        task.refreshGUI(45, false);
+        AEMenu menu = task.getMenu();
+        int[] borders = new int[] {45, 46, 48, 49, 50, 52, 53};
+        int acceptSlot = 47;
+        int cancelSlot = 51;
+        for (int slot1 : borders) {
+            menu.replaceExistingItem(slot1, ChestMenuUtils.getBackground());
+            menu.addMenuClickHandler(slot1, ChestMenuUtils.getEmptyClickHandler());
+        }
+        menu.replaceExistingItem(acceptSlot, MenuItems.ACCEPT);
+        menu.addMenuClickHandler(acceptSlot, (p, s, itemStack1, action) -> {
+            if (info.getAutoCraftingSessions().size() >= NetworkInfo.getMaxCraftingSessions()) {
+                player.sendMessage(CMIChatColor.translate(
+                        "&c&l这个网络已经有" + NetworkInfo.getMaxCraftingSessions() + "个合成任务了"));
+                task.dispose();
+                return false;
+            }
+            task.setOwnerPlayer(player.getUniqueId());
+            if (task.start()) {
+                player.sendMessage(CMIChatColor.translate("&a&l成功规划了合成任务"));
+                task.refreshGUI(54);
+            } else {
+                player.sendMessage(CMIChatColor.translate("&c&l网络状态已变化，合成任务未启动"));
+                task.dispose();
+            }
+            return false;
+        });
+        menu.replaceExistingItem(cancelSlot, MenuItems.CANCEL);
+        menu.addMenuClickHandler(cancelSlot, (p, s, itemStack1, action) -> {
+            player.closeInventory();
+            task.dispose();
+            reopenTerminal(player, block);
+            return false;
+        });
+        menu.open(player);
+    }
+
+    private void handleCraftError(Player player, Block block, Throwable e) {
+        if (!player.isOnline()) return;
+        if (e instanceof NoEnoughMaterialsException nee) {
+            player.sendMessage(CMIChatColor.translate("&c&l没有足够的材料:"));
+            for (Map.Entry<ItemStack, Long> entry : nee.getMissingMaterials().entrySet()) {
+                String itemName = ItemUtils.getItemName(entry.getKey());
+                player.sendMessage(CMIChatColor.translate("  &e- &f" + itemName + " &cx " + entry.getValue()));
+            }
+        } else {
+            player.sendMessage(CMIChatColor.translate("&c&l" + e.getMessage()));
+        }
+        reopenTerminal(player, block);
     }
 
     private void reopenTerminal(Player player, Block block) {
@@ -326,11 +401,11 @@ public class MECraftPlanningTerminal extends METerminal {
         // 若同一产物已有可下单配方，则不重复添加一条"缺设备"按钮。
         Set<ItemKey> craftableOutputs = new HashSet<>();
         for (CraftingRecipe recipe : recipes) {
-            craftableOutputs.add(new ItemKey(recipe.getOutput()[0].asOne()));
+            craftableOutputs.add(new ItemKey(recipe.getOutput()[0]));
         }
         for (CraftingRecipe recipe : recipesWithoutDevice) {
             ItemStack output = recipe.getOutput()[0];
-            if (craftableOutputs.contains(new ItemKey(output.asOne()))) continue;
+            if (craftableOutputs.contains(new ItemKey(output))) continue;
             Long stock = storage.get(output);
             entries.add(new RecipeEntry(
                     output,

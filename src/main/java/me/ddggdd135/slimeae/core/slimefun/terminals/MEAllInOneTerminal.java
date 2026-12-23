@@ -542,60 +542,75 @@ public class MEAllInOneTerminal extends METerminal {
                         reopenTerminal(player, block);
                         return;
                     }
-                    AutoCraftingTask task = new AutoCraftingTask(info, recipe, amount);
-                    Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
-                        task.refreshGUI(45, false);
-                        AEMenu menu = task.getMenu();
-                        int[] borders = new int[] {45, 46, 48, 49, 50, 52, 53};
-                        for (int slot : borders) {
-                            menu.replaceExistingItem(slot, ChestMenuUtils.getBackground());
-                            menu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
-                        }
-                        menu.replaceExistingItem(47, MenuItems.ACCEPT);
-                        menu.addMenuClickHandler(47, (p, s, itemStack, action) -> {
-                            if (info.getAutoCraftingSessions().size() >= NetworkInfo.getMaxCraftingSessions()) {
-                                player.sendMessage(CMIChatColor.translate(
-                                        "&c&l这个网络已经有" + NetworkInfo.getMaxCraftingSessions() + "个合成任务了"));
-                                task.dispose();
-                                return false;
-                            }
-                            task.setOwnerPlayer(player.getUniqueId());
-                            if (task.start()) {
-                                player.sendMessage(CMIChatColor.translate("&a&l成功规划了合成任务"));
-                                task.refreshGUI(54);
-                            } else {
-                                player.sendMessage(CMIChatColor.translate("&c&l网络状态已变化，合成任务未启动"));
-                                task.dispose();
-                            }
-                            return false;
-                        });
-                        menu.replaceExistingItem(51, MenuItems.CANCEL);
-                        menu.addMenuClickHandler(51, (p, s, itemStack, action) -> {
-                            player.closeInventory();
-                            task.dispose();
-                            reopenTerminal(player, block);
-                            return false;
-                        });
-                        menu.open(player);
-                    });
+                    AutoCraftingTask.createAsync(
+                            info,
+                            recipe,
+                            amount,
+                            task -> {
+                                if (!player.isOnline()) {
+                                    task.dispose();
+                                    return;
+                                }
+                                showCraftPreview(player, info, block, task);
+                            },
+                            error -> handleCraftError(player, block, error));
                 } catch (NumberFormatException e) {
                     player.sendMessage(CMIChatColor.translate("&c&l无效的数字"));
-                    reopenTerminal(player, block);
-                } catch (NoEnoughMaterialsException e) {
-                    player.sendMessage(CMIChatColor.translate("&c&l没有足够的材料:"));
-                    for (Map.Entry<ItemStack, Long> entry :
-                            e.getMissingMaterials().entrySet()) {
-                        String itemName = ItemUtils.getItemName(entry.getKey());
-                        player.sendMessage(CMIChatColor.translate("  &e- &f" + itemName + " &cx " + entry.getValue()));
-                    }
-                    reopenTerminal(player, block);
-                } catch (Exception e) {
-                    player.sendMessage(CMIChatColor.translate("&c&l" + e.getMessage()));
                     reopenTerminal(player, block);
                 }
             });
             player.sendMessage(CMIChatColor.translate("&a&l计算中..."));
         });
+    }
+
+    private void showCraftPreview(Player player, NetworkInfo info, Block block, AutoCraftingTask task) {
+        task.refreshGUI(45, false);
+        AEMenu menu = task.getMenu();
+        int[] borders = new int[] {45, 46, 48, 49, 50, 52, 53};
+        for (int slot : borders) {
+            menu.replaceExistingItem(slot, ChestMenuUtils.getBackground());
+            menu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
+        }
+        menu.replaceExistingItem(47, MenuItems.ACCEPT);
+        menu.addMenuClickHandler(47, (p, s, itemStack, action) -> {
+            if (info.getAutoCraftingSessions().size() >= NetworkInfo.getMaxCraftingSessions()) {
+                player.sendMessage(CMIChatColor.translate(
+                        "&c&l这个网络已经有" + NetworkInfo.getMaxCraftingSessions() + "个合成任务了"));
+                task.dispose();
+                return false;
+            }
+            task.setOwnerPlayer(player.getUniqueId());
+            if (task.start()) {
+                player.sendMessage(CMIChatColor.translate("&a&l成功规划了合成任务"));
+                task.refreshGUI(54);
+            } else {
+                player.sendMessage(CMIChatColor.translate("&c&l网络状态已变化，合成任务未启动"));
+                task.dispose();
+            }
+            return false;
+        });
+        menu.replaceExistingItem(51, MenuItems.CANCEL);
+        menu.addMenuClickHandler(51, (p, s, itemStack, action) -> {
+            player.closeInventory();
+            task.dispose();
+            reopenTerminal(player, block);
+            return false;
+        });
+        menu.open(player);
+    }
+
+    private void handleCraftError(Player player, Block block, Throwable e) {
+        if (!player.isOnline()) return;
+        if (e instanceof NoEnoughMaterialsException nee) {
+            player.sendMessage(CMIChatColor.translate("&c&l没有足够的材料:"));
+            for (Map.Entry<ItemStack, Long> entry : nee.getMissingMaterials().entrySet()) {
+                String itemName = ItemUtils.getItemName(entry.getKey());
+                player.sendMessage(CMIChatColor.translate("  &e- &f" + itemName + " &cx " + entry.getValue()));
+            }
+        } else {
+            player.sendMessage(CMIChatColor.translate("&c&l" + e.getMessage()));
+        }
+        reopenTerminal(player, block);
     }
 
     private void reopenTerminal(Player player, Block block) {

@@ -19,7 +19,7 @@ import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
 import me.ddggdd135.slimeae.api.items.CreativeItemMap;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.api.items.ItemKey;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.AutoCraftingTask;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
@@ -425,7 +425,7 @@ public class MEAllInOneTerminal extends METerminal {
                 if (meta != null) {
                     List<String> lore = meta.getLore();
                     if (lore == null) lore = new ArrayList<>();
-                    lore.add(CMIChatColor.translate("&4缺少 " + missingDevice + "！"));
+                    lore.add(ColorService.asLegacyString("&4缺少 " + missingDevice + "！"));
                     meta.setLore(lore);
                     template.setItemMeta(meta);
                 }
@@ -465,16 +465,16 @@ public class MEAllInOneTerminal extends METerminal {
                 if (clickAction.isRightClicked()) {
                     if (missingDevice != null) {
                         player.sendMessage(
-                                CMIChatColor.translate("&4缺少 " + missingDevice + "，无法下单！"));
+                                ColorService.component("&4缺少 " + missingDevice + "，无法下单！"));
                         return false;
                     }
                     if (!hasCraftRecipe) {
-                        player.sendMessage(CMIChatColor.translate("&c&l该物品没有可用的自动合成配方"));
+                        player.sendMessage(ColorService.component("&c&l该物品没有可用的自动合成配方"));
                         return false;
                     }
                     CraftingRecipe recipe = info.getRecipeFor(display);
                     if (recipe == null) {
-                        player.sendMessage(CMIChatColor.translate("&c&l该物品没有可用的自动合成配方"));
+                        player.sendMessage(ColorService.component("&c&l该物品没有可用的自动合成配方"));
                         return false;
                     }
                     triggerCraftPlanning(player, recipe, info, block);
@@ -525,7 +525,7 @@ public class MEAllInOneTerminal extends METerminal {
 
     private void triggerCraftPlanning(Player player, CraftingRecipe recipe, NetworkInfo info, Block block) {
         player.closeInventory();
-        player.sendMessage(CMIChatColor.translate("&e输入合成数量 &7(输入cancel取消)"));
+        player.sendMessage(ColorService.component("&e输入合成数量 &7(输入cancel取消)"));
         ChatUtils.awaitInput(player, msg -> {
             if (!SlimeAEPlugin.getNetworkData().AllNetworkData.contains(info)) return;
             Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
@@ -533,12 +533,12 @@ public class MEAllInOneTerminal extends METerminal {
                     int amount = Integer.parseInt(msg);
                     if (amount > NetworkInfo.getMaxCraftingAmount()) {
                         player.sendMessage(
-                                CMIChatColor.translate("&c&l一次最多只能合成" + NetworkInfo.getMaxCraftingAmount() + "个物品"));
+                                ColorService.component("&c&l一次最多只能合成" + NetworkInfo.getMaxCraftingAmount() + "个物品"));
                         reopenTerminal(player, block);
                         return;
                     }
                     if (amount <= 0) {
-                        player.sendMessage(CMIChatColor.translate("&c&l请输入大于0的数字"));
+                        player.sendMessage(ColorService.component("&c&l请输入大于0的数字"));
                         reopenTerminal(player, block);
                         return;
                     }
@@ -555,11 +555,11 @@ public class MEAllInOneTerminal extends METerminal {
                             },
                             error -> handleCraftError(player, block, error));
                 } catch (NumberFormatException e) {
-                    player.sendMessage(CMIChatColor.translate("&c&l无效的数字"));
+                    player.sendMessage(ColorService.component("&c&l无效的数字"));
                     reopenTerminal(player, block);
                 }
             });
-            player.sendMessage(CMIChatColor.translate("&a&l计算中..."));
+            player.sendMessage(ColorService.component("&a&l计算中..."));
         });
     }
 
@@ -574,17 +574,17 @@ public class MEAllInOneTerminal extends METerminal {
         menu.replaceExistingItem(47, MenuItems.ACCEPT);
         menu.addMenuClickHandler(47, (p, s, itemStack, action) -> {
             if (info.getAutoCraftingSessions().size() >= NetworkInfo.getMaxCraftingSessions()) {
-                player.sendMessage(CMIChatColor.translate(
+                player.sendMessage(ColorService.component(
                         "&c&l这个网络已经有" + NetworkInfo.getMaxCraftingSessions() + "个合成任务了"));
                 task.dispose();
                 return false;
             }
             task.setOwnerPlayer(player.getUniqueId());
             if (task.start()) {
-                player.sendMessage(CMIChatColor.translate("&a&l成功规划了合成任务"));
+                player.sendMessage(ColorService.component("&a&l成功规划了合成任务"));
                 task.refreshGUI(54);
             } else {
-                player.sendMessage(CMIChatColor.translate("&c&l网络状态已变化，合成任务未启动"));
+                player.sendMessage(ColorService.component("&c&l网络状态已变化，合成任务未启动"));
                 task.dispose();
             }
             return false;
@@ -602,13 +602,13 @@ public class MEAllInOneTerminal extends METerminal {
     private void handleCraftError(Player player, Block block, Throwable e) {
         if (!player.isOnline()) return;
         if (e instanceof NoEnoughMaterialsException nee) {
-            player.sendMessage(CMIChatColor.translate("&c&l没有足够的材料:"));
+            player.sendMessage(ColorService.component("&c&l没有足够的材料:"));
             for (Map.Entry<ItemStack, Long> entry : nee.getMissingMaterials().entrySet()) {
                 String itemName = ItemUtils.getItemName(entry.getKey());
-                player.sendMessage(CMIChatColor.translate("  &e- &f" + itemName + " &cx " + entry.getValue()));
+                player.sendMessage(ColorService.component("  &e- &f" + itemName + " &cx " + entry.getValue()));
             }
         } else {
-            player.sendMessage(CMIChatColor.translate("&c&l" + e.getMessage()));
+            player.sendMessage(ColorService.component("&c&l" + e.getMessage()));
         }
         reopenTerminal(player, block);
     }

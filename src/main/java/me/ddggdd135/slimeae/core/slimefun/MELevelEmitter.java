@@ -17,7 +17,7 @@ import me.ddggdd135.slimeae.libs.gugulib.api.abstracts.TickingBlock;
 import me.ddggdd135.slimeae.libs.gugulib.api.interfaces.InventoryBlock;
 import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
 import me.ddggdd135.slimeae.api.items.ItemKey;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.abstracts.MEBus;
 import me.ddggdd135.slimeae.api.blockdata.MELevelEmitterData;
@@ -119,13 +119,13 @@ public class MELevelEmitter extends TickingBlock implements IMEObject, Inventory
                 try {
                     long amount = Long.parseLong(msg);
                     if (amount <= 0) {
-                        player.sendMessage(CMIChatColor.translate("&c&l请输入大于0的数字"));
+                        player.sendMessage(ColorService.component("&c&l请输入大于0的数字"));
                         return;
                     }
 
                     setAmount(block.getLocation(), amount);
                 } catch (NumberFormatException e) {
-                    player.sendMessage(CMIChatColor.translate("&c&l无效的数字"));
+                    player.sendMessage(ColorService.component("&c&l无效的数字"));
                 }
 
                 updateGUI(block);

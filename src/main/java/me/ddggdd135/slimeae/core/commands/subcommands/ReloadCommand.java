@@ -3,7 +3,7 @@ package me.ddggdd135.slimeae.core.commands.subcommands;
 import java.util.List;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.SubCommand;
 import org.bukkit.command.Command;
@@ -32,12 +32,12 @@ public class ReloadCommand extends SubCommand {
     public boolean onCommand(
             @Nonnull CommandSender commandSender, @Nonnull Command command, @Nonnull String s, @Nonnull String[] args) {
         if (!commandSender.hasPermission("slimeae.reload")) {
-            commandSender.sendMessage(CMIChatColor.translate("&a你没有权限使用这个命令"));
+            commandSender.sendMessage(ColorService.component("&a你没有权限使用这个命令"));
             return false;
         }
 
         SlimeAEPlugin.getInstance().reloadConfig0();
-        commandSender.sendMessage(CMIChatColor.translate("&e成功重新加载了配置文件"));
+        commandSender.sendMessage(ColorService.component("&e成功重新加载了配置文件"));
 
         return false;
     }

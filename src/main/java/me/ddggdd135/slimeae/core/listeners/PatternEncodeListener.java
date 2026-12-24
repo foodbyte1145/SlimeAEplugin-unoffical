@@ -9,7 +9,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import org.bukkit.Location;
@@ -58,10 +58,10 @@ public class PatternEncodeListener implements Listener {
         ItemMeta meta = item.getItemMeta();
         if (meta == null) return;
 
-        meta.setDisplayName(CMIChatColor.translate("&e&l编码模式.."));
+        meta.setDisplayName(ColorService.asLegacyString("&e&l编码模式.."));
         List<String> lore = meta.getLore();
         if (lore == null) lore = new ArrayList<>();
-        lore.add(CMIChatColor.translate("&7- 点击退出"));
+        lore.add(ColorService.asLegacyString("&7- 点击退出"));
         meta.setLore(lore);
         meta.getPersistentDataContainer().set(EXIT_KEY, PersistentDataType.BOOLEAN, true);
         item.setItemMeta(meta);

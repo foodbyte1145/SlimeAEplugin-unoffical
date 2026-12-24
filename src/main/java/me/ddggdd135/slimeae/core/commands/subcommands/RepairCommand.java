@@ -3,7 +3,7 @@ package me.ddggdd135.slimeae.core.commands.subcommands;
 import java.util.List;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.SubCommand;
 import me.ddggdd135.slimeae.api.database.v3.RepairTask;
@@ -33,7 +33,7 @@ public class RepairCommand extends SubCommand {
     public boolean onCommand(
             @Nonnull CommandSender sender, @Nonnull Command command, @Nonnull String s, @Nonnull String[] args) {
         if (!sender.hasPermission("slimeae.admin")) {
-            sender.sendMessage(CMIChatColor.translate("&c你没有权限使用这个命令"));
+            sender.sendMessage(ColorService.component("&c你没有权限使用这个命令"));
             return false;
         }
         int level = 4;
@@ -48,15 +48,15 @@ public class RepairCommand extends SubCommand {
                 dryRun = true;
             }
         }
-        sender.sendMessage(CMIChatColor.translate("&e开始修复检查 (level=" + level + ", dry-run=" + dryRun + ")..."));
+        sender.sendMessage(ColorService.component("&e开始修复检查 (level=" + level + ", dry-run=" + dryRun + ")..."));
         var mgr = SlimeAEPlugin.getV3DatabaseManager();
         RepairTask task = new RepairTask(
                 mgr.getConnectionManager(), mgr.getSchemaManager().getDDL(), level, dryRun);
         List<String> report = task.run();
         for (String line : report) {
-            sender.sendMessage(CMIChatColor.translate("&7" + line));
+            sender.sendMessage(ColorService.component("&7" + line));
         }
-        sender.sendMessage(CMIChatColor.translate("&a修复检查完成"));
+        sender.sendMessage(ColorService.component("&a修复检查完成"));
         return true;
     }
 

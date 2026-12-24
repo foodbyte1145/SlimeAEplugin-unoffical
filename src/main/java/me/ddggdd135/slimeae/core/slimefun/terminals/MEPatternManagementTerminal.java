@@ -20,7 +20,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
 import me.ddggdd135.slimeae.core.NetworkInfo;
@@ -144,7 +144,7 @@ public class MEPatternManagementTerminal extends METerminal {
 
         if (!filter.isEmpty()) {
             allPatterns.removeIf(entry -> {
-                String name = CMIChatColor.stripColor(ItemUtils.getItemName(entry.outputDisplay));
+                String name = ColorService.stripColor(ItemUtils.getItemName(entry.outputDisplay));
                 return name == null || !name.toLowerCase(Locale.ROOT).contains(filter);
             });
         }
@@ -251,8 +251,8 @@ public class MEPatternManagementTerminal extends METerminal {
             }
         }
         result.sort((a, b) -> {
-            String na = CMIChatColor.stripColor(ItemUtils.getItemName(a.outputDisplay));
-            String nb = CMIChatColor.stripColor(ItemUtils.getItemName(b.outputDisplay));
+            String na = ColorService.stripColor(ItemUtils.getItemName(a.outputDisplay));
+            String nb = ColorService.stripColor(ItemUtils.getItemName(b.outputDisplay));
             if (na == null) na = "";
             if (nb == null) nb = "";
             return na.compareToIgnoreCase(nb);
@@ -285,10 +285,10 @@ public class MEPatternManagementTerminal extends METerminal {
         if (lore == null) lore = new ArrayList<>();
         lore.add("");
         if (entry.recipe == null) {
-            lore.add(CMIChatColor.translate("&c该样板已废弃，无法用于自动合成"));
+            lore.add(ColorService.asLegacyString("&c该样板已废弃，无法用于自动合成"));
         }
-        lore.add(CMIChatColor.translate("&7样板位置: &f" + formatLocation(entry.holderLocation)));
-        lore.add(CMIChatColor.translate("&e点击取出样板"));
+        lore.add(ColorService.asLegacyString("&7样板位置: &f" + formatLocation(entry.holderLocation)));
+        lore.add(ColorService.asLegacyString("&e点击取出样板"));
         display.setLore(lore);
         return display;
     }
@@ -311,18 +311,18 @@ public class MEPatternManagementTerminal extends METerminal {
                     || ItemUtils.getSlimefunItemFast(patternItem, Pattern.class) == null) {
                 // 展示条目构建后样板可能已被移除，接口槽位此时是 _AE_MN_PATTERN_ 占位玻璃：
                 // 不能把占位物品 clone 给玩家，必须按"已移除"拦截（与 collectPatterns 的过滤判定一致）
-                player.sendMessage(CMIChatColor.translate("&c该样板已被移除"));
+                player.sendMessage(ColorService.component("&c该样板已被移除"));
                 return false;
             }
 
             if (!player.getInventory().addItem(patternItem.clone()).isEmpty()) {
-                player.sendMessage(CMIChatColor.translate("&c背包已满"));
+                player.sendMessage(ColorService.component("&c背包已满"));
                 return false;
             }
 
             holderMenu.replaceExistingItem(entry.slotInHolder, MenuItems.PATTERN);
             info.setNeedsRecipeUpdate(true);
-            player.sendMessage(CMIChatColor.translate("&a成功取出样板"));
+            player.sendMessage(ColorService.component("&a成功取出样板"));
             return false;
         };
     }
@@ -396,7 +396,7 @@ public class MEPatternManagementTerminal extends METerminal {
             if (clickAction.isShiftClicked() && !clickAction.isRightClicked()) {
                 checkResults.remove(loc);
                 updateGui(block);
-                player.sendMessage(CMIChatColor.translate("&a已取消结果展示"));
+                player.sendMessage(ColorService.component("&a已取消结果展示"));
                 return false;
             }
 
@@ -406,22 +406,22 @@ public class MEPatternManagementTerminal extends METerminal {
             if (clickAction.isRightClicked()) {
                 // 右键：检查无效（无法下单）样板，独立冷却
                 if (!tryConsumeCooldown(player, invalidCooldowns)) {
-                    player.sendMessage(CMIChatColor.translate("&c冷却中..."));
+                    player.sendMessage(ColorService.component("&c冷却中..."));
                     return false;
                 }
                 Set<String> keys = checkInvalidPatterns(info);
                 checkResults.put(loc, keys);
-                player.sendMessage(CMIChatColor.translate(
+                player.sendMessage(ColorService.component(
                         "&a检查完成，发现 &e" + keys.size() + " &a个无效样板"));
             } else {
                 // 左键：检查产物重复样板，独立冷却
                 if (!tryConsumeCooldown(player, duplicateCooldowns)) {
-                    player.sendMessage(CMIChatColor.translate("&c冷却中..."));
+                    player.sendMessage(ColorService.component("&c冷却中..."));
                     return false;
                 }
                 Set<String> keys = checkDuplicatePatterns(info);
                 checkResults.put(loc, keys);
-                player.sendMessage(CMIChatColor.translate(
+                player.sendMessage(ColorService.component(
                         "&a检查完成，发现 &e" + keys.size() + " &a个重复样板"));
             }
             setPage(block, 0);

@@ -3,7 +3,7 @@ package me.ddggdd135.slimeae.core.commands.subcommands;
 import java.util.List;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.api.SubCommand;
 import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
 import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
@@ -39,31 +39,30 @@ public class UuidCommand extends SubCommand {
     public boolean onCommand(
             @Nonnull CommandSender commandSender, @Nonnull Command command, @Nonnull String s, @Nonnull String[] args) {
         if (!commandSender.hasPermission("slimeae.uuid")) {
-            commandSender.sendMessage(CMIChatColor.translate("&a你没有权限使用这个命令"));
+            commandSender.sendMessage(ColorService.component("&a你没有权限使用这个命令"));
             return false;
         }
 
         if (!(commandSender instanceof Player player)) {
-            commandSender.sendMessage(CMIChatColor.translate("&e只能由玩家运行这个命令"));
+            commandSender.sendMessage(ColorService.component("&e只能由玩家运行这个命令"));
             return false;
         } else {
             ItemStack itemStack = player.getInventory().getItemInMainHand();
             if (itemStack.getType().isAir()) {
-                commandSender.sendMessage(CMIChatColor.translate("&e你是要获取空气吗？"));
+                commandSender.sendMessage(ColorService.component("&e你是要获取空气吗？"));
                 return false;
             }
 
             MEStorageCellCache data = MEItemStorageCell.getStorage(itemStack);
             if (data == null) {
-                commandSender.sendMessage(CMIChatColor.translate("&e你确定你拿着存储元件？"));
+                commandSender.sendMessage(ColorService.component("&e你确定你拿着存储元件？"));
                 return false;
             }
 
-            TextComponent textComponent = Component.text(
-                            CMIChatColor.translate("&eUUID: " + data.getUuid().toString()))
+            Component textComponent = ColorService.component("&eUUID: " + data.getUuid().toString())
                     .clickEvent(ClickEvent.clickEvent(
                             ClickEvent.Action.COPY_TO_CLIPBOARD, data.getUuid().toString()))
-                    .hoverEvent(HoverEvent.showText(Component.text(CMIChatColor.translate("&e点击复制"))));
+                    .hoverEvent(HoverEvent.showText(ColorService.component("&e点击复制")));
             commandSender.sendMessage(textComponent);
         }
 

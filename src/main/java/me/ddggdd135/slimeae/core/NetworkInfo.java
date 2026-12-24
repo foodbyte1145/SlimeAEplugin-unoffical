@@ -11,7 +11,7 @@ import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
 import me.ddggdd135.slimeae.api.items.ItemKey;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.ConcurrentHashSet;
 import me.ddggdd135.slimeae.api.autocraft.AutoCraftingTask;
@@ -724,13 +724,13 @@ public class NetworkInfo implements IDisposable {
             lore.add("");
             lore.add("&e点击查看");
             lore.add("&eshift+左键以提高该任务优先级");
-            itemStack.setLore(CMIChatColor.translate(lore));
+            itemStack.setLore(ColorService.asLegacyString(lore));
 
             autoCraftingMenu.replaceExistingItem(i, itemStack);
             autoCraftingMenu.addMenuClickHandler(i, (player, i1, itemStack1, clickAction) -> {
                 if (clickAction.isShiftClicked() && !clickAction.isRightClicked()) {
                     if (getOrderedAutoCraftingTasks().indexOf(task) <= 0) {
-                        player.sendMessage(CMIChatColor.translate("&e该任务已处于最高优先级"));
+                        player.sendMessage(ColorService.component("&e该任务已处于最高优先级"));
                         return false;
                     }
                     // 立即交换队列中的位置用于展示；任务的实际重启延迟到 10 秒无操作后统一执行

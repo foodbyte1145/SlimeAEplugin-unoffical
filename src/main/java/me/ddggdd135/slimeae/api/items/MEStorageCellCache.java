@@ -9,7 +9,7 @@ import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.items.ItemStackCache;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import de.tr7zw.changeme.nbtapi.NBT;
 import de.tr7zw.changeme.nbtapi.NBTType;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
@@ -32,7 +32,7 @@ public class MEStorageCellCache implements IStorage {
     /** 超出 CUSTOM 模板上限时显示在元件 lore 最上行的修复提示。 */
     public static final String OVERSIZE_LORE =
             "&c该元件存储数据过大，请联系管理手持该元件运行/ae clean customdata以修复！";
-    private static final String OVERSIZE_LORE_PLAIN = CMIChatColor.stripColor(OVERSIZE_LORE);
+    private static final String OVERSIZE_LORE_PLAIN = ColorService.stripColor(OVERSIZE_LORE);
     private final ReentrantReadWriteLock rwLock = new ReentrantReadWriteLock();
     private final MEStorageCellStorageData storageData;
     private final MEStorageCellFilterData filterData;
@@ -125,8 +125,8 @@ public class MEStorageCellCache implements IStorage {
         ItemMeta meta = itemStack.getItemMeta();
         if (meta == null) return false;
         List<String> lore = meta.getLore() == null ? new ArrayList<>() : new ArrayList<>(meta.getLore());
-        if (!lore.isEmpty() && CMIChatColor.stripColor(lore.get(0)).contains(OVERSIZE_LORE_PLAIN)) return false;
-        lore.add(0, CMIChatColor.translate(OVERSIZE_LORE));
+        if (!lore.isEmpty() && ColorService.stripColor(lore.get(0)).contains(OVERSIZE_LORE_PLAIN)) return false;
+        lore.add(0, ColorService.asLegacyString(OVERSIZE_LORE));
         meta.setLore(lore);
         itemStack.setItemMeta(meta);
         return true;
@@ -137,7 +137,7 @@ public class MEStorageCellCache implements IStorage {
         ItemMeta meta = itemStack.getItemMeta();
         if (meta == null || !meta.hasLore()) return false;
         List<String> lore = new ArrayList<>(meta.getLore());
-        if (lore.removeIf(line -> CMIChatColor.stripColor(line).contains(OVERSIZE_LORE_PLAIN))) {
+        if (lore.removeIf(line -> ColorService.stripColor(line).contains(OVERSIZE_LORE_PLAIN))) {
             meta.setLore(lore.isEmpty() ? null : lore);
             itemStack.setItemMeta(meta);
             return true;

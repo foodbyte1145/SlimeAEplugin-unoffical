@@ -25,7 +25,7 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.libs.gugulib.api.abstracts.TickingBlock;
 import me.ddggdd135.slimeae.libs.gugulib.api.interfaces.InventoryBlock;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.interfaces.IMEObject;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
@@ -145,7 +145,7 @@ public class QuantumIOPort extends TickingBlock implements IMEObject, InventoryB
                 return false;
             }
             player.closeInventory();
-            player.sendMessage(CMIChatColor.translate("&e请输入要过滤的物品名称(输入cancel取消)"));
+            player.sendMessage(ColorService.component("&e请输入要过滤的物品名称(输入cancel取消)"));
             ChatUtils.awaitInput(player, msg -> Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
                 if (!menuExists(block)) return;
                 if (msg == null || msg.equalsIgnoreCase("cancel")) {
@@ -246,12 +246,12 @@ public class QuantumIOPort extends TickingBlock implements IMEObject, InventoryB
         String filter = getFilter(block).toLowerCase(Locale.ROOT);
         if (!filter.isEmpty()) {
             entries.removeIf(entry -> {
-                String name = CMIChatColor.stripColor(ItemUtils.getItemName(entry.itemKey.getItemStack()));
+                String name = ColorService.stripColor(ItemUtils.getItemName(entry.itemKey.getItemStack()));
                 return name == null || !name.toLowerCase(Locale.ROOT).contains(filter);
             });
         }
         entries.sort(Comparator.comparing(
-                (CellEntry e) -> CMIChatColor.stripColor(ItemUtils.getItemName(e.itemKey.getItemStack()))));
+                (CellEntry e) -> ColorService.stripColor(ItemUtils.getItemName(e.itemKey.getItemStack()))));
 
         // 预计算重复物品集合（同一物品存在于多个磁盘），避免逐条 O(n²) 扫描
         Set<ItemKey> seen = new HashSet<>();
@@ -325,15 +325,15 @@ public class QuantumIOPort extends TickingBlock implements IMEObject, InventoryB
         if (meta == null) return display;
 
         List<String> lore = new ArrayList<>();
-        if (selected) lore.add(CMIChatColor.translate("&e已选中"));
+        if (selected) lore.add(ColorService.asLegacyString("&e已选中"));
         lore.add("");
-        lore.add(CMIChatColor.translate("&7磁盘内数量: &f" + entry.amount));
+        lore.add(ColorService.asLegacyString("&7磁盘内数量: &f" + entry.amount));
         // 同一种物品存在于多个磁盘时，标注磁盘 UUID 以区分不同堆
         if (duplicated.contains(entry.itemKey)) {
-            lore.add(CMIChatColor.translate("&7磁盘UUID: &f" + entry.diskUuid));
+            lore.add(ColorService.asLegacyString("&7磁盘UUID: &f" + entry.diskUuid));
         }
         lore.add("");
-        lore.add(CMIChatColor.translate("&e点击选中"));
+        lore.add(ColorService.asLegacyString("&e点击选中"));
         meta.setLore(lore);
         display.setItemMeta(meta);
         return display;
@@ -346,7 +346,7 @@ public class QuantumIOPort extends TickingBlock implements IMEObject, InventoryB
     private void handleOperateClick(Player player, Block block, ClickAction action) {
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
         if (info == null) {
-            player.sendMessage(CMIChatColor.translate("&c该机器未接入网络"));
+            player.sendMessage(ColorService.component("&c该机器未接入网络"));
             return;
         }
         BlockMenu menu = StorageCacheUtils.getMenu(block.getLocation());
@@ -363,7 +363,7 @@ public class QuantumIOPort extends TickingBlock implements IMEObject, InventoryB
         if (action.isRightClicked()) {
             setAmount(block, 0);
             menu.replaceExistingItem(OPERATE_SLOT, createOperateItem(block));
-            player.sendMessage(CMIChatColor.translate("&a已清除设定数量"));
+            player.sendMessage(ColorService.component("&a已清除设定数量"));
             return;
         }
         fillQuantumFromDisk(player, block, menu, info);
@@ -373,23 +373,23 @@ public class QuantumIOPort extends TickingBlock implements IMEObject, InventoryB
     private void fillQuantumFromDisk(Player player, Block block, BlockMenu menu, NetworkInfo info) {
         String selectedId = getSelected(block);
         if (selectedId.isEmpty()) {
-            player.sendMessage(CMIChatColor.translate("&c请先点击一个物品选中"));
+            player.sendMessage(ColorService.component("&c请先点击一个物品选中"));
             return;
         }
         CellEntry entry = findEntry(info, selectedId);
         if (entry == null) {
-            player.sendMessage(CMIChatColor.translate("&c选中的物品已不存在"));
+            player.sendMessage(ColorService.component("&c选中的物品已不存在"));
             return;
         }
 
         ItemStack quantum = menu.getItemInSlot(INPUT_SLOT);
         if (!isQuantumStorage(quantum)) {
-            player.sendMessage(CMIChatColor.translate("&c请在输入槽放置量子储存"));
+            player.sendMessage(ColorService.component("&c请在输入槽放置量子储存"));
             return;
         }
         ItemStack output = menu.getItemInSlot(OUTPUT_SLOT);
         if (output != null && !output.getType().isAir()) {
-            player.sendMessage(CMIChatColor.translate("&c输出槽已满，请先取走量子储存"));
+            player.sendMessage(ColorService.component("&c输出槽已满，请先取走量子储存"));
             return;
         }
 
@@ -397,12 +397,12 @@ public class QuantumIOPort extends TickingBlock implements IMEObject, InventoryB
         ItemStack working = quantum.asOne();
         QuantumCache cache = QuantumUtils.getOrCreateQuantumCache(working);
         if (cache == null) {
-            player.sendMessage(CMIChatColor.translate("&c量子储存数据异常"));
+            player.sendMessage(ColorService.component("&c量子储存数据异常"));
             return;
         }
         ItemStack stored = cache.getItemStack();
         if (stored != null && !stored.getType().isAir() && !stored.isSimilar(entry.itemKey.getItemStack())) {
-            player.sendMessage(CMIChatColor.translate("&c量子储存内已有其他物品"));
+            player.sendMessage(ColorService.component("&c量子储存内已有其他物品"));
             return;
         }
 
@@ -410,7 +410,7 @@ public class QuantumIOPort extends TickingBlock implements IMEObject, InventoryB
         long current = QuantumCacheUtils.getAmount(cache);
         long space = Math.max(0L, limit - current);
         if (space <= 0) {
-            player.sendMessage(CMIChatColor.translate("&c量子储存已满"));
+            player.sendMessage(ColorService.component("&c量子储存已满"));
             return;
         }
         long configured = getAmount(block);
@@ -420,7 +420,7 @@ public class QuantumIOPort extends TickingBlock implements IMEObject, InventoryB
                 new me.ddggdd135.slimeae.api.items.ItemRequest(entry.itemKey, want));
         long filled = taken.getStorageUnsafe().getOrDefault(entry.itemKey, 0L);
         if (filled <= 0) {
-            player.sendMessage(CMIChatColor.translate("&c磁盘内该物品不足"));
+            player.sendMessage(ColorService.component("&c磁盘内该物品不足"));
             return;
         }
         if (stored == null || stored.getType().isAir()) {
@@ -444,25 +444,25 @@ public class QuantumIOPort extends TickingBlock implements IMEObject, InventoryB
     private void exportQuantumToNetwork(Player player, Block block, BlockMenu menu, NetworkInfo info) {
         ItemStack quantum = menu.getItemInSlot(INPUT_SLOT);
         if (!isQuantumStorage(quantum)) {
-            player.sendMessage(CMIChatColor.translate("&c请在输入槽放置量子储存"));
+            player.sendMessage(ColorService.component("&c请在输入槽放置量子储存"));
             return;
         }
         ItemStack output = menu.getItemInSlot(OUTPUT_SLOT);
         if (output != null && !output.getType().isAir()) {
-            player.sendMessage(CMIChatColor.translate("&c输出槽已满，请先取走量子储存"));
+            player.sendMessage(ColorService.component("&c输出槽已满，请先取走量子储存"));
             return;
         }
         // 只取一个量子储存参与操作
         ItemStack working = quantum.asOne();
         QuantumCache cache = QuantumUtils.getOrCreateQuantumCache(working);
         if (cache == null) {
-            player.sendMessage(CMIChatColor.translate("&c量子储存数据异常"));
+            player.sendMessage(ColorService.component("&c量子储存数据异常"));
             return;
         }
         ItemStack stored = cache.getItemStack();
         long amount = QuantumCacheUtils.getAmount(cache);
         if (stored == null || stored.getType().isAir() || amount <= 0) {
-            player.sendMessage(CMIChatColor.translate("&c量子储存内没有物品"));
+            player.sendMessage(ColorService.component("&c量子储存内没有物品"));
             return;
         }
 
@@ -482,14 +482,14 @@ public class QuantumIOPort extends TickingBlock implements IMEObject, InventoryB
             menu.replaceExistingItem(INPUT_SLOT, outputLeftover);
         }
         menu.markDirty();
-        player.sendMessage(CMIChatColor.translate("&a已向AE网络退回 &f" + pushed + " &a个物品"));
+        player.sendMessage(ColorService.component("&a已向AE网络退回 &f" + pushed + " &a个物品"));
         updateGui(block);
     }
 
     /** shift+左键：类似搜索样式询问装填数量，结果写入 40 按钮 lore。 */
     private void askAmount(Player player, Block block) {
         player.closeInventory();
-        player.sendMessage(CMIChatColor.translate("&e请输入本次装填数量 &7(输入cancel取消)"));
+        player.sendMessage(ColorService.component("&e请输入本次装填数量 &7(输入cancel取消)"));
         ChatUtils.awaitInput(player, msg -> Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
             if (!menuExists(block)) return;
             if (msg == null || msg.equalsIgnoreCase("cancel")) {
@@ -499,13 +499,13 @@ public class QuantumIOPort extends TickingBlock implements IMEObject, InventoryB
             try {
                 long value = Long.parseLong(msg.trim());
                 if (value <= 0) {
-                    player.sendMessage(CMIChatColor.translate("&c请输入大于0的数字"));
+                    player.sendMessage(ColorService.component("&c请输入大于0的数字"));
                 } else {
                     setAmount(block, value);
-                    player.sendMessage(CMIChatColor.translate("&a已设定数量: &f" + value));
+                    player.sendMessage(ColorService.component("&a已设定数量: &f" + value));
                 }
             } catch (NumberFormatException e) {
-                player.sendMessage(CMIChatColor.translate("&c无效的数字"));
+                player.sendMessage(ColorService.component("&c无效的数字"));
             }
             reopenMenu(player, block);
         }));
@@ -553,11 +553,11 @@ public class QuantumIOPort extends TickingBlock implements IMEObject, InventoryB
             List<String> lore = new ArrayList<>();
             long amount = getAmount(block);
             if (amount > 0) {
-                lore.add(CMIChatColor.translate("&b已设定数量：" + amount));
+                lore.add(ColorService.asLegacyString("&b已设定数量：" + amount));
             } else {
-                lore.add(CMIChatColor.translate("&7未设定数量 (默认装满)"));
+                lore.add(ColorService.asLegacyString("&7未设定数量 (默认装满)"));
             }
-            for (String line : GUIDE_LORE.split("\n")) lore.add(CMIChatColor.translate(line));
+            for (String line : GUIDE_LORE.split("\n")) lore.add(ColorService.asLegacyString(line));
             meta.setLore(lore);
             item.setItemMeta(meta);
         }
@@ -569,7 +569,7 @@ public class QuantumIOPort extends TickingBlock implements IMEObject, InventoryB
         ItemMeta meta = item.getItemMeta();
         if (meta != null) {
             List<String> lore = new ArrayList<>();
-            for (String line : GUIDE_LORE.split("\n")) lore.add(CMIChatColor.translate(line));
+            for (String line : GUIDE_LORE.split("\n")) lore.add(ColorService.asLegacyString(line));
             meta.setLore(lore);
             item.setItemMeta(meta);
         }

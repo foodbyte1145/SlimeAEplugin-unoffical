@@ -3,7 +3,7 @@ package me.ddggdd135.slimeae.core.commands.subcommands;
 import java.util.List;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.SubCommand;
 import org.bukkit.command.Command;
@@ -32,16 +32,16 @@ public class MigrateCommand extends SubCommand {
     public boolean onCommand(
             @Nonnull CommandSender sender, @Nonnull Command command, @Nonnull String s, @Nonnull String[] args) {
         if (!sender.hasPermission("slimeae.admin")) {
-            sender.sendMessage(CMIChatColor.translate("&c你没有权限使用这个命令"));
+            sender.sendMessage(ColorService.component("&c你没有权限使用这个命令"));
             return false;
         }
-        sender.sendMessage(CMIChatColor.translate("&e开始执行v2→v3迁移..."));
+        sender.sendMessage(ColorService.component("&e开始执行v2→v3迁移..."));
         try {
             SlimeAEPlugin.getV3DatabaseManager().getMigration().migrate();
             SlimeAEPlugin.getV3DatabaseManager().getSchemaManager().markSchemaVersion3();
-            sender.sendMessage(CMIChatColor.translate("&a迁移完成!"));
+            sender.sendMessage(ColorService.component("&a迁移完成!"));
         } catch (Exception e) {
-            sender.sendMessage(CMIChatColor.translate("&c迁移失败: " + e.getMessage()));
+            sender.sendMessage(ColorService.component("&c迁移失败: " + e.getMessage()));
         }
         return true;
     }

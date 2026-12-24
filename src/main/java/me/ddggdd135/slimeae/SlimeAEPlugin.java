@@ -5,7 +5,7 @@ import java.util.logging.Level;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.libs.gugulib.GuguLibSupport;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.api.abstracts.MEChainedBus;
 import me.ddggdd135.slimeae.api.database.v3.CraftTaskPersistence;
 import me.ddggdd135.slimeae.api.database.v3.StorageConfig;
@@ -107,7 +107,7 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
 
         Bukkit.getConsoleSender().sendMessage("############################################");
         Bukkit.getConsoleSender()
-                .sendMessage(CMIChatColor.translate("               &aSlime&dAE &f- &a粘液&dAE              "));
+                .sendMessage(ColorService.component("               &aSlime&dAE &f- &a粘液&dAE              "));
         Bukkit.getConsoleSender().sendMessage(" 作者: JWJUN233233 测试: Zombie_2333,balugaq");
         Bukkit.getConsoleSender().sendMessage("############################################");
 

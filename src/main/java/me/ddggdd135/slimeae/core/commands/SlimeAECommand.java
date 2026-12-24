@@ -3,7 +3,7 @@ package me.ddggdd135.slimeae.core.commands;
 import java.util.*;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.api.SubCommand;
 import me.ddggdd135.slimeae.core.commands.subcommands.HelpCommand;
 import org.bukkit.command.Command;
@@ -44,7 +44,7 @@ public class SlimeAECommand implements TabExecutor {
 
         SubCommand subCommand = getSubCommand(args[0]);
         if (subCommand == null) {
-            commandSender.sendMessage(CMIChatColor.translate("&a找不到命令" + args[0]));
+            commandSender.sendMessage(ColorService.component("&a找不到命令" + args[0]));
             return false;
         }
 

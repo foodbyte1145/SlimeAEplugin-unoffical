@@ -8,7 +8,7 @@ import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.ArrayList;
 import java.util.List;
 import javax.annotation.Nonnull;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
 import me.ddggdd135.slimeae.core.NetworkInfo;
@@ -57,7 +57,7 @@ public final class PatternAutoLoader {
         List<FreeSlot> free = info == null ? new ArrayList<>() : collectFreeSlots(info);
 
         if (free.isEmpty()) {
-            player.sendMessage(CMIChatColor.translate("&c可用槽位不足！"));
+            player.sendMessage(ColorService.component("&c可用槽位不足！"));
             return false;
         }
 
@@ -66,7 +66,7 @@ public final class PatternAutoLoader {
         info.setNeedsRecipeUpdate(true);
 
         int remaining = free.size() - 1;
-        player.sendMessage(CMIChatColor.translate(
+        player.sendMessage(ColorService.component(
                 "&e产物为 " + outputName(recipe) + " &e的样板已载入&f，&a剩余空槽 " + remaining));
         return true;
     }

@@ -23,7 +23,7 @@ import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
 import me.ddggdd135.slimeae.api.items.ItemKey;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import de.tr7zw.changeme.nbtapi.NBT;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.events.AutoCraftingTaskDisposingEvent;
@@ -1199,7 +1199,7 @@ public class AutoCraftingTask implements IDisposable {
             lore.add("&a计划合成 &e" + item.getAmount() + "&a次");
             if (item.getRunning() + item.getVirtualRunning() != 0)
                 lore.add("&a合成中 &e" + (item.getRunning() + item.getVirtualRunning()));
-            meta.setLore(CMIChatColor.translate(lore));
+            meta.setLore(ColorService.asLegacyString(lore));
             itemStack.setItemMeta(meta);
             NBT.modify(itemStack, x -> {
                 x.setBoolean(CRAFTING_KEY, true);
@@ -1222,7 +1222,7 @@ public class AutoCraftingTask implements IDisposable {
                 SlimefunItem slimefunItem =
                         SlimefunItem.getByItem(craftingRecipe.getOutput()[0]);
                 if (slimefunItem != null) {
-                    lore.add("  - " + CMIChatColor.stripColor(slimefunItem.getItemName()) + " x "
+                    lore.add("  - " + ColorService.stripColor(slimefunItem.getItemName()) + " x "
                             + craftingRecipe.getOutput()[0].getAmount());
                 } else {
                     lore.add("  - " + MaterialUtils.getDisplayName(craftingRecipe.getOutput()[0].getType()) + " x "
@@ -1230,10 +1230,10 @@ public class AutoCraftingTask implements IDisposable {
                 }
             }
             if (remaining > 0) {
-                lore.add(CMIChatColor.translate(String.format(MORE_ITEMS_INDICATOR, remaining)));
+                lore.add(ColorService.asLegacyString(String.format(MORE_ITEMS_INDICATOR, remaining)));
             }
             ItemMeta meta = itemStack.getItemMeta();
-            meta.setLore(CMIChatColor.translate(lore));
+            meta.setLore(ColorService.asLegacyString(lore));
             itemStack.setItemMeta(meta);
             NBT.modify(itemStack, x -> {
                 x.setBoolean(CRAFTING_KEY, true);
@@ -1254,13 +1254,13 @@ public class AutoCraftingTask implements IDisposable {
             menu.addMenuClickHandler(maxSize, (player, i1, itemStack, clickAction) -> {
                 if (isCancelling) {
                     dispose();
-                    player.sendMessage(CMIChatColor.translate("&a&l成功强制取消了合成任务"));
+                    player.sendMessage(ColorService.component("&a&l成功强制取消了合成任务"));
                     player.closeInventory();
                     return false;
                 }
 
                 isCancelling = true;
-                player.sendMessage(CMIChatColor.translate("&a&l开始取消合成任务"));
+                player.sendMessage(ColorService.component("&a&l开始取消合成任务"));
                 player.closeInventory();
                 return false;
             });

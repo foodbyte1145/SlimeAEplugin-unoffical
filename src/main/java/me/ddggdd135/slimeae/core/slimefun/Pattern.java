@@ -10,7 +10,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import de.tr7zw.changeme.nbtapi.NBT;
 import de.tr7zw.changeme.nbtapi.NBTType;
 import de.tr7zw.changeme.nbtapi.iface.ReadWriteNBT;
@@ -145,10 +145,10 @@ public class Pattern extends SlimefunItem {
         if (meta != null) {
             List<String> lore = meta.getLore() == null ? new ArrayList<>() : new ArrayList<>(meta.getLore());
             boolean hasDeprecatedLore =
-                    lore.stream().anyMatch(line -> CMIChatColor.stripColor(line).contains("已废弃"));
+                    lore.stream().anyMatch(line -> ColorService.stripColor(line).contains("已废弃"));
             if (!hasDeprecatedLore) {
                 lore.add(DEPRECATED_LORE);
-                meta.setLore(CMIChatColor.translate(lore));
+                meta.setLore(ColorService.asLegacyString(lore));
                 itemStack.setItemMeta(meta);
             }
         }
@@ -209,8 +209,8 @@ public class Pattern extends SlimefunItem {
         ItemMeta meta = itemStack.getItemMeta();
         if (meta != null && meta.hasLore()) {
             List<String> lore = new ArrayList<>(meta.getLore());
-            lore.removeIf(line -> CMIChatColor.stripColor(line).contains("已废弃"));
-            meta.setLore(lore.isEmpty() ? null : CMIChatColor.translate(lore));
+            lore.removeIf(line -> ColorService.stripColor(line).contains("已废弃"));
+            meta.setLore(lore.isEmpty() ? null : ColorService.asLegacyString(lore));
             itemStack.setItemMeta(meta);
         }
         NBT.modify(itemStack, x -> {
@@ -239,7 +239,7 @@ public class Pattern extends SlimefunItem {
             lore.add("  &e- &f" + ItemUtils.getItemName(output) + "&f x " + output.getAmount());
         }
 
-        meta.setLore(CMIChatColor.translate(lore));
+        meta.setLore(ColorService.asLegacyString(lore));
         itemStack.setItemMeta(meta);
         // 先clone meta 不然nbt修改后因为bug会导致名称丢失
 

@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.UUID;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import de.tr7zw.changeme.nbtapi.NBT;
 import me.ddggdd135.slimeae.api.SubCommand;
 import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
@@ -39,26 +39,26 @@ public class ApplyUUIDCommand extends SubCommand {
     public boolean onCommand(
             @Nonnull CommandSender commandSender, @Nonnull Command command, @Nonnull String s, @Nonnull String[] args) {
         if (!commandSender.hasPermission("slimeae.applyuuid")) {
-            commandSender.sendMessage(CMIChatColor.translate("&a你没有权限使用这个命令"));
+            commandSender.sendMessage(ColorService.component("&a你没有权限使用这个命令"));
             return false;
         }
         if (args.length != 2) {
-            commandSender.sendMessage(CMIChatColor.translate("&e用法:" + getUsage()));
+            commandSender.sendMessage(ColorService.component("&e用法:" + getUsage()));
             return false;
         }
         if (!(commandSender instanceof Player player)) {
-            commandSender.sendMessage(CMIChatColor.translate("&e只能由玩家运行这个命令"));
+            commandSender.sendMessage(ColorService.component("&e只能由玩家运行这个命令"));
             return false;
         } else {
             ItemStack itemStack = player.getInventory().getItemInMainHand();
             if (itemStack.getType().isAir()) {
-                commandSender.sendMessage(CMIChatColor.translate("&e你是要修改空气吗？"));
+                commandSender.sendMessage(ColorService.component("&e你是要修改空气吗？"));
                 return false;
             }
 
             MEStorageCellCache data = MEItemStorageCell.getStorage(itemStack);
             if (data == null) {
-                commandSender.sendMessage(CMIChatColor.translate("&e你确定你拿着存储元件？"));
+                commandSender.sendMessage(ColorService.component("&e你确定你拿着存储元件？"));
                 return false;
             }
 
@@ -74,7 +74,7 @@ public class ApplyUUIDCommand extends SubCommand {
             NBT.modify(itemStack, x -> {
                 x.setUUID(UUID_KEY, uuid);
             });
-            commandSender.sendMessage(CMIChatColor.translate("&e修改成功"));
+            commandSender.sendMessage(ColorService.component("&e修改成功"));
         }
         return false;
     }

@@ -14,7 +14,7 @@ import java.util.UUID;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.libs.gugulib.GuguLibSupport;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import de.tr7zw.changeme.nbtapi.NBT;
 import de.tr7zw.changeme.nbtapi.NBTType;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
@@ -29,11 +29,11 @@ import org.bukkit.inventory.ItemStack;
 public class MEItemStorageCell extends SlimefunItem implements NotPlaceable {
     public static final String UUID_KEY = "uuid";
     public static final String SERVER_UUID_KEY = "server_uuid";
-    private static String lorePrefix = "&#EEDC82";
+    private static String lorePrefix = "<#EEDC82>";
     private long size;
 
     public static void reloadConfig() {
-        lorePrefix = SlimeAEPlugin.getInstance().getConfig().getString("storage-cell-lore-prefix", "&#EEDC82");
+        lorePrefix = SlimeAEPlugin.getInstance().getConfig().getString("storage-cell-lore-prefix", "<#EEDC82>");
     }
 
     public MEItemStorageCell(
@@ -116,7 +116,7 @@ public class MEItemStorageCell extends SlimefunItem implements NotPlaceable {
         if (isCreativeCell(meStorageCellCache)) return;
         List<String> lores = new ArrayList<>();
         lores.add(
-                CMIChatColor.translate("&e已存储 " + meStorageCellCache.getStored() + "/" + meStorageCellCache.getSize()));
+                ColorService.asLegacyString("&e已存储 " + meStorageCellCache.getStored() + "/" + meStorageCellCache.getSize()));
         lores.add("");
         List<Map.Entry<ItemStack, Long>> storages = meStorageCellCache.getStorageUnsafe().entrySet().stream()
                 .sorted(ALPHABETICAL_SORT)
@@ -124,11 +124,11 @@ public class MEItemStorageCell extends SlimefunItem implements NotPlaceable {
         int lines = 0;
         for (Map.Entry<ItemStack, Long> entry : storages) {
             if (lines >= 8) {
-                lores.add(CMIChatColor.translate("&e------还有" + (storages.size() - lines) + "项------"));
+                lores.add(ColorService.asLegacyString("&e------还有" + (storages.size() - lines) + "项------"));
                 break;
             }
             lines++;
-            lores.add(CMIChatColor.translate(
+            lores.add(ColorService.asLegacyString(
                     lorePrefix + ItemUtils.getItemName(entry.getKey()) + " - " + entry.getValue() + "&r"));
         }
         itemStack.setLore(lores);

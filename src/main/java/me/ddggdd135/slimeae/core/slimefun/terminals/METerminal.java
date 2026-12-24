@@ -24,7 +24,7 @@ import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.libs.gugulib.api.abstracts.TickingBlock;
 import me.ddggdd135.slimeae.libs.gugulib.api.interfaces.InventoryBlock;
 import me.ddggdd135.slimeae.api.items.ItemKey;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.interfaces.IItemFilterFindableWithGuide;
 import me.ddggdd135.slimeae.api.interfaces.IMEObject;
@@ -502,7 +502,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
             if (clickAction.isShiftClicked()) {
                 String filter = getFilter(block);
                 if (filter.isEmpty()) {
-                    player.sendMessage(CMIChatColor.translate("&c&l你还没有设置过滤器"));
+                    player.sendMessage(ColorService.component("&c&l你还没有设置过滤器"));
                     player.closeInventory();
                     return false;
                 }
@@ -592,7 +592,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
     }
 
     public static String getSortKey(ItemStack item) {
-        return sortKeyCache.computeIfAbsent(item, k -> CMIChatColor.stripColor(ItemUtils.getItemName(k)));
+        return sortKeyCache.computeIfAbsent(item, k -> ColorService.stripColor(ItemUtils.getItemName(k)));
     }
 
     protected boolean doFilterNoJEG(Map.Entry<ItemStack, Long> x, String filter) {
@@ -847,8 +847,8 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         ItemStack item = new ItemStack(Material.NAME_TAG);
         ItemMeta meta = item.getItemMeta();
         if (meta != null) {
-            meta.setDisplayName(CMIChatColor.translate("&a搜索中: &f" + filter));
-            meta.setLore(CMIChatColor.translate(List.of("", "&e左键修改过滤器", "&e右键清除过滤器", "&aShift点击将在粘液书中搜索当前物品")));
+            meta.setDisplayName(ColorService.asLegacyString("&a搜索中: &f" + filter));
+            meta.setLore(ColorService.asLegacyString(List.of("", "&e左键修改过滤器", "&e右键清除过滤器", "&aShift点击将在粘液书中搜索当前物品")));
             meta.addEnchant(VersionCompat.enchantment("luck_of_the_sea"), 1, true);
             meta.addItemFlags(ItemFlag.HIDE_ENCHANTS);
             item.setItemMeta(meta);

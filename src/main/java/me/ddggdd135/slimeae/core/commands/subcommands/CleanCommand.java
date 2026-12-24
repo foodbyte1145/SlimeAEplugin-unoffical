@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.UUID;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import de.tr7zw.changeme.nbtapi.NBT;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.MEStorageCellStorageData;
@@ -42,39 +42,39 @@ public class CleanCommand extends SubCommand {
     public boolean onCommand(
             @Nonnull CommandSender commandSender, @Nonnull Command command, @Nonnull String s, @Nonnull String[] args) {
         if (!commandSender.hasPermission("slimeae.cleardata")) {
-            commandSender.sendMessage(CMIChatColor.translate("&a你没有权限使用这个命令"));
+            commandSender.sendMessage(ColorService.component("&a你没有权限使用这个命令"));
             return false;
         }
         if (args.length < 2 || !"customdata".equalsIgnoreCase(args[1])) {
-            commandSender.sendMessage(CMIChatColor.translate("&e用法:" + getUsage()));
+            commandSender.sendMessage(ColorService.component("&e用法:" + getUsage()));
             return false;
         }
         if (!(commandSender instanceof Player player)) {
-            commandSender.sendMessage(CMIChatColor.translate("&e该命令只能由玩家手持存储元件执行"));
+            commandSender.sendMessage(ColorService.component("&e该命令只能由玩家手持存储元件执行"));
             return false;
         }
 
         ItemStack itemStack = player.getInventory().getItemInMainHand();
         if (!MEItemStorageCell.isStorageCell(itemStack)) {
-            commandSender.sendMessage(CMIChatColor.translate("&e你确定你拿着存储元件？"));
+            commandSender.sendMessage(ColorService.component("&e你确定你拿着存储元件？"));
             return false;
         }
         if (!MEItemStorageCell.isCurrentServer(itemStack)) {
-            commandSender.sendMessage(CMIChatColor.translate("&e该存储元件不属于本服务器"));
+            commandSender.sendMessage(ColorService.component("&e该存储元件不属于本服务器"));
             return false;
         }
         UUID uuid = NBT.get(itemStack, x -> {
             return x.getUUID(MEItemStorageCell.UUID_KEY);
         });
         if (uuid == null) {
-            commandSender.sendMessage(CMIChatColor.translate("&e该存储元件尚未绑定数据"));
+            commandSender.sendMessage(ColorService.component("&e该存储元件尚未绑定数据"));
             return false;
         }
 
         // 查询异常 CUSTOM 模板 + 落盘 journal + 应用 checkpoint 全部放到 checkpoint 线程，
         // 避免异常元件（数千条 CUSTOM 行）阻塞主线程；完成后回主线程清缓存并刷新网络。
         String cellUuid = uuid.toString();
-        commandSender.sendMessage(CMIChatColor.translate("&e正在异步清理CUSTOM模板数据，请稍候..."));
+        commandSender.sendMessage(ColorService.component("&e正在异步清理CUSTOM模板数据，请稍候..."));
         SlimeAEPlugin.getV3DatabaseManager().submitCheckpointTask(() -> {
             int removed;
             try {
@@ -88,7 +88,7 @@ public class CleanCommand extends SubCommand {
                         .warning("Async clean customdata failed for " + cellUuid + ": " + e.getMessage());
                 Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
                     if (player.isOnline()) {
-                        player.sendMessage(CMIChatColor.translate("&c清理失败，请查看后台日志"));
+                        player.sendMessage(ColorService.component("&c清理失败，请查看后台日志"));
                     }
                 });
                 return;
@@ -123,9 +123,9 @@ public class CleanCommand extends SubCommand {
         if (!player.isOnline()) return;
         if (removed > 0) {
             player.sendMessage(
-                    CMIChatColor.translate("&a成功清除了 " + removed + " 条CUSTOM模板数据，元件已恢复正常"));
+                    ColorService.component("&a成功清除了 " + removed + " 条CUSTOM模板数据，元件已恢复正常"));
         } else {
-            player.sendMessage(CMIChatColor.translate("&a该元件没有需要清理的CUSTOM模板数据"));
+            player.sendMessage(ColorService.component("&a该元件没有需要清理的CUSTOM模板数据"));
         }
     }
 

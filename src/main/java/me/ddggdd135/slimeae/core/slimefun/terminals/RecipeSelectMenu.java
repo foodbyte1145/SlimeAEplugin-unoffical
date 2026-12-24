@@ -8,7 +8,7 @@ import java.util.Arrays;
 import java.util.List;
 import javax.annotation.Nonnull;
 import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.api.autocraft.CraftType;
 import me.ddggdd135.slimeae.api.autocraft.CraftTypeRegistry;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
@@ -204,7 +204,7 @@ public final class RecipeSelectMenu {
         if (meta != null) {
             List<String> lore = meta.getLore();
             if (lore == null) lore = new ArrayList<>();
-            lore.addAll(CMIChatColor.translate(extraLore));
+            lore.addAll(ColorService.asLegacyString(extraLore));
             meta.setLore(lore);
             display.setItemMeta(meta);
         }

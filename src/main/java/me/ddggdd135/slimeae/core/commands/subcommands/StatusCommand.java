@@ -6,7 +6,7 @@ import java.sql.Statement;
 import java.util.List;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.SubCommand;
 import me.ddggdd135.slimeae.api.database.v3.V3DatabaseManager;
@@ -36,51 +36,51 @@ public class StatusCommand extends SubCommand {
     public boolean onCommand(
             @Nonnull CommandSender sender, @Nonnull Command command, @Nonnull String s, @Nonnull String[] args) {
         if (!sender.hasPermission("slimeae.admin")) {
-            sender.sendMessage(CMIChatColor.translate("&c你没有权限使用这个命令"));
+            sender.sendMessage(ColorService.component("&c你没有权限使用这个命令"));
             return false;
         }
         V3DatabaseManager mgr = SlimeAEPlugin.getV3DatabaseManager();
-        sender.sendMessage(CMIChatColor.translate("&6========== SlimeAE 存储状态 =========="));
+        sender.sendMessage(ColorService.component("&6========== SlimeAE 存储状态 =========="));
         sender.sendMessage(
-                CMIChatColor.translate("&e后端: &f" + mgr.getStorageConfig().getBackend()));
+                ColorService.component("&e后端: &f" + mgr.getStorageConfig().getBackend()));
         try (Connection conn = mgr.getConnectionManager().getReadConnection()) {
             try (Statement stmt = conn.createStatement()) {
                 try (ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM ae_v3_cell_meta")) {
                     if (rs.next()) {
-                        sender.sendMessage(CMIChatColor.translate("&e存储元件总数: &f" + rs.getInt(1)));
+                        sender.sendMessage(ColorService.component("&e存储元件总数: &f" + rs.getInt(1)));
                     }
                 }
                 try (ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM ae_v3_item_templates")) {
                     if (rs.next()) {
-                        sender.sendMessage(CMIChatColor.translate("&e物品模板总数: &f" + rs.getInt(1)));
+                        sender.sendMessage(ColorService.component("&e物品模板总数: &f" + rs.getInt(1)));
                     }
                 }
                 try (ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM ae_v3_cell_items")) {
                     if (rs.next()) {
-                        sender.sendMessage(CMIChatColor.translate("&e物品存储行数: &f" + rs.getInt(1)));
+                        sender.sendMessage(ColorService.component("&e物品存储行数: &f" + rs.getInt(1)));
                     }
                 }
                 try (ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM ae_v3_journal WHERE applied = 0")) {
                     if (rs.next()) {
-                        sender.sendMessage(CMIChatColor.translate("&e待处理日志数: &f" + rs.getInt(1)));
+                        sender.sendMessage(ColorService.component("&e待处理日志数: &f" + rs.getInt(1)));
                     }
                 }
                 try (ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM ae_v3_journal_archive")) {
                     if (rs.next()) {
-                        sender.sendMessage(CMIChatColor.translate("&e归档日志行数: &f" + rs.getInt(1)));
+                        sender.sendMessage(ColorService.component("&e归档日志行数: &f" + rs.getInt(1)));
                     }
                 }
                 try (ResultSet rs = stmt.executeQuery(
                         "SELECT config_value FROM ae_v3_schema_info WHERE config_key = 'schema_version'")) {
                     if (rs.next()) {
-                        sender.sendMessage(CMIChatColor.translate("&e数据库版本: &fv" + rs.getString("config_value")));
+                        sender.sendMessage(ColorService.component("&e数据库版本: &fv" + rs.getString("config_value")));
                     }
                 }
             }
         } catch (Exception e) {
-            sender.sendMessage(CMIChatColor.translate("&c获取状态失败: " + e.getMessage()));
+            sender.sendMessage(ColorService.component("&c获取状态失败: " + e.getMessage()));
         }
-        sender.sendMessage(CMIChatColor.translate("&6======================================"));
+        sender.sendMessage(ColorService.component("&6======================================"));
         return true;
     }
 

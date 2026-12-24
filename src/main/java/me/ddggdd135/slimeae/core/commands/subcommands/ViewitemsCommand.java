@@ -16,7 +16,7 @@ import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.api.items.ItemKey;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.*;
 import me.ddggdd135.slimeae.api.items.CreativeItemMap;
@@ -63,23 +63,23 @@ public class ViewitemsCommand extends SubCommand {
     public boolean onCommand(
             @Nonnull CommandSender commandSender, @Nonnull Command command, @Nonnull String s, @Nonnull String[] args) {
         if (!commandSender.hasPermission("slimeae.viewitems")) {
-            commandSender.sendMessage(CMIChatColor.translate("&a你没有权限使用这个命令"));
+            commandSender.sendMessage(ColorService.component("&a你没有权限使用这个命令"));
             return false;
         }
 
         if (!(commandSender instanceof Player player)) {
-            commandSender.sendMessage(CMIChatColor.translate("&e只能由玩家运行这个命令"));
+            commandSender.sendMessage(ColorService.component("&e只能由玩家运行这个命令"));
             return false;
         } else {
             ItemStack itemStack = player.getInventory().getItemInMainHand();
             if (itemStack.getType().isAir()) {
-                commandSender.sendMessage(CMIChatColor.translate("&e你是要查看空气吗？"));
+                commandSender.sendMessage(ColorService.component("&e你是要查看空气吗？"));
                 return false;
             }
 
             MEStorageCellCache data = MEItemStorageCell.getStorage(itemStack);
             if (data == null) {
-                commandSender.sendMessage(CMIChatColor.translate("&e你确定你拿着存储元件？"));
+                commandSender.sendMessage(ColorService.component("&e你确定你拿着存储元件？"));
                 return false;
             }
 
@@ -175,7 +175,7 @@ public class ViewitemsCommand extends SubCommand {
                     if (itemType.startsWith(filter)) {
                         return false;
                     }
-                    String name = CMIChatColor.stripColor(
+                    String name = ColorService.stripColor(
                             ItemUtils.getItemName(x.getKey()).toLowerCase(Locale.ROOT));
 
                     return !name.contains(filter);

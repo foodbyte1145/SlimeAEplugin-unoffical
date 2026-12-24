@@ -78,7 +78,8 @@
 
 ## 6. 已知债务
 
-- `CMILib`、`GuguSlimefunLib` 依赖已移除：`CMIMaterial` 显示用途改为 `utils.MaterialUtils`；GuguLib 最小闭包源码内嵌在 `libs.gugulib`（`CMIChatColor` 等），`GuguLibSupport` 沿用 `plugins/GuguSlimefunLib/server-uuid` 保证存档兼容；NBT-API 直接内嵌并 relocate 到 `libs.nbtapi`，MatLib 调用已改为纯 Bukkit API；内嵌类不使用 Lombok（1.18.36 在 JDK 25 下注解处理器崩溃），getter 均手写。
+- `CMILib`、`GuguSlimefunLib` 依赖已移除：`CMIMaterial` 显示用途改为 `utils.MaterialUtils`；GuguLib 最小闭包源码内嵌在 `libs.gugulib`，`GuguLibSupport` 沿用 `plugins/GuguSlimefunLib/server-uuid` 保证存档兼容；NBT-API 直接内嵌并 relocate 到 `libs.nbtapi`，MatLib 调用已改为纯 Bukkit API；内嵌类不使用 Lombok（1.18.36 在 JDK 25 下注解处理器崩溃），getter 均手写。
+- **颜色解析统一走 `utils.ColorService`**：基于 Paper 核心自带 Adventure（`MiniMessage` + `LegacyComponentSerializer` with `hexColors`），源码中的颜色代码已展开为 `<#RRGGBB>` 十六进制标签；消息用 `ColorService.component(...)` 直接传 `sendMessage(Component)`，Slimefun 的 String 边界用 `ColorService.asLegacyString(...)`，纯文本用 `ColorService.stripColor(...)`；旧 `CMIChatColor`/`CMIColors`/`CMICustomColors` 已删除，勿再新增 CMIC 专属颜色语法。
 - **MC 26.x 双版本兼容**：保持 `paper-api 1.20.1` + Java 17 编译基线，同一份 jar 同时支持 1.20.1~1.21.x 与 26.x；跨版本枚举变化统一走 `utils.VersionCompat`（粒子按候选名、附魔按注册键查找，勿直接引用 26.x 移除的 `Enchantment.LUCK`/旧粒子别名）；`libs.gugulib.libraries.version.Version` 已支持 26.x 探测与未知高版本兜底。运行时 Slimefun4 需为支持 26.x 的构建（如 `f172239-Beta`）。
 - 部分 system 作用域依赖以 `lib/*.jar` 供货，版本锁死，升级需手动换 jar。
 - 语言文案未抽离，散落代码中；国际化为待办方向。

@@ -11,7 +11,7 @@ import io.github.thebusybiscuit.slimefun4.core.handlers.ItemUseHandler;
 import java.util.List;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import de.tr7zw.changeme.nbtapi.NBT;
 import me.ddggdd135.slimeae.core.slimefun.terminals.METerminal;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
@@ -29,7 +29,7 @@ public class WirelessTerminal extends SlimefunItem {
             e.cancel();
             Location location = getBindBlock(e.getItem());
             if (location == null) {
-                e.getPlayer().sendMessage(CMIChatColor.translate("&e使用ME安全终端将它绑定到AE网络"));
+                e.getPlayer().sendMessage(ColorService.component("&e使用ME安全终端将它绑定到AE网络"));
                 return;
             }
             SlimefunBlockData slimefunBlockData = StorageCacheUtils.getBlock(location);
@@ -52,7 +52,7 @@ public class WirelessTerminal extends SlimefunItem {
             x.setString(LOCATION_KEY, location);
         });
 
-        itemStack.setLore(CMIChatColor.translate(List.of("", "&e已绑定到" + location)));
+        itemStack.setLore(ColorService.asLegacyString(List.of("", "&e已绑定到" + location)));
     }
 
     @Nullable public static Location getBindBlock(@Nonnull ItemStack itemStack) {

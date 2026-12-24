@@ -3,7 +3,7 @@ package me.ddggdd135.slimeae.core.commands.subcommands;
 import java.util.List;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.SubCommand;
 import me.ddggdd135.slimeae.api.database.v3.RollbackV3ToV2;
@@ -33,26 +33,26 @@ public class RollbackCommand extends SubCommand {
     public boolean onCommand(
             @Nonnull CommandSender sender, @Nonnull Command command, @Nonnull String s, @Nonnull String[] args) {
         if (!sender.hasPermission("slimeae.admin")) {
-            sender.sendMessage(CMIChatColor.translate("&c你没有权限使用这个命令"));
+            sender.sendMessage(ColorService.component("&c你没有权限使用这个命令"));
             return false;
         }
         if (args.length < 2 || !"v2".equalsIgnoreCase(args[1])) {
-            sender.sendMessage(CMIChatColor.translate("&c用法: /ae rollback v2"));
+            sender.sendMessage(ColorService.component("&c用法: /ae rollback v2"));
             return false;
         }
-        sender.sendMessage(CMIChatColor.translate("&e开始执行v3→v2回退..."));
+        sender.sendMessage(ColorService.component("&e开始执行v3→v2回退..."));
         try {
             var mgr = SlimeAEPlugin.getV3DatabaseManager();
             RollbackV3ToV2 rollback = new RollbackV3ToV2(
                     mgr.getConnectionManager(), mgr.getSchemaManager().getDDL());
             if (!rollback.canRollback()) {
-                sender.sendMessage(CMIChatColor.translate("&c无法回退: v3数据表不存在"));
+                sender.sendMessage(ColorService.component("&c无法回退: v3数据表不存在"));
                 return false;
             }
             rollback.rollback();
-            sender.sendMessage(CMIChatColor.translate("&a回退完成! 请重启服务器以使用v2数据。"));
+            sender.sendMessage(ColorService.component("&a回退完成! 请重启服务器以使用v2数据。"));
         } catch (Exception e) {
-            sender.sendMessage(CMIChatColor.translate("&c回退失败: " + e.getMessage()));
+            sender.sendMessage(ColorService.component("&c回退失败: " + e.getMessage()));
         }
         return true;
     }

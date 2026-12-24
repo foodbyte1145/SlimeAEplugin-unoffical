@@ -19,7 +19,7 @@ import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.api.items.ItemHashSet;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.items.ItemStackCache;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import de.tr7zw.changeme.nbtapi.NBT;
 import de.tr7zw.changeme.nbtapi.iface.ReadableNBT;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
@@ -786,7 +786,7 @@ public class ItemUtils {
                 lore.add("&e物品数量 " + amount);
                 if (craftable) lore.add("&b可下单");
                 if (addPinnedLore) lore.add("&e===已置顶===");
-                meta.setLore(CMIChatColor.translate(lore));
+                meta.setLore(ColorService.asLegacyString(lore));
             }
             meta.getPersistentDataContainer().set(DISPLAY_ITEM_NS_KEY, PersistentDataType.BYTE, (byte) 1);
             result.setItemMeta(meta);

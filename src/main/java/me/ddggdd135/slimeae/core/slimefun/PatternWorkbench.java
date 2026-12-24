@@ -16,7 +16,7 @@ import java.util.Objects;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.libs.gugulib.api.interfaces.InventoryBlock;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.CraftType;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
@@ -283,7 +283,7 @@ public class PatternWorkbench extends SlimefunItem implements InventoryBlock, IM
         // 需到 ME 原版样板终端手动编码。在消耗空白样板之前拦截，避免误扣材料。
         if (SlimefunItem.getByItem(clickedItem) == null) {
             if (player != null) {
-                player.sendMessage(CMIChatColor.translate("&4原版物品需要在 ME原版样板终端 手动编码！"));
+                player.sendMessage(ColorService.component("&4原版物品需要在 ME原版样板终端 手动编码！"));
             }
             return;
         }

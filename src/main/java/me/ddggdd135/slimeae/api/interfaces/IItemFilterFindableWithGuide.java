@@ -4,7 +4,7 @@ import com.balugaq.jeg.utils.GuideUtil;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.thebusybiscuit.slimefun4.core.guide.SlimefunGuideMode;
 import javax.annotation.Nonnull;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
@@ -44,7 +44,7 @@ public interface IItemFilterFindableWithGuide {
                 return;
             }
 
-            setFilter(blockMenu.getBlock(), CMIChatColor.stripColor(ItemUtils.getItemName(event.getClickedItem())));
+            setFilter(blockMenu.getBlock(), ColorService.stripColor(ItemUtils.getItemName(event.getClickedItem())));
             event.setCancelled(true);
 
             player.updateInventory();

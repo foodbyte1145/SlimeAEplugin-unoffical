@@ -20,7 +20,7 @@ import javax.annotation.Nullable;
 import javax.annotation.ParametersAreNonnullByDefault;
 import me.ddggdd135.slimeae.libs.gugulib.api.abstracts.TickingBlock;
 import me.ddggdd135.slimeae.libs.gugulib.api.interfaces.InventoryBlock;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.blockdata.MEBusData;
 import me.ddggdd135.slimeae.api.blockdata.MEBusDataAdapter;
@@ -248,18 +248,18 @@ public abstract class MEBus extends TickingBlock implements IMEObject, Inventory
             @Nonnull BlockFace blockFace, @Nonnull SlimefunItem slimefunItem, boolean active) {
         final ItemStack displayStack = new CustomItemStack(
                 slimefunItem.getItem(),
-                "&8设置朝向: " + blockFace.name() + " (" + CMIChatColor.stripColor(slimefunItem.getItemName()) + ")");
+                "&8设置朝向: " + blockFace.name() + " (" + ColorService.stripColor(slimefunItem.getItemName()) + ")");
         final ItemMeta itemMeta = displayStack.getItemMeta();
         List<String> lores = new ArrayList<>();
-        lores.add("{#e4ed32}左键点击: &8设置朝向");
-        lores.add("{#e4ed32}Shift+左键点击: &8打开目标方块");
+        lores.add("<#e4ed32>左键点击: &8设置朝向");
+        lores.add("<#e4ed32>Shift+左键点击: &8打开目标方块");
         if (active) {
             itemMeta.addEnchant(VersionCompat.enchantment("luck_of_the_sea"), 1, true);
             itemMeta.addItemFlags(ItemFlag.HIDE_ENCHANTS);
             lores.add("");
             lores.add("&c已设置朝向此容器!");
         }
-        itemMeta.setLore(CMIChatColor.translate(lores));
+        itemMeta.setLore(ColorService.asLegacyString(lores));
         displayStack.setItemMeta(itemMeta);
         return displayStack;
     }
@@ -273,15 +273,15 @@ public abstract class MEBus extends TickingBlock implements IMEObject, Inventory
                     "&8设置朝向 " + blockFace.name() + " (" + MaterialUtils.getDisplayName(blockMaterial) + ")");
             final ItemMeta itemMeta = displayStack.getItemMeta();
             List<String> lores = new ArrayList<>();
-            lores.add("{#e4ed32}左键点击: &8设置朝向");
-            lores.add("{#e4ed32}Shift+左键点击: &8打开目标方块");
+            lores.add("<#e4ed32>左键点击: &8设置朝向");
+            lores.add("<#e4ed32>Shift+左键点击: &8打开目标方块");
             if (active) {
                 itemMeta.addEnchant(VersionCompat.enchantment("luck_of_the_sea"), 1, true);
                 itemMeta.addItemFlags(ItemFlag.HIDE_ENCHANTS);
                 lores.add("");
                 lores.add("&c已设置朝向此容器!");
             }
-            itemMeta.setLore(CMIChatColor.translate(lores));
+            itemMeta.setLore(ColorService.asLegacyString(lores));
             displayStack.setItemMeta(itemMeta);
             return displayStack;
         } else {

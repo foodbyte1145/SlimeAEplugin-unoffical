@@ -3,7 +3,7 @@ package me.ddggdd135.slimeae.core.commands.subcommands;
 import java.util.List;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.SubCommand;
 import org.bukkit.command.Command;
@@ -32,13 +32,13 @@ public class SavedataCommand extends SubCommand {
     public boolean onCommand(
             @Nonnull CommandSender commandSender, @Nonnull Command command, @Nonnull String s, @Nonnull String[] args) {
         if (!commandSender.hasPermission("slimeae.savedata")) {
-            commandSender.sendMessage(CMIChatColor.translate("&a你没有权限使用这个命令"));
+            commandSender.sendMessage(ColorService.component("&a你没有权限使用这个命令"));
             return false;
         }
 
         SlimeAEPlugin.getV3DatabaseManager().saveAllAsync();
         SlimeAEPlugin.getReskinDataController().saveAllAsync();
-        commandSender.sendMessage(CMIChatColor.translate("&e成功保存ME存储元件数据"));
+        commandSender.sendMessage(ColorService.component("&e成功保存ME存储元件数据"));
 
         return false;
     }

@@ -8,7 +8,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.function.Consumer;
 import javax.annotation.Nonnull;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import org.bukkit.Color;
 import org.bukkit.Material;
 import org.bukkit.configuration.InvalidConfigurationException;
@@ -38,29 +38,29 @@ public class AdvancedCustomItemStack extends CustomItemStack {
     }
 
     public AdvancedCustomItemStack(ItemStack item, String name, String... lore) {
-        super(item, CMIChatColor.translate(name), CMIChatColor.translate(lore));
+        super(item, ColorService.asLegacyString(name), ColorService.asLegacyString(lore));
     }
 
     public AdvancedCustomItemStack(ItemStack item, Color color, String name, String... lore) {
-        super(item, color, CMIChatColor.translate(name), CMIChatColor.translate(lore));
+        super(item, color, ColorService.asLegacyString(name), ColorService.asLegacyString(lore));
     }
 
     public AdvancedCustomItemStack(Material type, String name, String... lore) {
-        super(type, CMIChatColor.translate(name), CMIChatColor.translate(lore));
+        super(type, ColorService.asLegacyString(name), ColorService.asLegacyString(lore));
     }
 
     public AdvancedCustomItemStack(Material type, String name, List<String> lore) {
-        super(type, CMIChatColor.translate(name), CMIChatColor.translate(lore));
+        super(type, ColorService.asLegacyString(name), ColorService.asLegacyString(lore));
     }
 
     public AdvancedCustomItemStack(ItemStack item, List<String> list) {
         super(item);
-        setLore(CMIChatColor.translate(list));
+        setLore(ColorService.asLegacyString(list));
     }
 
     public AdvancedCustomItemStack(Material type, List<String> list) {
         super(type);
-        setLore(CMIChatColor.translate(list));
+        setLore(ColorService.asLegacyString(list));
     }
 
     public AdvancedCustomItemStack(ItemStack item, int amount) {
@@ -75,8 +75,8 @@ public class AdvancedCustomItemStack extends CustomItemStack {
     public static AdvancedCustomItemStack fromHashCode(String hashCode, String name, String... lore) {
         PlayerSkin skin = PlayerSkin.fromHashCode(hashCode);
         return new AdvancedCustomItemStack(PlayerHead.getItemStack(skin), (ItemMeta meta) -> {
-            meta.setDisplayName(CMIChatColor.translate(name));
-            meta.setLore(Arrays.stream(CMIChatColor.translate(lore)).toList());
+            meta.setDisplayName(ColorService.asLegacyString(name));
+            meta.setLore(Arrays.stream(ColorService.asLegacyString(lore)).toList());
         });
     }
 
@@ -84,8 +84,8 @@ public class AdvancedCustomItemStack extends CustomItemStack {
     public static AdvancedCustomItemStack fromBase64(String base64, String name, String... lore) {
         PlayerSkin skin = PlayerSkin.fromBase64(base64);
         return new AdvancedCustomItemStack(PlayerHead.getItemStack(skin), (ItemMeta meta) -> {
-            meta.setDisplayName(CMIChatColor.translate(name));
-            meta.setLore(Arrays.stream(CMIChatColor.translate(lore)).toList());
+            meta.setDisplayName(ColorService.asLegacyString(name));
+            meta.setLore(Arrays.stream(ColorService.asLegacyString(lore)).toList());
         });
     }
 
@@ -93,8 +93,8 @@ public class AdvancedCustomItemStack extends CustomItemStack {
     public static AdvancedCustomItemStack fromURL(String url, String name, String... lore) {
         PlayerSkin skin = PlayerSkin.fromURL(url);
         return new AdvancedCustomItemStack(PlayerHead.getItemStack(skin), (ItemMeta meta) -> {
-            meta.setDisplayName(CMIChatColor.translate(name));
-            meta.setLore(Arrays.stream(CMIChatColor.translate(lore)).toList());
+            meta.setDisplayName(ColorService.asLegacyString(name));
+            meta.setLore(Arrays.stream(ColorService.asLegacyString(lore)).toList());
         });
     }
 

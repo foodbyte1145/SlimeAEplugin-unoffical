@@ -19,7 +19,7 @@ import java.util.stream.IntStream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemKey;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.handlers.BlockLeftClickedHandler;
 import me.ddggdd135.slimeae.api.interfaces.IMEObject;
@@ -241,13 +241,13 @@ public class MEConversionMonitor extends SlimefunItem implements IMEObject, Holo
     public void updateHologram(@Nonnull Block block) {
         NetworkInfo networkInfo = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
         if (networkInfo == null) {
-            updateHologram(block, CMIChatColor.translate("&c未连接到控制器"));
+            updateHologram(block, ColorService.asLegacyString("&c未连接到控制器"));
             return;
         }
         ItemStack item = getItem(block);
 
         if (item == null || item.getType().isAir()) {
-            updateHologram(block, makeLockMessage(block, CMIChatColor.translate("&c未标记物品")));
+            updateHologram(block, makeLockMessage(block, ColorService.asLegacyString("&c未标记物品")));
             return;
         }
 
@@ -255,7 +255,7 @@ public class MEConversionMonitor extends SlimefunItem implements IMEObject, Holo
                 block,
                 makeLockMessage(
                         block,
-                        CMIChatColor.translate("&a" + ItemUtils.getItemName(item) + " &cx&e"
+                        ColorService.asLegacyString("&a" + ItemUtils.getItemName(item) + " &cx&e"
                                 + networkInfo.getStorage().getStorageUnsafe().getOrDefault(item, 0L))));
     }
 

@@ -11,7 +11,7 @@ import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import java.util.*;
 import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
 import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import de.tr7zw.changeme.nbtapi.NBT;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.core.NetworkInfo;
@@ -42,7 +42,7 @@ public class NetworkTool extends SlimefunItem {
 
             NetworkInfo networkInfo = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
             if (networkInfo == null) {
-                e.getPlayer().sendMessage(CMIChatColor.translate("&e你确定你对着的方块在AE网络中？"));
+                e.getPlayer().sendMessage(ColorService.component("&e你确定你对着的方块在AE网络中？"));
                 return;
             }
 
@@ -85,7 +85,7 @@ public class NetworkTool extends SlimefunItem {
                 if (lore == null) lore = new ArrayList<>();
                 lore.add("");
                 lore.add("&a存在 &e" + data.getValue() + "&a个");
-                meta.setLore(CMIChatColor.translate(lore));
+                meta.setLore(ColorService.asLegacyString(lore));
                 itemStack.setItemMeta(meta);
                 NBT.modify(itemStack, x -> {
                     x.setBoolean(NETWORK_INFO_KEY, true);
@@ -97,10 +97,10 @@ public class NetworkTool extends SlimefunItem {
                 ItemStack itemStack = new AdvancedCustomItemStack(Material.BARREL, "&e&l省略" + amount2.size() + "项");
                 List<String> lore = new ArrayList<>();
                 for (Map.Entry<SlimefunItem, Integer> data : amount2) {
-                    lore.add("  - " + CMIChatColor.stripColor(data.getKey().getItemName()) + " x " + data.getValue());
+                    lore.add("  - " + ColorService.stripColor(data.getKey().getItemName()) + " x " + data.getValue());
                 }
                 ItemMeta meta = itemStack.getItemMeta();
-                meta.setLore(CMIChatColor.translate(lore));
+                meta.setLore(ColorService.asLegacyString(lore));
                 itemStack.setItemMeta(meta);
                 NBT.modify(itemStack, x -> {
                     x.setBoolean(NETWORK_INFO_KEY, true);

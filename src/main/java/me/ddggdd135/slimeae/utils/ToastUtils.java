@@ -4,7 +4,7 @@ import java.util.Locale;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.logging.Level;
 import javax.annotation.Nonnull;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import de.tr7zw.changeme.nbtapi.NBT;
 import de.tr7zw.changeme.nbtapi.utils.NBTJsonUtil;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
@@ -39,7 +39,7 @@ public final class ToastUtils {
         NamespacedKey key = new NamespacedKey(
                 SlimeAEPlugin.getInstance(),
                 "toast_" + player.getUniqueId() + "_" + Long.toHexString(ThreadLocalRandom.current().nextLong()));
-        String json = buildAdvancementJson(iconCopy, CMIChatColor.translate(legacyText));
+        String json = buildAdvancementJson(iconCopy, ColorService.asLegacyString(legacyText));
 
         Runnable run = () -> showToast(player, key, json);
         if (Bukkit.isPrimaryThread()) {

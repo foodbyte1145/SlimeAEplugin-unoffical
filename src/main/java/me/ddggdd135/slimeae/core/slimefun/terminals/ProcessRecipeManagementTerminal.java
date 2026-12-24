@@ -18,7 +18,7 @@ import java.util.Set;
 import java.util.stream.IntStream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
@@ -117,13 +117,13 @@ public class ProcessRecipeManagementTerminal extends METerminal {
         List<InterfaceEntry> entries = collectInterfaces(info);
         if (!filter.isEmpty()) {
             entries.removeIf(entry -> {
-                String name = CMIChatColor.stripColor(entry.machineName);
+                String name = ColorService.stripColor(entry.machineName);
                 return name == null || !name.toLowerCase(Locale.ROOT).contains(filter);
             });
         }
         entries.sort((a, b) -> {
-            String na = CMIChatColor.stripColor(a.machineName);
-            String nb = CMIChatColor.stripColor(b.machineName);
+            String na = ColorService.stripColor(a.machineName);
+            String nb = ColorService.stripColor(b.machineName);
             if (na == null) na = "";
             if (nb == null) nb = "";
             return na.compareToIgnoreCase(nb);
@@ -208,10 +208,10 @@ public class ProcessRecipeManagementTerminal extends METerminal {
         meta.setDisplayName(entry.machineName);
         List<String> lore = new ArrayList<>();
         lore.add("");
-        lore.add(CMIChatColor.translate(
+        lore.add(ColorService.asLegacyString(
                 "&7样板接口坐标: &f" + formatLocation(entry.location)));
         lore.add("");
-        for (String line : GUIDE_LORE) lore.add(CMIChatColor.translate(line));
+        for (String line : GUIDE_LORE) lore.add(ColorService.asLegacyString(line));
         meta.setLore(lore);
         display.setItemMeta(meta);
         return display;
@@ -226,7 +226,7 @@ public class ProcessRecipeManagementTerminal extends METerminal {
         return (player, slot, cursor, action) -> {
             BlockMenu holderMenu = StorageCacheUtils.getMenu(entry.location);
             if (holderMenu == null) {
-                player.sendMessage(CMIChatColor.translate("&c该样板接口已不存在"));
+                player.sendMessage(ColorService.component("&c该样板接口已不存在"));
                 return false;
             }
 
@@ -266,12 +266,12 @@ public class ProcessRecipeManagementTerminal extends METerminal {
             info.setNeedsRecipeUpdate(true);
             return;
         }
-        player.sendMessage(CMIChatColor.translate("&c槽位已满！"));
+        player.sendMessage(ColorService.component("&c槽位已满！"));
     }
 
     private void setCustomIcon(Player player, Location interfaceLocation, ItemStack cursorItem) {
         StorageCacheUtils.setData(interfaceLocation, ICON_DATA_KEY, serializeIcon(cursorItem));
-        player.sendMessage(CMIChatColor.translate("&a已修改显示图标"));
+        player.sendMessage(ColorService.component("&a已修改显示图标"));
     }
 
     private static String serializeIcon(@Nonnull ItemStack itemStack) {
@@ -357,10 +357,10 @@ public class ProcessRecipeManagementTerminal extends METerminal {
         ItemStack guide = new ItemStack(Material.KNOWLEDGE_BOOK);
         ItemMeta meta = guide.getItemMeta();
         if (meta != null) {
-            meta.setDisplayName(CMIChatColor.translate("&b流程配方管理指南"));
+            meta.setDisplayName(ColorService.asLegacyString("&b流程配方管理指南"));
             List<String> lore = new ArrayList<>();
             lore.add("");
-            for (String line : GUIDE_LORE) lore.add(CMIChatColor.translate(line));
+            for (String line : GUIDE_LORE) lore.add(ColorService.asLegacyString(line));
             meta.setLore(lore);
             guide.setItemMeta(meta);
         }

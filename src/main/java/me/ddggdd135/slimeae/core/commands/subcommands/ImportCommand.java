@@ -5,7 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.SubCommand;
 import me.ddggdd135.slimeae.api.database.v3.ExportImportManager;
@@ -35,11 +35,11 @@ public class ImportCommand extends SubCommand {
     public boolean onCommand(
             @Nonnull CommandSender sender, @Nonnull Command command, @Nonnull String s, @Nonnull String[] args) {
         if (!sender.hasPermission("slimeae.admin")) {
-            sender.sendMessage(CMIChatColor.translate("&c你没有权限使用这个命令"));
+            sender.sendMessage(ColorService.component("&c你没有权限使用这个命令"));
             return false;
         }
         if (args.length < 2) {
-            sender.sendMessage(CMIChatColor.translate("&c用法: /ae import <filename>"));
+            sender.sendMessage(ColorService.component("&c用法: /ae import <filename>"));
             return false;
         }
         String filename = args[1];
@@ -49,10 +49,10 @@ public class ImportCommand extends SubCommand {
             file = new File(exportDir, filename + ".json");
         }
         if (!file.exists()) {
-            sender.sendMessage(CMIChatColor.translate("&c文件不存在: " + file.getAbsolutePath()));
+            sender.sendMessage(ColorService.component("&c文件不存在: " + file.getAbsolutePath()));
             return false;
         }
-        sender.sendMessage(CMIChatColor.translate("&e正在导入 " + file.getName() + "..."));
+        sender.sendMessage(ColorService.component("&e正在导入 " + file.getName() + "..."));
         try {
             var mgr = SlimeAEPlugin.getV3DatabaseManager();
             ExportImportManager eim = new ExportImportManager(
@@ -60,9 +60,9 @@ public class ImportCommand extends SubCommand {
                     mgr.getTemplateRegistry(),
                     mgr.getSchemaManager().getDDL());
             int count = eim.importCell(file);
-            sender.sendMessage(CMIChatColor.translate("&a导入成功: " + count + " 个物品"));
+            sender.sendMessage(ColorService.component("&a导入成功: " + count + " 个物品"));
         } catch (Exception e) {
-            sender.sendMessage(CMIChatColor.translate("&c导入失败: " + e.getMessage()));
+            sender.sendMessage(ColorService.component("&c导入失败: " + e.getMessage()));
         }
         return true;
     }

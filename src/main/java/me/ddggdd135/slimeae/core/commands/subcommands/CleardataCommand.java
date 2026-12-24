@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.UUID;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.SubCommand;
 import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
@@ -37,23 +37,23 @@ public class CleardataCommand extends SubCommand {
     public boolean onCommand(
             @Nonnull CommandSender commandSender, @Nonnull Command command, @Nonnull String s, @Nonnull String[] args) {
         if (!commandSender.hasPermission("slimeae.cleardata")) {
-            commandSender.sendMessage(CMIChatColor.translate("&a你没有权限使用这个命令"));
+            commandSender.sendMessage(ColorService.component("&a你没有权限使用这个命令"));
             return false;
         }
         if (args.length == 1) {
             if (!(commandSender instanceof Player player)) {
-                commandSender.sendMessage(CMIChatColor.translate("&e用法:" + getUsage()));
+                commandSender.sendMessage(ColorService.component("&e用法:" + getUsage()));
                 return false;
             } else {
                 ItemStack itemStack = player.getInventory().getItemInMainHand();
                 if (itemStack.getType().isAir()) {
-                    commandSender.sendMessage(CMIChatColor.translate("&e你是要清除空气吗？"));
+                    commandSender.sendMessage(ColorService.component("&e你是要清除空气吗？"));
                     return false;
                 }
 
                 MEStorageCellCache data = MEItemStorageCell.getStorage(itemStack);
                 if (data == null) {
-                    commandSender.sendMessage(CMIChatColor.translate("&e你确定你拿着存储元件？"));
+                    commandSender.sendMessage(ColorService.component("&e你确定你拿着存储元件？"));
                     return false;
                 }
                 data.getStorageUnsafe().clear();
@@ -61,7 +61,7 @@ public class CleardataCommand extends SubCommand {
 
                 SlimeAEPlugin.getStorageCellStorageDataController().delete(data.getStorageData());
                 SlimeAEPlugin.getStorageCellFilterDataController().delete(data.getFilterData());
-                commandSender.sendMessage(CMIChatColor.translate("&a成功清除了存储元件数据"));
+                commandSender.sendMessage(ColorService.component("&a成功清除了存储元件数据"));
 
                 return false;
             }
@@ -80,7 +80,7 @@ public class CleardataCommand extends SubCommand {
         SlimeAEPlugin.getStorageCellStorageDataController().delete(uuid);
         SlimeAEPlugin.getStorageCellFilterDataController().delete(uuid);
 
-        commandSender.sendMessage(CMIChatColor.translate("&a成功清除了存储元件数据"));
+        commandSender.sendMessage(ColorService.component("&a成功清除了存储元件数据"));
         return false;
     }
 

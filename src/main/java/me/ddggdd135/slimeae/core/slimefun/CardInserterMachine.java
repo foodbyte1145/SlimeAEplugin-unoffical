@@ -21,7 +21,7 @@ import me.ddggdd135.slimeae.libs.gugulib.api.abstracts.TickingBlock;
 import me.ddggdd135.slimeae.libs.gugulib.api.interfaces.InventoryBlock;
 import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
 import me.ddggdd135.slimeae.api.items.ItemKey;
-import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.abstracts.Card;
 import me.ddggdd135.slimeae.api.interfaces.ICardHolder;
@@ -290,7 +290,7 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
                     TARGET_SLOT,
                     new AdvancedCustomItemStack(
                             mat,
-                            "&a类型: &f" + CMIChatColor.stripColor(name),
+                            "&a类型: &f" + ColorService.stripColor(name),
                             "",
                             "&7网络中共 &e" + total + " &7台",
                             "&7已满(≥" + maxCount + "卡): &e" + fullCount + " &7台",
@@ -318,7 +318,7 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
                 TARGET_SLOT,
                 new AdvancedCustomItemStack(
                         Material.LIME_STAINED_GLASS_PANE,
-                        "&a目标: &f" + CMIChatColor.stripColor(name),
+                        "&a目标: &f" + ColorService.stripColor(name),
                         "",
                         "&7位置: " + locStr,
                         "&7卡槽: " + usedSlots + "/" + totalSlots,
@@ -475,9 +475,9 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
 
             String title;
             if (isSelected) {
-                title = "&a&l✔ " + CMIChatColor.stripColor(machineName);
+                title = "&a&l✔ " + ColorService.stripColor(machineName);
             } else {
-                title = "&f" + CMIChatColor.stripColor(machineName);
+                title = "&f" + ColorService.stripColor(machineName);
             }
 
             ItemStack displayItem = new AdvancedCustomItemStack(displayMat, title, lore.toArray(new String[0]));
@@ -487,7 +487,7 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
                         block.getLocation(),
                         TARGET_KEY,
                         loc.getBlockX() + "," + loc.getBlockY() + "," + loc.getBlockZ());
-                p.sendMessage(CMIChatColor.translate("&a已选择目标: " + CMIChatColor.stripColor(machineName)));
+                p.sendMessage(ColorService.component("&a已选择目标: " + ColorService.stripColor(machineName)));
                 BlockMenu mainMenu = StorageCacheUtils.getMenu(block.getLocation());
                 if (mainMenu != null) {
                     initTarget(mainMenu, block);
@@ -607,9 +607,9 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
 
             String title;
             if (isSelected) {
-                title = "&a&l✔ " + CMIChatColor.stripColor(machineName);
+                title = "&a&l✔ " + ColorService.stripColor(machineName);
             } else {
-                title = "&f" + CMIChatColor.stripColor(machineName);
+                title = "&f" + ColorService.stripColor(machineName);
             }
 
             ItemStack displayItem = new AdvancedCustomItemStack(displayMat, title, lore.toArray(new String[0]));
@@ -619,8 +619,8 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
             menu.replaceExistingItem(slot, displayItem);
             menu.addMenuClickHandler(slot, (p, s, item, action) -> {
                 setTargetType(block, typeId);
-                p.sendMessage(CMIChatColor.translate(
-                        "&a已选择类型: " + CMIChatColor.stripColor(machineName) + " &7(" + totalMachines + "台)"));
+                p.sendMessage(ColorService.component(
+                        "&a已选择类型: " + ColorService.stripColor(machineName) + " &7(" + totalMachines + "台)"));
                 BlockMenu mainMenu = StorageCacheUtils.getMenu(block.getLocation());
                 if (mainMenu != null) {
                     initTarget(mainMenu, block);
@@ -701,7 +701,7 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
     private void doManualInsertSingle(Block block, BlockMenu menu, Player player) {
         TargetInfo target = getSelectedTarget(block);
         if (target == null) {
-            if (player != null) player.sendMessage(CMIChatColor.translate("&c没有选择目标机器, 请右键打开目标选择界面"));
+            if (player != null) player.sendMessage(ColorService.component("&c没有选择目标机器, 请右键打开目标选择界面"));
             return;
         }
 
@@ -710,7 +710,7 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
 
         List<CardEntry> cards = collectCards(menu, block);
         if (cards.isEmpty()) {
-            if (player != null) player.sendMessage(CMIChatColor.translate("&c没有可用的卡"));
+            if (player != null) player.sendMessage(ColorService.component("&c没有可用的卡"));
             return;
         }
 
@@ -720,13 +720,13 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
 
         int targetSlot = findEmptyCardSlot(targetMenu, target.cardSlots);
         if (targetSlot == -1) {
-            if (player != null) player.sendMessage(CMIChatColor.translate("&c目标机器没有空闲卡槽"));
+            if (player != null) player.sendMessage(ColorService.component("&c目标机器没有空闲卡槽"));
             return;
         }
 
         ItemStack taken = takeOneCard(menu, block, entry.template);
         if (taken == null) {
-            if (player != null) player.sendMessage(CMIChatColor.translate("&c没有可用的卡"));
+            if (player != null) player.sendMessage(ColorService.component("&c没有可用的卡"));
             return;
         }
 
@@ -735,20 +735,20 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
 
         SlimefunBlockData targetData = StorageCacheUtils.getBlock(target.block.getLocation());
         if (targetData != null) ICardHolder.updateCache(target.block, target.holder, targetData);
-        if (player != null) player.sendMessage(CMIChatColor.translate("&a成功插入了 1 张卡"));
+        if (player != null) player.sendMessage(ColorService.component("&a成功插入了 1 张卡"));
         initSelect(menu, block);
     }
 
     private void doManualInsertByType(Block block, BlockMenu menu, Player player) {
         String typeId = getTargetType(block);
         if (typeId == null || typeId.isEmpty()) {
-            if (player != null) player.sendMessage(CMIChatColor.translate("&c没有选择目标类型, 请右键打开类型选择界面"));
+            if (player != null) player.sendMessage(ColorService.component("&c没有选择目标类型, 请右键打开类型选择界面"));
             return;
         }
 
         List<CardEntry> cards = collectCards(menu, block);
         if (cards.isEmpty()) {
-            if (player != null) player.sendMessage(CMIChatColor.translate("&c没有可用的卡"));
+            if (player != null) player.sendMessage(ColorService.component("&c没有可用的卡"));
             return;
         }
 
@@ -758,7 +758,7 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
 
         List<TargetInfo> targets = findNetworkCardHoldersByType(block, typeId);
         if (targets.isEmpty()) {
-            if (player != null) player.sendMessage(CMIChatColor.translate("&c网络中没有该类型的机器"));
+            if (player != null) player.sendMessage(ColorService.component("&c网络中没有该类型的机器"));
             return;
         }
 
@@ -782,9 +782,9 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
 
         if (player != null) {
             if (inserted > 0) {
-                player.sendMessage(CMIChatColor.translate("&a成功向 " + inserted + " 台机器各插入了 1 张卡"));
+                player.sendMessage(ColorService.component("&a成功向 " + inserted + " 台机器各插入了 1 张卡"));
             } else {
-                player.sendMessage(CMIChatColor.translate("&c所有目标机器的卡槽都已满"));
+                player.sendMessage(ColorService.component("&c所有目标机器的卡槽都已满"));
             }
         }
         initSelect(menu, block);

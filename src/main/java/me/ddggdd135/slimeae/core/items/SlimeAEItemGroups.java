@@ -1,8 +1,8 @@
 package me.ddggdd135.slimeae.core.items;
 
 import io.github.thebusybiscuit.slimefun4.implementation.SlimefunItems;
-import me.ddggdd135.guguslimefunlib.items.AdvancedCustomItemStack;
-import me.ddggdd135.guguslimefunlib.libraries.version.Version;
+import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
+import me.ddggdd135.slimeae.libs.gugulib.libraries.version.Version;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.core.groups.DummyItemGroup;
 import me.ddggdd135.slimeae.core.groups.MainItemGroup;

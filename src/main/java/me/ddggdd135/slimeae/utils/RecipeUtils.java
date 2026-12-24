@@ -14,7 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
-import me.ddggdd135.guguslimefunlib.api.abstracts.AbstractMachineBlock;
+import me.ddggdd135.slimeae.libs.gugulib.api.abstracts.AbstractMachineBlock;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.CraftType;
 import me.ddggdd135.slimeae.api.autocraft.CraftTypeRegistry;

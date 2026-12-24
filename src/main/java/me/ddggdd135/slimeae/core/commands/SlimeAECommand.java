@@ -3,7 +3,7 @@ package me.ddggdd135.slimeae.core.commands;
 import java.util.*;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.guguslimefunlib.libraries.colors.CMIChatColor;
+import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
 import me.ddggdd135.slimeae.api.SubCommand;
 import me.ddggdd135.slimeae.core.commands.subcommands.HelpCommand;
 import org.bukkit.command.Command;

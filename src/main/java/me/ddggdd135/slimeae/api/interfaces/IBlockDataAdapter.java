@@ -1,8 +1,8 @@
 package me.ddggdd135.slimeae.api.interfaces;
 
 import javax.annotation.Nonnull;
-import me.ddggdd135.guguslimefunlib.libraries.nbtapi.iface.ReadWriteNBT;
-import me.ddggdd135.guguslimefunlib.libraries.nbtapi.iface.ReadableNBT;
+import de.tr7zw.changeme.nbtapi.iface.ReadWriteNBT;
+import de.tr7zw.changeme.nbtapi.iface.ReadableNBT;
 
 public interface IBlockDataAdapter<TData extends IBlockData> {
     @Nonnull

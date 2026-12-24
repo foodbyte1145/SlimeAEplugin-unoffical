@@ -13,10 +13,10 @@ import java.util.Map;
 import java.util.UUID;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.guguslimefunlib.GuguSlimefunLib;
-import me.ddggdd135.guguslimefunlib.libraries.colors.CMIChatColor;
-import me.ddggdd135.guguslimefunlib.libraries.nbtapi.NBT;
-import me.ddggdd135.guguslimefunlib.libraries.nbtapi.NBTType;
+import me.ddggdd135.slimeae.libs.gugulib.GuguLibSupport;
+import me.ddggdd135.slimeae.libs.gugulib.libraries.colors.CMIChatColor;
+import de.tr7zw.changeme.nbtapi.NBT;
+import de.tr7zw.changeme.nbtapi.NBTType;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
 import me.ddggdd135.slimeae.utils.ItemUtils;
@@ -141,15 +141,15 @@ public class MEItemStorageCell extends SlimefunItem implements NotPlaceable {
         });
         if (uuid == null) {
             NBT.modify(itemStack, x -> {
-                x.setUUID(SERVER_UUID_KEY, GuguSlimefunLib.getServerUUID());
+                x.setUUID(SERVER_UUID_KEY, GuguLibSupport.getServerUUID());
             });
-            return GuguSlimefunLib.getServerUUID();
+            return GuguLibSupport.getServerUUID();
         }
 
         return uuid;
     }
 
     public static boolean isCurrentServer(@Nonnull ItemStack itemStack) {
-        return getServerUUID(itemStack).equals(GuguSlimefunLib.getServerUUID());
+        return getServerUUID(itemStack).equals(GuguLibSupport.getServerUUID());
     }
 }

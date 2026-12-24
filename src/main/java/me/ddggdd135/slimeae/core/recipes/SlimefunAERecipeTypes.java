@@ -1,7 +1,7 @@
 package me.ddggdd135.slimeae.core.recipes;
 
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
-import me.ddggdd135.guguslimefunlib.items.AdvancedCustomItemStack;
+import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.core.items.SlimeAEItems;
 import org.bukkit.Material;

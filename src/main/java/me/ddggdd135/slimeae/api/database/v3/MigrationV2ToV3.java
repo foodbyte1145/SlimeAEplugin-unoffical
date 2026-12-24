@@ -6,7 +6,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import me.ddggdd135.guguslimefunlib.GuguSlimefunLib;
+import me.ddggdd135.slimeae.libs.gugulib.GuguLibSupport;
 import me.ddggdd135.slimeae.utils.SerializeUtils;
 import org.bukkit.inventory.ItemStack;
 
@@ -159,7 +159,7 @@ public class MigrationV2ToV3 {
 
     private void migrateStorageData() throws SQLException {
         String selectSql = "SELECT uuid, item_hash, item_base64, amount FROM ae_storagecell_data";
-        String serverUuid = GuguSlimefunLib.getServerUUID().toString();
+        String serverUuid = GuguLibSupport.getServerUUID().toString();
         long now = System.currentTimeMillis();
 
         java.util.List<RawRow> rawRows = new java.util.ArrayList<>();
@@ -274,7 +274,7 @@ public class MigrationV2ToV3 {
                     if (updated == 0) {
                         try (PreparedStatement ins = writeConn.prepareStatement(ddl.upsertCellMeta())) {
                             ins.setString(1, cellUuid);
-                            ins.setString(2, GuguSlimefunLib.getServerUUID().toString());
+                            ins.setString(2, GuguLibSupport.getServerUUID().toString());
                             ins.setLong(3, 0);
                             ins.setLong(4, 0);
                             ins.setString(5, filterJson);

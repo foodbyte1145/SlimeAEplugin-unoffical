@@ -45,7 +45,9 @@ SlimeAE 是一个 Slimefun 附属插件：新增完整的 ME 存储网络——�
 | --- | --- |
 | [Slimefun4](https://resources.guizhanss.com/plugin/Slimefun4) | 必需 |
 | [鬼斩前置库 GuizhanLibPlugin](https://resources.guizhanss.com/plugin/GuizhanLibPlugin) | 必需 |
-| [GuguSlimefunLib](https://resources.guizhanss.com/plugin/GuguSlimefunLib) | 必需 |
+
+> 原 GuguSlimefunLib 前置已内嵌进本插件（含 Item-NBT-API），不再需要单独安装；
+> `plugins/GuguSlimefunLib/server-uuid` 仍作为服务器身份文件沿用，以兼容既有存档与存储元件。
 
 ### 可联动扩展（可选）
 

@@ -24,15 +24,18 @@ dependencies {
     // Core
     compileOnly(libs.paper.api)
     compileOnly(libs.slimefun4)
-    compileOnly(libs.gugu.slimefun.lib)
     compileOnly(libs.guizhan.lib.plugin)
     compileOnly(libs.pinyin)
     compileOnly(libs.sqlite.jdbc)
+    compileOnly(libs.lombok)
+    annotationProcessor(libs.lombok)
 
     // Tools etc.（打包进 jar）
     implementation(libs.bstats)
     implementation(libs.hikaricp)
     implementation(libs.libby.bukkit)
+    // 原由 GuguSlimefunLib shade 内嵌的 Item-NBT-API，现由本插件直接内嵌并 relocate
+    implementation(libs.item.nbt.api)
 
     // Supported Plugins
     compileOnly(libs.infinity.expansion)
@@ -87,6 +90,13 @@ tasks {
         relocate("org.bstats", "me.ddggdd135.slimeae.libs.bstats")
         relocate("com.zaxxer.hikari", "me.ddggdd135.slimeae.libs.hikari")
         relocate("net.byteflux.libby", "me.ddggdd135.slimeae.libs.libby")
+        relocate("de.tr7zw.changeme.nbtapi", "me.ddggdd135.slimeae.libs.nbtapi")
+
+        // NBT-API 内部存在反射/动态加载的 NBT 类型，避免 minimize 裁掉未静态引用的类
+        minimize {
+            exclude(dependency("com.github.TimetownDev:Item-NBT-API:.*"))
+            exclude(dependency("com.github.TimetownDev.Item-NBT-API:.*:.*"))
+        }
 
         exclude("META-INF/*")
 

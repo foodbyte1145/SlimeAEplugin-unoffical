@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.annotation.Nonnull;
-import me.ddggdd135.guguslimefunlib.GuguSlimefunLib;
+import me.ddggdd135.slimeae.libs.gugulib.GuguLibSupport;
 import me.ddggdd135.slimeae.api.items.ItemHashSet;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.MEStorageCellFilterData;
@@ -132,7 +132,7 @@ public class V3FilterController {
             }
 
             if (updated == 0) {
-                String serverUuid = GuguSlimefunLib.getServerUUID().toString();
+                String serverUuid = GuguLibSupport.getServerUUID().toString();
                 String upsertSql = ddl.upsertCellMeta();
                 try (PreparedStatement ps = conn.prepareStatement(upsertSql)) {
                     ps.setString(1, cellUuid);

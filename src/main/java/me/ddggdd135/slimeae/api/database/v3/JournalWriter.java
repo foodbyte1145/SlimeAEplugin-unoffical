@@ -10,7 +10,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import me.ddggdd135.guguslimefunlib.GuguSlimefunLib;
+import me.ddggdd135.slimeae.libs.gugulib.GuguLibSupport;
 
 public class JournalWriter {
     private static final Logger logger = Logger.getLogger("SlimeAE-Journal");
@@ -133,7 +133,7 @@ public class JournalWriter {
     }
 
     private boolean validateServerUuid() {
-        String expected = GuguSlimefunLib.getServerUUID().toString();
+        String expected = GuguLibSupport.getServerUUID().toString();
         try (Connection conn = connMgr.getReadConnection();
                 PreparedStatement ps =
                         conn.prepareStatement("SELECT cell_uuid FROM ae_v3_cell_meta WHERE server_uuid != ? LIMIT 1")) {

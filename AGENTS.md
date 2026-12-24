@@ -41,13 +41,13 @@
 
 ## 2. 技术栈与项目结构（事实核对）
 
-- **构建**：Gradle Kotlin DSL + `com.gradleup.shadow`（9.6.1）；`defaultTasks("clean", "build")`；产物 `build/libs/SlimeAE-<version>.jar`；relocation：`org.bstats`→`me.ddggdd135.slimeae.libs.bstats`、`com.zaxxer.hikari`→`...libs.hikari`、`net.byteflux.libby`→`...libs.libby`。
+- **构建**：Gradle Kotlin DSL + `com.gradleup.shadow`（9.6.1）；`defaultTasks("clean", "build")`；产物 `build/libs/SlimeAE-<version>.jar`；relocation：`org.bstats`→`me.ddggdd135.slimeae.libs.bstats`、`com.zaxxer.hikari`→`...libs.hikari`、`net.byteflux.libby`→`...libs.libby`、`de.tr7zw.changeme.nbtapi`→`me.ddggdd135.slimeae.libs.nbtapi`（NBT-API 排除 minimize 以免裁掉反射加载的类）。
 - **依赖版本**集中在 `gradle/libs.versions.toml`，`build.gradle.kts` 只用 `libs.xxx` 引用；改动依赖先改 catalog。
 - **本地依赖**：`lib/*.jar`（蓬松机器、网络拓展、末地科技、星系、黑曜石科技、异域花园、逻辑工艺、乱序技艺）走 `compileOnly(fileTree("lib"))`；`.gitignore` 有 `!lib/*.jar` 白名单，**不要删**。
-- **plugin.yml**：`version: '${version}'` 占位符由 `processResources.expand` 注入；`depend: [Slimefun, GuguSlimefunLib]`（CMILib 已移除）；`softdepend` 列 12 个扩展。**勿动 depend 列表与物品 ID。**
+- **plugin.yml**：`version: '${version}'` 占位符由 `processResources.expand` 注入；`depend: [Slimefun]`（CMILib、GuguSlimefunLib 均已移除，GuguLib 最小闭包源码内嵌于 `me.ddggdd135.slimeae.libs.gugulib`）；`softdepend` 列 12 个扩展。**勿动 depend 列表与物品 ID。**
 - **数据库**：默认 SQLite（WAL），可切 MySQL；`storage.*` 配置块控制连接池/journal/checkpoint/备份；启动时会自动迁移或要求手动 `/ae migrate`（见 `MigrationV2ToV3`）。
 - **启动顺序**（`SlimeAEPlugin.onEnable()`，新增初始化须插对应阶段）：`loadLibraries()`（libby 运行时拉 sqlite-jdbc 等）→ 检查 GuizhanLibPlugin（缺失即 disable）→ `reloadConfig0()` → `V3DatabaseManager` → `tryUpdate()`（auto-update）→ `SlimeAEItemGroups/SlimeAEItems.onSetup()` → `RecipeUtils.init()` → 注册监听器 → 集成 `isLoaded()` 日志 → `craftTaskPersistence` → 命令注册（15 个子命令）→ 定时任务调度。
-- **CI**：`build.yml`（JDK 21、`./gradlew clean build`、master push/PR 触发）、`release.yml`（版本号取自 `gradle.properties` 的 `version=`，tag `v<version>` 自动 Release）、`test-compatibility.yml`（Paper 1.20.1 / 26.2 矩阵，装 Slimefun4+GuizhanLib+GuguSlimefunLib 后真机加载；不再安装 CMILib）。
+- **CI**：`build.yml`（JDK 21、`./gradlew clean build`、master push/PR 触发）、`release.yml`（版本号取自 `gradle.properties` 的 `version=`，tag `v<version>` 自动 Release）、`test-compatibility.yml`（Paper 1.20.1 / 26.2 矩阵，装 Slimefun4+GuizhanLib 后真机加载；不再安装 CMILib / GuguSlimefunLib）。
 
 ## 3. 决策树
 
@@ -78,6 +78,6 @@
 
 ## 6. 已知债务
 
-- `CMILib` 依赖已移除：`CMIMaterial` 显示用途改为 `utils.MaterialUtils`；颜色处理沿用 GuguSlimefunLib 自带的 `CMIChatColor`（其内部实现不引用 CMILib，字节码已核对）。
+- `CMILib`、`GuguSlimefunLib` 依赖已移除：`CMIMaterial` 显示用途改为 `utils.MaterialUtils`；GuguLib 最小闭包源码内嵌在 `libs.gugulib`（`CMIChatColor` 等），`GuguLibSupport` 沿用 `plugins/GuguSlimefunLib/server-uuid` 保证存档兼容；NBT-API 直接内嵌并 relocate 到 `libs.nbtapi`，MatLib 调用已改为纯 Bukkit API。
 - 部分 system 作用域依赖以 `lib/*.jar` 供货，版本锁死，升级需手动换 jar。
 - 语言文案未抽离，散落代码中；国际化为待办方向。

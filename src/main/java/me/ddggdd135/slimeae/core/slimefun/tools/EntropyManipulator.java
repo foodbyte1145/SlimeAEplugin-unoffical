@@ -11,7 +11,7 @@ import io.github.thebusybiscuit.slimefun4.core.handlers.WeaponUseHandler;
 import io.github.thebusybiscuit.slimefun4.libraries.dough.common.ChatColors;
 import java.util.*;
 import java.util.stream.Collectors;
-import me.ddggdd135.guguslimefunlib.items.AdvancedCustomItemStack;
+import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import org.bukkit.*;
 import org.bukkit.block.Block;

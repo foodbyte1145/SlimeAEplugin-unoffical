@@ -19,7 +19,6 @@ softdepend:
   - FinalTECH-Changed
 depend:
   - Slimefun
-  - GuguSlimefunLib
 
 commands:
   SlimeAE:

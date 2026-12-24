@@ -7,7 +7,7 @@ import java.sql.*;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.logging.Logger;
-import me.ddggdd135.guguslimefunlib.GuguSlimefunLib;
+import me.ddggdd135.slimeae.libs.gugulib.GuguLibSupport;
 
 public class ExportImportManager {
     private static final Logger logger = Logger.getLogger("SlimeAE-ExportImport");
@@ -54,7 +54,7 @@ public class ExportImportManager {
         sb.append("{\"format_version\":3,\"exported_at\":")
                 .append(System.currentTimeMillis())
                 .append(",\"source_server\":\"")
-                .append(GuguSlimefunLib.getServerUUID())
+                .append(GuguLibSupport.getServerUUID())
                 .append("\",");
 
         String metaJson = exportCellMeta(cellUuid);
@@ -146,7 +146,7 @@ public class ExportImportManager {
         if (cellUuid == null) throw new IllegalArgumentException("Invalid export format: no cell uuid");
 
         long size = extractJsonLong(content, "size");
-        String serverUuid = GuguSlimefunLib.getServerUUID().toString();
+        String serverUuid = GuguLibSupport.getServerUUID().toString();
         long now = System.currentTimeMillis();
 
         int count = 0;

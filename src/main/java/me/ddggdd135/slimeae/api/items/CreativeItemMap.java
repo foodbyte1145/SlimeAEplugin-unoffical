@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nonnull;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
-import me.ddggdd135.guguslimefunlib.items.AdvancedCustomItemStack;
+import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;

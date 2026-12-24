@@ -27,8 +27,6 @@ dependencies {
     compileOnly(libs.guizhan.lib.plugin)
     compileOnly(libs.pinyin)
     compileOnly(libs.sqlite.jdbc)
-    compileOnly(libs.lombok)
-    annotationProcessor(libs.lombok)
 
     // Tools etc.（打包进 jar）
     implementation(libs.bstats)

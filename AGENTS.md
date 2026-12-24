@@ -46,8 +46,8 @@
 - **本地依赖**：`lib/*.jar`（蓬松机器、网络拓展、末地科技、星系、黑曜石科技、异域花园、逻辑工艺、乱序技艺）走 `compileOnly(fileTree("lib"))`；`.gitignore` 有 `!lib/*.jar` 白名单，**不要删**。
 - **plugin.yml**：`version: '${version}'` 占位符由 `processResources.expand` 注入；`depend: [Slimefun]`（CMILib、GuguSlimefunLib 均已移除，GuguLib 最小闭包源码内嵌于 `me.ddggdd135.slimeae.libs.gugulib`）；`softdepend` 列 12 个扩展。**勿动 depend 列表与物品 ID。**
 - **数据库**：默认 SQLite（WAL），可切 MySQL；`storage.*` 配置块控制连接池/journal/checkpoint/备份；启动时会自动迁移或要求手动 `/ae migrate`（见 `MigrationV2ToV3`）。
-- **启动顺序**（`SlimeAEPlugin.onEnable()`，新增初始化须插对应阶段）：`loadLibraries()`（libby 运行时拉 sqlite-jdbc 等）→ 检查 GuizhanLibPlugin（缺失即 disable）→ `reloadConfig0()` → `V3DatabaseManager` → `tryUpdate()`（auto-update）→ `SlimeAEItemGroups/SlimeAEItems.onSetup()` → `RecipeUtils.init()` → 注册监听器 → 集成 `isLoaded()` 日志 → `craftTaskPersistence` → 命令注册（15 个子命令）→ 定时任务调度。
-- **CI**：`build.yml`（JDK 21、`./gradlew clean build`、master push/PR 触发）、`release.yml`（版本号取自 `gradle.properties` 的 `version=`，tag `v<version>` 自动 Release）、`test-compatibility.yml`（Paper 1.20.1 / 26.2 矩阵，装 Slimefun4+GuizhanLib 后真机加载；不再安装 CMILib / GuguSlimefunLib）。
+- **启动顺序**（`SlimeAEPlugin.onEnable()`，新增初始化须插对应阶段）：`loadLibraries()`（libby 运行时拉 sqlite-jdbc 等）→ 检查 GuizhanLibPlugin（缺失即 disable）→ `GuguLibSupport.init(this)`（server-uuid + InventoryListener，须早于数据库）→ `reloadConfig0()` → `V3DatabaseManager` → `tryUpdate()`（auto-update）→ `SlimeAEItemGroups/SlimeAEItems.onSetup()` → `RecipeUtils.init()` → 注册监听器 → 集成 `isLoaded()` 日志 → `craftTaskPersistence` → 命令注册（15 个子命令）→ 定时任务调度。
+- **CI**：`build.yml`（JDK 21、`./gradlew clean build`、master push/PR 触发）、`release.yml`（版本号取自 `gradle.properties` 的 `version=`，tag `v<version>` 自动 Release）。不再需要安装 CMILib / GuguSlimefunLib；26.x 兼容通过 `utils.VersionCompat` 与内嵌 `Version` 探测在运行时保证，编译依赖仍用 `paper-api 1.20.1` + `Slimefun4 2025.1.2`。
 
 ## 3. 决策树
 
@@ -78,6 +78,7 @@
 
 ## 6. 已知债务
 
-- `CMILib`、`GuguSlimefunLib` 依赖已移除：`CMIMaterial` 显示用途改为 `utils.MaterialUtils`；GuguLib 最小闭包源码内嵌在 `libs.gugulib`（`CMIChatColor` 等），`GuguLibSupport` 沿用 `plugins/GuguSlimefunLib/server-uuid` 保证存档兼容；NBT-API 直接内嵌并 relocate 到 `libs.nbtapi`，MatLib 调用已改为纯 Bukkit API。
+- `CMILib`、`GuguSlimefunLib` 依赖已移除：`CMIMaterial` 显示用途改为 `utils.MaterialUtils`；GuguLib 最小闭包源码内嵌在 `libs.gugulib`（`CMIChatColor` 等），`GuguLibSupport` 沿用 `plugins/GuguSlimefunLib/server-uuid` 保证存档兼容；NBT-API 直接内嵌并 relocate 到 `libs.nbtapi`，MatLib 调用已改为纯 Bukkit API；内嵌类不使用 Lombok（1.18.36 在 JDK 25 下注解处理器崩溃），getter 均手写。
+- **MC 26.x 双版本兼容**：保持 `paper-api 1.20.1` + Java 17 编译基线，同一份 jar 同时支持 1.20.1~1.21.x 与 26.x；跨版本枚举变化统一走 `utils.VersionCompat`（粒子按候选名、附魔按注册键查找，勿直接引用 26.x 移除的 `Enchantment.LUCK`/旧粒子别名）；`libs.gugulib.libraries.version.Version` 已支持 26.x 探测与未知高版本兜底。运行时 Slimefun4 需为支持 26.x 的构建（如 `f172239-Beta`）。
 - 部分 system 作用域依赖以 `lib/*.jar` 供货，版本锁死，升级需手动换 jar。
 - 语言文案未抽离，散落代码中；国际化为待办方向。

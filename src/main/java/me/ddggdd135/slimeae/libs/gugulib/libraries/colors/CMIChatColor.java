@@ -4,7 +4,6 @@ import java.util.*;
 import java.util.Map.Entry;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import lombok.Getter;
 import me.ddggdd135.slimeae.libs.gugulib.libraries.version.Version;
 import org.bukkit.ChatColor;
 import org.bukkit.Color;
@@ -156,12 +155,10 @@ public class CMIChatColor {
 
     private char c = 10;
 
-    @Getter
     private boolean colorable = true;
 
     private boolean isReset = false;
 
-    @Getter
     private Pattern pattern = null;
 
     private int redChannel = -1;
@@ -169,8 +166,19 @@ public class CMIChatColor {
     private int blueChannel = -1;
     private String hexCode = null;
 
-    @Getter
     private String name;
+
+    public boolean isColorable() {
+        return colorable;
+    }
+
+    public Pattern getPattern() {
+        return pattern;
+    }
+
+    public String getName() {
+        return name;
+    }
 
     public CMIChatColor(String name, char c, int red, int green, int blue) {
         this(name, c, true, false, red, green, blue);

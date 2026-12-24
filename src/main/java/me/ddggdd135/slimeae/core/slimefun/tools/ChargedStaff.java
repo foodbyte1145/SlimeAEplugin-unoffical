@@ -14,6 +14,7 @@ import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.Vector;
+import me.ddggdd135.slimeae.utils.VersionCompat;
 
 public class ChargedStaff extends SlimefunItem implements Rechargeable {
 
@@ -106,7 +107,7 @@ public class ChargedStaff extends SlimefunItem implements Rechargeable {
         World world = loc.getWorld();
         if (world == null) return;
 
-        world.spawnParticle(Particle.SPELL_WITCH, loc, 20, 0.2, 0.2, 0.2, 0.3);
+        world.spawnParticle(VersionCompat.particle("WITCH", "SPELL_WITCH"), loc, 20, 0.2, 0.2, 0.2, 0.3);
         world.playSound(loc, Sound.ENTITY_ILLUSIONER_CAST_SPELL, 1.0F, 1.5F);
     }
 
@@ -114,7 +115,7 @@ public class ChargedStaff extends SlimefunItem implements Rechargeable {
         World world = loc.getWorld();
         if (world == null) return;
 
-        world.spawnParticle(Particle.SMOKE_NORMAL, loc, 10, 0.5, 0.5, 0.5, 0.1);
+        world.spawnParticle(VersionCompat.particle("SMOKE", "SMOKE_NORMAL"), loc, 10, 0.5, 0.5, 0.5, 0.1);
         world.playSound(loc, Sound.BLOCK_FIRE_EXTINGUISH, 0.8F, 1.2F);
     }
 

@@ -1,10 +1,8 @@
 package me.ddggdd135.slimeae.libs.gugulib.libraries.colors;
 
 import java.awt.*;
-import lombok.Getter;
 import org.bukkit.Material;
 
-@Getter
 public enum CMIColors {
     White(0, "White", Material.WHITE_DYE, new Color(249, 255, 254)),
     Orange(1, "Orange", Material.ORANGE_DYE, new Color(249, 128, 29)),
@@ -47,5 +45,21 @@ public enum CMIColors {
             if (one.getId() == id) return one;
         }
         return CMIColors.White;
+    }
+
+    public int getId() {
+        return id;
+    }
+
+    public String getName() {
+        return name;
+    }
+
+    public Material getMaterial() {
+        return material;
+    }
+
+    public Color getColor() {
+        return color;
     }
 }

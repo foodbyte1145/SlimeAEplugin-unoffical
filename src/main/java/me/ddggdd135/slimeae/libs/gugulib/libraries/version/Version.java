@@ -5,7 +5,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
-import lombok.Getter;
 import org.bukkit.Bukkit;
 
 public enum Version {
@@ -35,14 +34,15 @@ public enum Version {
     v1_22_R3,
     v1_23_R1,
     v1_23_R2,
-    v1_23_R3;
+    v1_23_R3,
+    v26_1_R1,
+    v26_2_R1,
+    v26_3_R1;
 
-    @Getter
     private Integer value;
 
     private int[] minorVersions = null;
 
-    @Getter
     private final String shortVersion;
 
     private static int subVersion = 0;
@@ -77,6 +77,14 @@ public enum Version {
                 return true;
         }
         return false;
+    }
+
+    public Integer getValue() {
+        return value;
+    }
+
+    public String getShortVersion() {
+        return shortVersion;
     }
 
     public String getShortFormated() {
@@ -138,6 +146,34 @@ public enum Version {
 
     public static Version getCurrent() {
         if (current != null) return current;
+        if (Bukkit.getServer() == null) return current = v1_20_R1;
+
+        // MC 26.x 起 CraftBukkit 包名不再包含 v1_XX_RX，优先以 Bukkit.getMinecraftVersion() 判定
+        String mcVersion = Bukkit.getMinecraftVersion();
+        if (mcVersion != null) {
+            try {
+                String[] parts = mcVersion.split("\\.");
+                int major = Integer.parseInt(parts[0]);
+                int minor = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
+                subVersion = parts.length > 2 ? Integer.parseInt(parts[2]) : 0;
+                if (major >= 26) {
+                    String target = "v" + major + "_" + minor + "_R1";
+                    for (Version one : values()) {
+                        if (one.name().equalsIgnoreCase(target)) {
+                            return current = one;
+                        }
+                    }
+                    // 未知更高的 26.x+ 版本：退到已定义的最高版本，避免版本判断 NPE
+                    Version highest = values()[values().length - 1];
+                    Bukkit.getConsoleSender()
+                            .sendMessage("§c[SlimeAE] §e未识别的 MC 版本 " + mcVersion + "，按 " + highest.name() + " 处理");
+                    return current = highest;
+                }
+            } catch (Throwable ignored) {
+                // 解析失败则回退到旧版包名探测
+            }
+        }
+
         String[] v = Bukkit.getServer().getClass().getPackage().getName().split("\\.");
 
         try {
@@ -182,10 +218,17 @@ public enum Version {
                 if (ve.startsWith(one.getSimplifiedVersion())) {
                     current = one;
                     Bukkit.getConsoleSender()
-                            .sendMessage("§c[RykenSlimeCustomizer] §eServer version detection needs aditional update");
+                            .sendMessage("§c[SlimeAE] §eServer version detection needs additional update");
                     break;
                 }
             }
+        }
+
+        // 兜底：避免未知版本返回 null 导致 Version.getCurrent().isEqualOrHigher(...) NPE
+        if (current == null) {
+            current = v1_20_R1;
+            Bukkit.getConsoleSender()
+                    .sendMessage("§c[SlimeAE] §e无法识别服务器版本，已回退到 v1_20_R1");
         }
 
         return current;

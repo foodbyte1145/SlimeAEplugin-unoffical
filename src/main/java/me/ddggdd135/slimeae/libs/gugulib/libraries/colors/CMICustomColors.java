@@ -1,8 +1,5 @@
 package me.ddggdd135.slimeae.libs.gugulib.libraries.colors;
 
-import lombok.Getter;
-
-@Getter
 public enum CMICustomColors {
     Black("000000"),
     Dark_Blue("0000C8"),
@@ -1588,6 +1585,14 @@ public enum CMICustomColors {
         this.hex = hex.toLowerCase();
         //	this.extra = extra;
         rgb = Long.parseLong(hex, 16);
+    }
+
+    public String getHex() {
+        return hex;
+    }
+
+    public long getRgb() {
+        return rgb;
     }
 
     //    public String[] getExtra() {

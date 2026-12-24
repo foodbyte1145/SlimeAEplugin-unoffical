@@ -24,6 +24,7 @@ import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.NotNull;
+import me.ddggdd135.slimeae.utils.VersionCompat;
 
 public class EntropyManipulator extends SlimefunItem implements Rechargeable, RecipeDisplayItem {
 
@@ -72,7 +73,7 @@ public class EntropyManipulator extends SlimefunItem implements Rechargeable, Re
             if (victim instanceof LivingEntity) {
                 LivingEntity entity = (LivingEntity) victim;
                 entity.setFireTicks(FIRE_TICKS);
-                playEffect(entity.getLocation(), Particle.SMOKE_LARGE);
+                playEffect(entity.getLocation(), VersionCompat.particle("LARGE_SMOKE", "SMOKE_LARGE"));
                 playSound(entity.getLocation(), Sound.BLOCK_FIRE_AMBIENT);
             }
         };
@@ -172,7 +173,7 @@ public class EntropyManipulator extends SlimefunItem implements Rechargeable, Re
         Material result = COOL_TRANSFORMATIONS.get(block.getType());
         if (result != null) {
             block.setType(result);
-            playEffect(block.getLocation(), Particle.VILLAGER_HAPPY);
+            playEffect(block.getLocation(), VersionCompat.particle("HAPPY_VILLAGER", "VILLAGER_HAPPY"));
         } else {
             tryIgniteBlock(block);
         }
@@ -187,7 +188,7 @@ public class EntropyManipulator extends SlimefunItem implements Rechargeable, Re
                 coolLava(block);
                 break;
         }
-        playEffect(block.getLocation(), Particle.SNOWBALL);
+        playEffect(block.getLocation(), VersionCompat.particle("ITEM_SNOWBALL", "SNOWBALL"));
     }
 
     private void freezeWater(Block block) {
@@ -218,7 +219,7 @@ public class EntropyManipulator extends SlimefunItem implements Rechargeable, Re
         World world = location.getWorld();
         if (world == null) return;
 
-        world.spawnParticle(Particle.VILLAGER_HAPPY, location.clone().add(0.5, 0.3, 0.5), 15, 0.3, 0.2, 0.3, 0.15);
+        world.spawnParticle(VersionCompat.particle("HAPPY_VILLAGER", "VILLAGER_HAPPY"), location.clone().add(0.5, 0.3, 0.5), 15, 0.3, 0.2, 0.3, 0.15);
         world.spawnParticle(Particle.COMPOSTER, location.clone().add(0.5, 0.5, 0.5), 8, 0.2, 0.1, 0.2, 0.1);
     }
 
@@ -260,11 +261,11 @@ public class EntropyManipulator extends SlimefunItem implements Rechargeable, Re
     }
 
     private void spawnSmoke(Location location) {
-        playEffect(location, Particle.SMOKE_NORMAL);
+        playEffect(location, VersionCompat.particle("SMOKE", "SMOKE_NORMAL"));
     }
 
     private void showAngryVillagerParticles(Location location) {
-        playEffect(location, Particle.VILLAGER_ANGRY);
+        playEffect(location, VersionCompat.particle("ANGRY_VILLAGER", "VILLAGER_ANGRY"));
     }
 
     private boolean isFluid(Material material) {

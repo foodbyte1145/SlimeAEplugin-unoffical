@@ -54,6 +54,7 @@ import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
+import me.ddggdd135.slimeae.utils.VersionCompat;
 
 public class METerminal extends TickingBlock implements IMEObject, InventoryBlock, IItemFilterFindableWithGuide {
     public static final Comparator<Map.Entry<ItemStack, Long>> ALPHABETICAL_SORT = Comparator.comparing(
@@ -848,7 +849,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         if (meta != null) {
             meta.setDisplayName(CMIChatColor.translate("&a搜索中: &f" + filter));
             meta.setLore(CMIChatColor.translate(List.of("", "&e左键修改过滤器", "&e右键清除过滤器", "&aShift点击将在粘液书中搜索当前物品")));
-            meta.addEnchant(Enchantment.LUCK, 1, true);
+            meta.addEnchant(VersionCompat.enchantment("luck_of_the_sea"), 1, true);
             meta.addItemFlags(ItemFlag.HIDE_ENCHANTS);
             item.setItemMeta(meta);
         }

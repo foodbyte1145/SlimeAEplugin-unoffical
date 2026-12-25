@@ -8,6 +8,7 @@ import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.core.attributes.NotPlaceable;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -128,24 +129,31 @@ public class MEItemStorageCell extends SlimefunItem implements NotPlaceable {
         MEStorageCellCache meStorageCellCache = getStorageFast(itemStack);
         if (meStorageCellCache == null) return;
         if (isCreativeCell(meStorageCellCache)) return;
+        MEStorageCellCache.LoreSnapshot snapshot = meStorageCellCache.snapshotForLore();
         List<String> lores = new ArrayList<>();
-        lores.add(
-                ColorService.asLegacyString("&e已存储 " + meStorageCellCache.getStored() + "/" + meStorageCellCache.getSize()));
+        lores.add(ColorService.asLegacyString("&e已存储 " + snapshot.stored() + "/" + snapshot.size()));
         lores.add("");
-        List<Map.Entry<ItemStack, Long>> storages = meStorageCellCache.getStorageUnsafe().entrySet().stream()
-                .sorted(ALPHABETICAL_SORT)
-                .toList();
-        int lines = 0;
-        for (Map.Entry<ItemStack, Long> entry : storages) {
-            if (lines >= 8) {
-                lores.add(ColorService.asLegacyString("&e------还有" + (storages.size() - lines) + "项------"));
-                break;
-            }
-            lines++;
+        List<Map.Entry<ItemStack, Long>> visible = firstEight(snapshot.entries(), ALPHABETICAL_SORT);
+        for (Map.Entry<ItemStack, Long> entry : visible) {
             lores.add(ColorService.asLegacyString(
                     lorePrefix + ItemUtils.getItemName(entry.getKey()) + " - " + entry.getValue() + "&r"));
         }
+        int remaining = snapshot.entries().size() - visible.size();
+        if (remaining > 0) lores.add(ColorService.asLegacyString("&e------还有" + remaining + "项------"));
         itemStack.setLore(lores);
+    }
+
+    /** 等价于稳定排序后取前八项。相同名称的后到条目排在已有条目之后。 */
+    static <T> List<T> firstEight(List<T> entries, Comparator<? super T> order) {
+        List<T> top = new ArrayList<>(8);
+        for (T item : entries) {
+            int index = top.size();
+            while (index > 0 && order.compare(item, top.get(index - 1)) < 0) index--;
+            if (index == 8) continue;
+            if (top.size() == 8) top.remove(7);
+            top.add(index, item);
+        }
+        return top;
     }
 
     @Nonnull

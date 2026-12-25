@@ -24,6 +24,13 @@ SlimeAE 是一个 Slimefun 附属插件：新增完整的 ME 存储网络——�
 > 如果你遇到问题或者是有好的想法，可以在[反馈提交入口](https://github.com/foodbyte1145/SlimeAEplugin-unoffical/issues)提个issue
 > 当然如果你有能力，欢迎给本仓库提个pr。awa
 
+### 1.27 更新
+
+- 网络拓扑、设备和自动合成分帧处理。服务器平均 MSPT 达到 45 时缩短切片，繁忙时一轮网络任务可能跨多个服务器 tick。
+- 后台查询挂起任务并解析 JSON，主线程核对网络实例后恢复。清理记录时校验版本，防止误删后续挂起的任务。
+- 存储元件在读锁内获取总量和物品明细，显示时只选取排在前八的物品。
+- 构建与运行基线升至 Java 21。升级前请确认服务端运行环境。
+
 ### 新增功能、优化以及bug修复
 
 1. 大幅优化了机器性能。
@@ -40,6 +47,8 @@ SlimeAE 是一个 Slimefun 附属插件：新增完整的 ME 存储网络——�
 12. 新增`流程配方管理器`，用于管理流程配方。
 
 ## 前置
+
+服务器须使用 **Java 21 或更高版本**，并满足所用 Paper 和 Slimefun 构建的运行要求。在旧服升级插件前，请先确认服务端支持对应的 Java 版本。Java 17 无法加载此构建。
 
 | 插件 | 说明 |
 | --- | --- |
@@ -105,11 +114,13 @@ SlimeAE 是一个 Slimefun 附属插件：新增完整的 ME 存储网络——�
 
 ## 构建
 
+安装 JDK 21 后，Gradle Wrapper 会用 Java 21 工具链编译插件和运行测试。
+
 ```bash
 ./gradlew clean build
 ```
 
-产物：`build/libs/SlimeAE-<version>.jar`（Java 17+，Gradle 9.8 wrapper 自动下载）。
+构建成功后，插件位于 `build/libs/SlimeAE-<version>.jar`。
 
 部分扩展依赖（蓬松机器、网络拓展等）以本地 `lib/*.jar` 形式提供，编译期使用，运行时按服务器实际安装的插件接入。
 

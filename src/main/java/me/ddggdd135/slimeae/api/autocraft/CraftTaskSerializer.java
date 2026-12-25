@@ -27,8 +27,10 @@ public final class CraftTaskSerializer {
     }
 
     public static CraftingRecipe deserializeRecipe(byte[] data) {
-        JsonObject obj =
-                JsonParser.parseString(new String(data, StandardCharsets.UTF_8)).getAsJsonObject();
+        return deserializeRecipe(JsonParser.parseString(new String(data, StandardCharsets.UTF_8)).getAsJsonObject());
+    }
+
+    public static CraftingRecipe deserializeRecipe(JsonObject obj) {
         String typeName = obj.get("craftType").getAsString();
         CraftType craftType = CraftType.fromName(typeName);
         if (craftType == null) return null;
@@ -61,13 +63,14 @@ public final class CraftTaskSerializer {
     }
 
     public static List<CraftStep> deserializeSteps(byte[] data) {
-        JsonArray arr =
-                JsonParser.parseString(new String(data, StandardCharsets.UTF_8)).getAsJsonArray();
+        return deserializeSteps(JsonParser.parseString(new String(data, StandardCharsets.UTF_8)).getAsJsonArray());
+    }
+
+    public static List<CraftStep> deserializeSteps(JsonArray arr) {
         List<CraftStep> steps = new ArrayList<>();
         for (JsonElement elem : arr) {
             JsonObject obj = elem.getAsJsonObject();
-            byte[] recipeBytes = obj.get("recipe").toString().getBytes(StandardCharsets.UTF_8);
-            CraftingRecipe recipe = deserializeRecipe(recipeBytes);
+            CraftingRecipe recipe = deserializeRecipe(obj.getAsJsonObject("recipe"));
             if (recipe == null) return null;
             long amount = obj.get("amount").getAsLong();
             CraftStep step = new CraftStep(recipe, amount);
@@ -106,9 +109,11 @@ public final class CraftTaskSerializer {
     }
 
     public static Map<CraftStep, Set<CraftStep>> deserializeDeps(byte[] data, List<CraftStep> steps) {
+        return deserializeDeps(JsonParser.parseString(new String(data, StandardCharsets.UTF_8)).getAsJsonObject(), steps);
+    }
+
+    public static Map<CraftStep, Set<CraftStep>> deserializeDeps(JsonObject obj, List<CraftStep> steps) {
         Map<CraftStep, Set<CraftStep>> deps = new HashMap<>();
-        JsonObject obj =
-                JsonParser.parseString(new String(data, StandardCharsets.UTF_8)).getAsJsonObject();
         for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
             int idx = Integer.parseInt(entry.getKey());
             if (idx < 0 || idx >= steps.size()) continue;
@@ -138,17 +143,19 @@ public final class CraftTaskSerializer {
     }
 
     public static ItemStorage deserializeStorage(byte[] data) {
+        return deserializeStorage(JsonParser.parseString(new String(data, StandardCharsets.UTF_8)).getAsJsonArray());
+    }
+
+    public static ItemStorage deserializeStorage(JsonArray arr) {
         ItemStorage storage = new ItemStorage();
-        JsonArray arr =
-                JsonParser.parseString(new String(data, StandardCharsets.UTF_8)).getAsJsonArray();
         for (JsonElement elem : arr) {
             JsonObject obj = elem.getAsJsonObject();
             String itemStr = obj.get("item").getAsString();
             long amount = obj.get("amount").getAsLong();
             Object deserialized = SerializeUtils.string2Object(itemStr);
-            if (deserialized instanceof ItemStack itemStack) {
-                storage.addItem(new ItemKey(itemStack), amount);
-            }
+            // 任一条目不可读时保留整条记录，禁止以部分库存完成退款后删除原始存档。
+            if (!(deserialized instanceof ItemStack itemStack)) return null;
+            storage.addItem(new ItemKey(itemStack), amount);
         }
         return storage;
     }

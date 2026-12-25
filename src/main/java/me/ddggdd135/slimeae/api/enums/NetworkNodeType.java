@@ -42,7 +42,7 @@ public enum NetworkNodeType {
         return OTHER;
     }
 
-    /** 是否参与异步网络 tick（对应原来的 tickableChildren 判定）。 */
+    /** 是否参与主线程网络 tick（对应原来的 tickableChildren 判定）。 */
     public boolean isTickable() {
         return this == DRIVE || this == ASSEMBLER || this == PARALLEL_DRIVER;
     }

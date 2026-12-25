@@ -1,6 +1,8 @@
 package me.ddggdd135.slimeae.api.database.v3;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -30,6 +32,7 @@ class PersistenceRegressionTest {
     private static final class InMemoryDb implements ConnectionManager, AutoCloseable {
         private final String url = "jdbc:sqlite:file:ae_test_" + UUID.randomUUID() + "?mode=memory&cache=shared";
         private final Connection anchor;
+        private volatile Thread reader;
 
         InMemoryDb() throws SQLException {
             anchor = DriverManager.getConnection(url);
@@ -48,7 +51,10 @@ class PersistenceRegressionTest {
             return c;
         }
 
-        @Override public Connection getReadConnection() throws SQLException { return getWriteConnection(); }
+        @Override public Connection getReadConnection() throws SQLException {
+            reader = Thread.currentThread();
+            return getWriteConnection();
+        }
         @Override public boolean isMysql() { return false; }
         @Override public void shutdown() {}
 
@@ -200,6 +206,76 @@ class PersistenceRegressionTest {
             JournalWriter writer = new JournalWriter(new SqliteWriteStrategy(), changes, db);
             assertEquals(1, writer.flushRows(null));
             assertEquals(1, db.scalar("SELECT COUNT(*) FROM ae_v3_journal"));
+        }
+    }
+
+    @Test
+    void failedRestoreQueryDoesNotBlockWriterOrNextRead() throws Exception {
+        try (InMemoryDb db = new InMemoryDb()) {
+            CraftTaskPersistence persistence = new CraftTaskPersistence(db);
+            try {
+                var key = new CraftTaskPersistence.ControllerKey("world", 1, 2, 3);
+                // 首次查询时故意还没有合成任务表，失败不能被解释为空结果。
+                org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.ExecutionException.class,
+                        () -> persistence.readSuspended(key).get(5, TimeUnit.SECONDS));
+                persistence.initSchema();
+                assertTrue(persistence.readSuspended(key).get(5, TimeUnit.SECONDS).isEmpty());
+            } finally {
+                persistence.shutdown();
+            }
+        }
+    }
+
+    @Test
+    void restoreReadsOnlySuspendedRowsOffThreadAndDeletesOnlyTheReadVersion() throws Exception {
+        try (InMemoryDb db = new InMemoryDb()) {
+            CraftTaskPersistence persistence = new CraftTaskPersistence(db);
+            try {
+                persistence.initSchema();
+                UUID id = UUID.randomUUID();
+                var key = new CraftTaskPersistence.ControllerKey("world", 1, 2, 3);
+                try (PreparedStatement insert = db.anchor.prepareStatement(
+                        "INSERT INTO ae_v3_craft_tasks(task_id,controller_world,controller_x,controller_y,controller_z,"
+                                + "recipe_data,task_count,steps_data,deps_data,completed_idx,storage_data,"
+                                + "global_fail,cancel_fail,is_cancelling,is_suspended,created_at,suspended_at,"
+                                + "player_uuid,submitted_at,state_version)"
+                                + " VALUES(?,'world',1,2,3,?,1,'[]','{}','3,1','[]',0,0,0,?,?,1,NULL,0,17)")) {
+                    for (int i = 0; i < 3; i++) {
+                        insert.setString(1, i == 1 ? id.toString() : UUID.randomUUID().toString());
+                        insert.setString(2, i == 2 ? "REFUND" : "{}");
+                        insert.setInt(3, i == 0 ? 0 : 1);
+                        insert.setInt(4, i);
+                        insert.executeUpdate();
+                    }
+                }
+
+                var rows = persistence.readSuspended(key).get(5, TimeUnit.SECONDS);
+                assertNotSame(Thread.currentThread(), db.reader);
+                assertEquals(2, rows.size());
+                var first = rows.removeFirst();
+                assertEquals(id, first.taskId);
+                assertEquals(17, first.version);
+                assertFalse(first.refund);
+                assertEquals(java.util.Set.of(1, 3), first.completedIndices);
+                assertTrue(first.steps.isEmpty());
+                assertTrue(rows.getFirst().refund);
+                assertTrue(rows.getFirst().storage.isEmpty());
+
+                try (Statement st = db.anchor.createStatement()) {
+                    st.executeUpdate("UPDATE ae_v3_craft_tasks SET state_version=18 WHERE task_id='" + id + "'");
+                }
+                persistence.deleteSuspended(id, first.version);
+                persistence.deleteSuspended(rows.getFirst().taskId, 17);
+                var remaining = persistence.readSuspended(key).get(5, TimeUnit.SECONDS);
+                assertEquals(1, remaining.size());
+                assertEquals(18, remaining.getFirst().version);
+                assertEquals(id, remaining.getFirst().taskId);
+                persistence.delete(id);
+                assertTrue(persistence.readSuspended(key).get(5, TimeUnit.SECONDS).isEmpty());
+                assertEquals(1, db.scalar("SELECT COUNT(*) FROM ae_v3_craft_tasks"));
+            } finally {
+                persistence.shutdown();
+            }
         }
     }
 

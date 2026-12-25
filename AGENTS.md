@@ -4,7 +4,7 @@
 
 ## TL;DR（太长了不看）
 
-1. 本仓库是 **Minecraft Paper + Slimefun4 附属插件**（Java 17 目标 / Gradle Kotlin DSL / Shadow），所有改动必须通过 `./gradlew clean build` 验收后才能提交，禁止提交未编译验证的代码。
+1. 本仓库是 **Minecraft Paper + Slimefun4 附属插件**（Java 21 目标 / Gradle Kotlin DSL / Shadow），所有改动必须通过 `./gradlew clean build` 验收后才能提交，禁止提交未编译验证的代码。
 2. 玩家可见文案散落在代码中，项目没有统一的 lang 目录。颜色处理走 `utils.ColorService`，日志一律走 `getLogger()`。**禁止** `System.out.println`、改动已注册的 Slimefun 物品 ID 或执行 `git push -f`。
 3. 功能分支合入 `main`（origin 默认分支）。提交信息遵循 Conventional Commits（`feat:`/`fix:`/`docs:`/`refactor:`/`chore:`）。
 4. 样式/视觉类改动由开发者目视确认，AI 只做静态核对（编译 + grep + YAML 解析），不启动浏览器或截图工具。
@@ -17,7 +17,7 @@
 | --- | --- |
 | 定位 | Minecraft Paper 服务器插件，**Slimefun4 附属**：AE 风格的 ME 存储网络（控制器、终端、总线、存储元件、自动合成） |
 | 入口类 | `me.ddggdd135.slimeae.SlimeAEPlugin`（`extends JavaPlugin implements SlimefunAddon`） |
-| 版本目标 | 编译目标 Java 17（`options.release = 17`）、Paper 1.20.1 API、Slimefun4 2025.1.2、`api-version: 1.16` |
+| 版本目标 | 编译目标 Java 21（`options.release = 21`）、Paper 1.20.1 API、Slimefun4 2025.1.2、`api-version: 1.16` |
 | 仓库策略 | `origin` 指向 `foodbyte1145/SlimeAEplugin-unoffical`。当前工作副本未配置 `upstream`，原项目为 `TimetownDev/SlimeAE`。推送由开发者执行 |
 | AI 职责范围 | 编写/修改功能代码、Bug 修复、构建/CI 维护、文档维护 |
 | AI 不负责 | 发布版本、推送远端、git 历史改写 |
@@ -105,9 +105,9 @@
 
 - `CMILib`、`GuguSlimefunLib` 依赖已移除：`CMIMaterial` 显示用途改为 `utils.MaterialUtils`；GuguLib 最小闭包源码内嵌在 `libs.gugulib`，`GuguLibSupport` 沿用 `plugins/GuguSlimefunLib/server-uuid` 保证存档兼容；NBT-API 直接内嵌并 relocate 到 `libs.nbtapi`，MatLib 调用已改为纯 Bukkit API；内嵌类不使用 Lombok（1.18.36 在 JDK 25 下注解处理器崩溃），getter 均手写。
 - **颜色解析统一走 `utils.ColorService`**，基于 Paper 提供的 Adventure（`MiniMessage` 和支持十六进制颜色的 `LegacyComponentSerializer`）。源码中既有 `<#RRGGBB>` 标签，也有 `&` 颜色码。消息使用 `ColorService.component(...)` 并传给 `sendMessage(Component)`，Slimefun 的 String 边界使用 `ColorService.asLegacyString(...)`，纯文本使用 `ColorService.stripColor(...)`。旧 `CMIChatColor`、`CMIColors`、`CMICustomColors` 已删除，勿再新增 CMIC 专属颜色语法。
-- **跨版本兼容目标**是使用同一份 JAR 支持 MC 1.20.1～1.21.x 和 26.x。保持 `paper-api 1.20.1` 和 Java 17 编译基线。跨版本枚举变化统一走 `utils.VersionCompat`，粒子按候选名查找，附魔按注册键查找，勿直接引用 `Enchantment.LUCK` 或旧粒子别名。`libs.gugulib.libraries.version.Version` 能探测 26.x，遇到更高的未知版本时按已定义的最高版本处理。在 26.x 上运行需使用支持该版本的 Slimefun4 构建。
-- **1.23 审查修复约定**：所有 journal 写入经 `JournalWriter.flushRows` 单队列串行化，整盘删除是 checkpoint 顺序边界；`server-uuid` 首次创建与读取统一派生；合成任务持久化使用单调 `state_version` 条件更新；元件冷加载走 `MEStorageCellCache.preloadAsync` 后台查询并回主线程发布；缓存统一通过 `core.slimefun.BoundedCache` 限界，活跃元件与未落盘变更受保护；`NetworkTickerTask` 所有网络共享 8ms 单帧刷新预算并轮转起点；异步规划只读取 `NetworkInfo.PlanningSnapshot` 同一代快照，且受 `PLAN_ADMISSION` 准入上限约束。勿绕过这些入口直接操作 `DirtyTracker`、菜单或静态缓存。
+- **跨版本兼容目标**是使用同一份 JAR 支持 MC 1.20.1～1.21.x 和 26.x。保持 `paper-api 1.20.1` 和 Java 21 编译基线。跨版本枚举变化统一走 `utils.VersionCompat`，粒子按候选名查找，附魔按注册键查找，勿直接引用 `Enchantment.LUCK` 或旧粒子别名。`libs.gugulib.libraries.version.Version` 能探测 26.x，遇到更高的未知版本时按已定义的最高版本处理。在 26.x 上运行需使用支持该版本的 Slimefun4 构建。
+- **1.23 审查修复约定**：所有 journal 写入经 `JournalWriter.flushRows` 单队列串行化，整盘删除是 checkpoint 顺序边界；`server-uuid` 首次创建与读取统一派生；合成任务持久化使用单调 `state_version` 条件更新；元件冷加载走 `MEStorageCellCache.preloadAsync` 后台查询并回主线程发布；缓存统一通过 `core.slimefun.BoundedCache` 限界，活跃元件与未落盘变更受保护；`NetworkTickerTask` 所有网络共享最多 8ms 的单帧刷新预算并轮转，设备与合成任务按 `TickQueue` 分帧推进；异步规划只读取 `NetworkInfo.PlanningSnapshot` 同一代快照，且受 `PLAN_ADMISSION` 准入上限约束。勿绕过这些入口直接操作 `DirtyTracker`、菜单或静态缓存。
 - `lib/*.jar` 是本地编译依赖，升级需手动更换对应 JAR。
-- `onEnable()` 的数据库初始化和 `NetworkTickerTask` 调用的 `CraftTaskPersistence.tryRestore()` 仍含同步数据库操作。后续改动须遵守第 5 节的主线程 I/O 约束。
+- `onEnable()` 的数据库初始化仍含同步数据库操作。挂起任务恢复由 `CraftTaskPersistence.requestRestore()` 排队，后台读取后通过 `advanceRestores()` 在主线程按预算应用。后续改动须遵守第 5 节的主线程 I/O 约束。
 - 部分管理命令检查 `slimeae.admin`，当前 `plugin.yml` 的 `permissions` 尚未声明该节点。`/ae clean` 和 `/ae cleardata` 共用 `slimeae.cleardata`。
 - 语言文案未抽离，散落代码中；国际化为待办方向。

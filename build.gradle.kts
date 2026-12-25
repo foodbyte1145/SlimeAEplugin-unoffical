@@ -7,7 +7,8 @@ group = "me.ddggdd135.slimeae"
 version = project.property("version").toString()
 
 java {
-    // 不钉 toolchain：本机/CI JDK 版本可能不同，统一由 compileJava 的 options.release 控制目标
+    // 与 CI、JitPack 和 NetworksExpansion 的编译依赖保持一致。
+    toolchain.languageVersion.set(JavaLanguageVersion.of(21))
 }
 
 repositories {
@@ -62,16 +63,19 @@ tasks.withType<JavaExec>().configureEach {
     systemProperty("sun.stderr.encoding", "UTF-8")
 }
 
+tasks.withType<JavaCompile>().configureEach {
+    // Gradle 守护进程可能沿用系统编码，主代码和测试都按 UTF-8 编译。
+    options.encoding = "UTF-8"
+    options.release = 21
+}
+
 tasks {
     compileJava {
         options.compilerArgs.add("-Xlint:-removal")
-        // 源码含中文注释，Windows 下 JVM 默认 GBK 会导致 javac 报"不可映射字符"
-        options.encoding = "UTF-8"
-        // paper-api 1.20.1 为 Java 17 字节码，且 1.20.1 运行时要求 17，目标从原 16 升至 17
-        options.release = 17
     }
 
     processResources {
+        filteringCharset = "UTF-8"
         filesMatching("plugin.yml") {
             expand("version" to project.version.toString())
         }

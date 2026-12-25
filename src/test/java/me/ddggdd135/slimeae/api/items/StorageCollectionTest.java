@@ -2,6 +2,8 @@ package me.ddggdd135.slimeae.api.items;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import me.ddggdd135.slimeae.api.MEStorageCellFilterData;
+import me.ddggdd135.slimeae.api.MEStorageCellStorageData;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.Test;
@@ -65,6 +67,25 @@ class StorageCollectionTest {
         assertNotEquals(initial, view.getContentFingerprint());
         assertEquals(7L, view.getStorageUnsafe().getKey(a));
         assertEquals(3L, view.getStorageUnsafe().getKey(b));
+    }
+
+    @Test void loreSnapshotKeepsCountsAndTotalsAfterCellChanges() {
+        MEStorageCellStorageData data = new MEStorageCellStorageData();
+        ItemHashMap<Long> items = new ItemHashMap<>();
+        items.putKey(a, 12L);
+        data.setStorages(items);
+        data.setStored(12L);
+        data.setSize(64L);
+        MEStorageCellCache cell = new MEStorageCellCache(data, new MEStorageCellFilterData());
+        var snapshot = cell.snapshotForLore();
+        items.putKey(a, 42L);
+        data.setStored(42L);
+        assertEquals(12L, snapshot.stored());
+        assertEquals(64L, snapshot.size());
+        assertEquals(12L, snapshot.entries().get(0).getValue());
+        assertThrows(UnsupportedOperationException.class, () -> snapshot.entries().get(0).setValue(9L));
+        assertThrows(UnsupportedOperationException.class, snapshot.entries()::clear);
+        assertEquals(42L, cell.snapshotForLore().stored());
     }
 
     @Test void removedDiskCannotBeReachedByCachedIndex() {

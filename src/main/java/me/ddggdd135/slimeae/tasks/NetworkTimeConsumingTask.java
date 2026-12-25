@@ -1,96 +1,44 @@
 package me.ddggdd135.slimeae.tasks;
 
-import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.Iterator;
 import java.util.logging.Level;
-import javax.annotation.Nonnull;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.enums.AETaskType;
-import me.ddggdd135.slimeae.api.events.AEPostTaskEvent;
-import me.ddggdd135.slimeae.api.events.AEPreTaskEvent;
 import me.ddggdd135.slimeae.api.interfaces.IMEObject;
 import me.ddggdd135.slimeae.core.NetworkInfo;
-import org.bukkit.Bukkit;
+import org.bukkit.Location;
 
-public class NetworkTimeConsumingTask implements Runnable {
-    private int tickRate;
-    private boolean halted = false;
-
-    private volatile boolean paused = false;
-
-    public void start(@Nonnull SlimeAEPlugin plugin) {
-        this.tickRate = Slimefun.getCfg().getInt("URID.custom-ticker-delay");
-        Bukkit.getScheduler().runTaskLater(SlimeAEPlugin.getInstance(), this, 10);
+public class NetworkTimeConsumingTask extends NetworkTickLoop {
+    public NetworkTimeConsumingTask() {
+        super(AETaskType.NETWORK_TIME_CONSUMING, 2_000_000L);
     }
 
     @Override
-    public void run() {
-        long startTime = System.currentTimeMillis();
+    protected TickQueue.Work newWork(NetworkInfo info) {
+        if (info.getTimeConsumingChildren().isEmpty()) return null;
+        return new TickQueue.Work() {
+            private Iterator<Location> children;
 
-        run0();
-
-        if (halted) return;
-
-        long elapsed = System.currentTimeMillis() - startTime;
-        long nextDelay = Math.max(tickRate * 50L - elapsed, 0) / 50;
-
-        Bukkit.getScheduler().runTaskLater(SlimeAEPlugin.getInstance(), this, nextDelay);
-    }
-
-    public void run0() {
-        if (paused) {
-            return;
-        }
-
-        try {
-            // Run our ticker code
-            if (!halted) {
-                AEPreTaskEvent preTaskEventEvent = new AEPreTaskEvent(AETaskType.NETWORK_TIME_CONSUMING);
-                Bukkit.getPluginManager().callEvent(preTaskEventEvent);
-                if (preTaskEventEvent.isCancelled()) return;
-
-                // ArrayList 快照：避免每周期 HashSet 哈希计算与桶分配
-                List<NetworkInfo> allNetworkData =
-                        new ArrayList<>(SlimeAEPlugin.getNetworkData().AllNetworkData);
-
-                for (NetworkInfo networkInfo : allNetworkData) {
-                    if (networkInfo.isDisposed()) continue;
-                    networkInfo.getChildren().forEach(x -> {
-                        IMEObject slimefunItem =
-                                SlimeAEPlugin.getNetworkData().AllNetworkBlocks.get(x);
-                        if (slimefunItem == null) return;
-                        slimefunItem.onNetworkTimeConsumingTick(x.getBlock(), networkInfo);
-                    });
+            @Override
+            public boolean advance(long deadline) {
+                if (!info.isCurrentNetwork() || !info.getController().isChunkLoaded()
+                        || info.needsChildrenUpdate()) return true;
+                if (children == null) children = info.getTimeConsumingChildren().iterator();
+                while (children.hasNext()) {
+                    if (System.nanoTime() >= deadline) return false;
+                    Location loc = children.next();
+                    if (!info.getTimeConsumingChildren().contains(loc)) continue;
+                    IMEObject item = SlimeAEPlugin.getNetworkData().AllNetworkBlocks.get(loc);
+                    if (item == null || !loc.isChunkLoaded()) continue;
+                    try {
+                        item.onNetworkTimeConsumingTick(loc.getBlock(), info);
+                    } catch (Exception | LinkageError e) {
+                        SlimeAEPlugin.getInstance().getLogger().log(Level.SEVERE, "Failed to tick " + loc, e);
+                    }
+                    if (info.isDisposed()) return true;
                 }
-
-                AEPostTaskEvent postTaskEvent = new AEPostTaskEvent(AETaskType.NETWORK_TIME_CONSUMING);
-                Bukkit.getPluginManager().callEvent(postTaskEvent);
+                return true;
             }
-        } catch (Exception | LinkageError x) {
-            SlimeAEPlugin.getInstance()
-                    .getLogger()
-                    .log(Level.SEVERE, x, () -> "An Exception was caught while ticking Networks for SlimeAE");
-        }
-    }
-
-    public boolean isHalted() {
-        return halted;
-    }
-
-    public void halt() {
-        halted = true;
-    }
-
-    public int getTickRate() {
-        return tickRate;
-    }
-
-    public boolean isPaused() {
-        return paused;
-    }
-
-    public void setPaused(boolean paused) {
-        this.paused = paused;
+        };
     }
 }

@@ -6,6 +6,8 @@ import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.Stack;
@@ -66,26 +68,33 @@ public class NetworkUtils {
         SlimeAEPlugin.getNetworkData().AllCraftHolders.remove(location);
     }
 
-    public static void scan(Block block, Set<Location> blocks) {
-        Stack<Location> stack = new Stack<>();
-        stack.push(block.getLocation());
-        while (!stack.empty()) {
-            Location next = stack.pop();
-            for (BlockFace blockFace : Valid_Faces) {
-                Location testLocation = next.clone().add(blockFace.getDirection());
-                if (blocks.contains(testLocation)) continue;
-                if (SlimeAEPlugin.getNetworkData().AllNetworkBlocks.containsKey(testLocation)) {
-                    if (!loadNetworkObject(testLocation)) continue;
-                    blocks.add(testLocation);
-                    stack.push(testLocation);
-                } else {
-                    if (loadNetworkObject(testLocation)) {
-                        blocks.add(testLocation);
-                        stack.push(testLocation);
-                    }
+    /** 主线程增量遍历，每次检查完一个方块的相邻位置后可以让出。 */
+    public static final class Scan {
+        private final Deque<Location> pending = new ArrayDeque<>();
+        private final Set<Location> blocks;
+
+        public Scan(Location root, Set<Location> blocks) {
+            pending.push(root);
+            this.blocks = blocks;
+        }
+
+        public boolean advance(long deadline) {
+            while (!pending.isEmpty()) {
+                if (System.nanoTime() >= deadline) return false;
+                Location next = pending.pop();
+                for (BlockFace face : Valid_Faces) {
+                    Location adjacent = next.clone().add(face.getDirection());
+                    if (blocks.contains(adjacent) || !loadNetworkObject(adjacent)) continue;
+                    blocks.add(adjacent);
+                    pending.push(adjacent);
                 }
             }
+            return true;
         }
+    }
+
+    public static void scan(Block block, Set<Location> blocks) {
+        new Scan(block.getLocation(), blocks).advance(Long.MAX_VALUE);
     }
 
     public static Set<Location> scan(Block block) {

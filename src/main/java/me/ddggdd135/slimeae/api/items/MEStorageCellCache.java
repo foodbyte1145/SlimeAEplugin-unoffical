@@ -397,6 +397,23 @@ public class MEStorageCellCache implements IStorage {
         return storageData.getStored();
     }
 
+    public record LoreSnapshot(long stored, long size, List<Map.Entry<ItemStack, Long>> entries) {}
+
+    /** 总量和条目取自同一读锁区间。ItemKey 的单件模板只读共享，数量独立复制，锁外再查名称。 */
+    public LoreSnapshot snapshotForLore() {
+        rwLock.readLock().lock();
+        try {
+            ItemHashMap<Long> items = storageData.getStorage();
+            List<Map.Entry<ItemStack, Long>> entries = new ArrayList<>(items.size());
+            for (Map.Entry<ItemKey, Long> entry : items.keyEntrySet()) {
+                entries.add(Map.entry(entry.getKey().getItemStack(), entry.getValue()));
+            }
+            return new LoreSnapshot(getStored(), getSize(), Collections.unmodifiableList(entries));
+        } finally {
+            rwLock.readLock().unlock();
+        }
+    }
+
     private void trim(@Nonnull ItemKey key) {
         ItemHashMap<Long> storages = storageData.getStorage();
 

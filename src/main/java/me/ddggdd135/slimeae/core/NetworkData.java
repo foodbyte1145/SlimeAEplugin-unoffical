@@ -8,6 +8,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.ConcurrentHashSet;
 import me.ddggdd135.slimeae.api.autocraft.CraftType;
@@ -88,63 +89,84 @@ public class NetworkData {
             locationToNetwork.put(controller, info);
         }
 
-        if (!updateChildren(info)) return null;
-        // 存储与配方重建均不再在控制器 tick 内同步全量执行：仅置脏，交给 NetworkTickerTask 分帧消费。
-        // 单个异常元件可能含大量 CUSTOM 模板反序列化，同步执行会把秒级开销压在单 tick 上触发 watchdog。
-        info.setNeedsStorageUpdate(true);
-        info.setNeedsRecipeUpdate(true);
-
+        // 新网络也走分帧扫描，避免控制器的 Slimefun 回调同步遍历整个网络。
+        info.markTopologyDirty();
         return info;
     }
 
+    static final class TopologyRefresh {
+        final Iterator<Location> check;
+        final Set<Location> found = new HashSet<>();
+        NetworkUtils.Scan scan;
+
+        TopologyRefresh(NetworkInfo info) {
+            check = info.getChildren().iterator();
+            if (info.getChildren().size() <= 1 || !info.getChildren().contains(info.getController())) {
+                scan = new NetworkUtils.Scan(info.getController(), found);
+            }
+        }
+    }
+
     public boolean updateChildren(@Nonnull NetworkInfo info) {
+        info.setNeedsChildrenUpdate(true);
+        return tickTopologyUntil(info, Long.MAX_VALUE);
+    }
+
+    /** 巡检只比较邻接关系。完整遍历结束后才发布新节点，并处理多控制器。 */
+    public boolean tickTopologyUntil(@Nonnull NetworkInfo info, long deadline) {
+        if (info.isDisposed()) return false;
+        if (!info.needsChildrenUpdate() && !info.isTopologyCheckPending()) return true;
+        if (info.topologyRefresh == null) info.topologyRefresh = new TopologyRefresh(info);
+        TopologyRefresh state = info.topologyRefresh;
         Location controller = info.getController();
+        while (state.scan == null && state.check.hasNext()) {
+            if (System.nanoTime() >= deadline) return false;
+            Location child = state.check.next();
+            for (BlockFace face : IMEObject.Valid_Faces) {
+                Location adj = child.clone().add(face.getDirection());
+                if (AllNetworkBlocks.containsKey(adj) != info.getChildren().contains(adj)
+                        || (AllControllers.containsKey(adj) && !adj.equals(controller))) {
+                    state.scan = new NetworkUtils.Scan(controller, state.found);
+                    break;
+                }
+            }
+        }
 
-        boolean needsScan = info.getChildren().size() <= 1;
-
-        if (!needsScan) {
-            for (Location child : info.getChildren()) {
-                for (BlockFace face : IMEObject.Valid_Faces) {
-                    Location adj = child.clone().add(face.getDirection());
-                    if (AllNetworkBlocks.containsKey(adj) && !info.getChildren().contains(adj)) {
-                        needsScan = true;
-                        break;
+        boolean changed = info.needsChildrenUpdate();
+        if (state.scan != null) {
+            if (!state.scan.advance(deadline)) return false;
+            if (state != info.topologyRefresh || info.isDisposed()) return false;
+            // 扫描期间尚未进入 locationToNetwork 的节点也可能被拆掉，不能发布断开的旧路径。
+            if (!state.found.contains(controller) || !AllNetworkBlocks.keySet().containsAll(state.found)) {
+                info.markTopologyDirty();
+                return false;
+            }
+            for (Iterator<Location> it = state.found.iterator(); it.hasNext();) {
+                Location loc = it.next();
+                if (AllControllers.containsKey(loc) && !loc.equals(controller)) {
+                    if (loc.isChunkLoaded() && StorageCacheUtils.getSfItem(loc) instanceof IMEController) {
+                        killAdditionalController(loc);
                     }
-                }
-                if (needsScan) break;
-            }
-        }
-
-        if (needsScan) {
-            Set<Location> children = NetworkUtils.scan(controller.getBlock());
-            // 参考 NetworksExpansion 的 NetworkNode.addAllChildren：同一连通网络只允许一个控制器。
-            // 遇到非 root 的额外控制器直接拆除（掉落物品 + 清数据），而不是把整个网络 dispose 掉。
-            for (Location location : new HashSet<>(children)) {
-                if (AllControllers.containsKey(location) && !location.equals(controller)) {
-                    killAdditionalController(location);
-                    children.remove(location);
+                    it.remove();
                 }
             }
-
-            info.replaceChildren(children);
-        }
-
-        info.getChildren().removeIf(x -> {
-            if (!AllNetworkBlocks.containsKey(x)) {
-                locationToNetwork.remove(x, info);
-                return true;
+            if (!state.found.equals(info.getChildren())) {
+                info.replaceChildren(state.found);
+                changed = true;
             }
-            return false;
-        });
-
-        rebuildNodeIndexes(info);
-
-        Set<Location> tickable = new HashSet<>();
-        for (NetworkNodeType type : NetworkNodeType.values()) {
-            if (type.isTickable()) tickable.addAll(info.getNodes(type));
         }
-        info.setTickableChildren(tickable);
-
+        info.topologyRefresh = null;
+        if (changed) {
+            rebuildNodeIndexes(info);
+            Set<Location> tickable = new HashSet<>();
+            for (NetworkNodeType type : NetworkNodeType.values()) {
+                if (type.isTickable()) tickable.addAll(info.getNodes(type));
+            }
+            info.setTickableChildren(tickable);
+            info.setNeedsChildrenUpdate(false);
+            info.setNeedsStorageUpdate(true);
+            info.setNeedsRecipeUpdate(true);
+        }
         return true;
     }
 
@@ -171,18 +193,39 @@ public class NetworkData {
         location.getBlock().setType(Material.AIR);
     }
 
+    /** 每种节点类只检查一次，跳过默认空回调，并保留第三方节点的重写。 */
+    private static final ClassValue<Boolean> HAS_TIME_CALLBACK = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            try {
+                return type.getMethod("onNetworkTimeConsumingTick", Block.class, NetworkInfo.class)
+                        .getDeclaringClass() != IMEObject.class;
+            } catch (NoSuchMethodException | LinkageError e) {
+                // 可选联动未加载时反射可能解析不到其它方法的参数类型，保留兼容调用。
+                SlimeAEPlugin.getInstance().getLogger().log(java.util.logging.Level.WARNING,
+                        "Cannot inspect network callback on " + type.getName(), e);
+                return true;
+            }
+        }
+    };
+
     /**
      * 按节点角色重建索引。角色推断集中在 {@link NetworkNodeType#of(IMEObject)}，
      * 与 NetworksExpansion 的 NodeType/NodeIndex 分层保持一致。
      */
     public void rebuildNodeIndexes(@Nonnull NetworkInfo info) {
         Map<NetworkNodeType, Set<Location>> newIndexes = new EnumMap<>(NetworkNodeType.class);
+        Set<Location> timeConsuming = new HashSet<>();
         for (Location loc : info.getChildren()) {
-            NetworkNodeType type = NetworkNodeType.of(AllNetworkBlocks.get(loc));
+            IMEObject object = AllNetworkBlocks.get(loc);
+            if (object == null) continue;
+            if (HAS_TIME_CALLBACK.get(object.getClass())) timeConsuming.add(loc);
+            NetworkNodeType type = NetworkNodeType.of(object);
             if (type == null) continue;
             newIndexes.computeIfAbsent(type, k -> new HashSet<>()).add(loc);
         }
         info.replaceNodeIndexes(newIndexes);
+        info.setTimeConsumingChildren(timeConsuming);
     }
 
     /**
@@ -198,13 +241,12 @@ public class NetworkData {
 
         int maxPerPass = NetworkInfo.getTopologyVerifyMaxPerPass();
         int perPass = Math.min(maxPerPass, (networks.size() + interval - 1) / interval);
-        int start = (int) ((tick / (long) interval) % (long) networks.size());
+        int start = Math.floorMod((tick / interval - 1) * perPass, networks.size());
         for (int i = 0; i < perPass; i++) {
             NetworkInfo info = networks.get((start + i) % networks.size());
-            if (info.isDisposed()) continue;
-            Set<Location> before = new HashSet<>(info.getChildren());
-            if (!updateChildren(info)) continue;
-            if (!before.equals(info.getChildren())) info.markTopologyDirty();
+            if (!info.isDisposed() && !info.isTopologyCheckPending()) {
+                info.topologyRefresh = new TopologyRefresh(info);
+            }
         }
     }
 
@@ -240,6 +282,7 @@ public class NetworkData {
         long deadline = deadlineNanos;
 
         while (state.index < state.children.size()) {
+            if (System.nanoTime() >= deadline) return false;
             Location location = state.children.get(state.index);
             if (!AllStorageObjects.containsKey(location)) {
                 state.index++;
@@ -467,8 +510,8 @@ public class NetworkData {
                 holderRecipes = new CraftingRecipe[0];
             } else {
                 // 逐槽解析：单个样板接口最多 54 槽，每次只解析到预算耗尽为止
-                for (; state.slotIndex < slots.length; state.slotIndex++) {
-                    ItemStack patternItem = menu.getItemInSlot(slots[state.slotIndex]);
+                while (state.slotIndex < slots.length) {
+                    ItemStack patternItem = menu.getItemInSlot(slots[state.slotIndex++]);
                     if (patternItem != null && !patternItem.getType().isAir()) {
                         try {
                             if (ItemUtils.getSlimefunItemFast(patternItem, Pattern.class) != null) {

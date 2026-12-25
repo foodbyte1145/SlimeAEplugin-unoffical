@@ -23,6 +23,7 @@ import me.ddggdd135.slimeae.api.interfaces.IStorage;
 import me.ddggdd135.slimeae.api.items.ItemRequest;
 import me.ddggdd135.slimeae.api.items.ItemStorage;
 import me.ddggdd135.slimeae.api.items.StorageCollection;
+import me.ddggdd135.slimeae.integrations.networks.QuantumStorage;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -45,6 +46,7 @@ public class NetworkInfo implements IDisposable {
     private volatile Map<CraftType, Integer> virtualCraftingDeviceSpeeds = Collections.emptyMap();
     private final Map<CraftType, Integer> virtualCraftingDeviceUsed = new ConcurrentHashMap<>();
     private volatile StorageCollection storage = new StorageCollection();
+    private List<QuantumStorage> quantumStorages = List.of();
     private volatile StorageCollection storageCells = new StorageCollection();
     private volatile IStorage storageNoNetworks = new StorageCollection();
     private final ConcurrentHashSet<AutoCraftingTask> autoCraftingTasks = new ConcurrentHashSet<>();
@@ -119,11 +121,26 @@ public class NetworkInfo implements IDisposable {
     private volatile Map<Location, Block[]> cachedCraftingDevices = Collections.emptyMap();
 
     private volatile Set<Location> tickableChildren = Collections.emptySet();
+    private volatile Set<Location> timeConsumingChildren = Set.of();
+
+    public Set<Location> getTimeConsumingChildren() {
+        return timeConsumingChildren;
+    }
+
+    void setTimeConsumingChildren(Set<Location> locations) {
+        timeConsumingChildren = Collections.unmodifiableSet(locations);
+    }
 
     /** 按节点角色索引的子节点集合，参考 NetworksExpansion.NetworkRoot.NodeIndex。 */
     private volatile Map<NetworkNodeType, Set<Location>> nodeIndexes = new EnumMap<>(NetworkNodeType.class);
 
     private volatile boolean disposed = false;
+
+    NetworkData.TopologyRefresh topologyRefresh;
+
+    public boolean isTopologyCheckPending() {
+        return topologyRefresh != null;
+    }
 
     private volatile boolean needsChildrenUpdate = false;
     private volatile boolean needsStorageUpdate = false;
@@ -337,6 +354,14 @@ public class NetworkInfo implements IDisposable {
 
     public void setStorage(@Nonnull StorageCollection storage) {
         this.storage = storage;
+        quantumStorages = storage.getStorages().stream()
+                .filter(QuantumStorage.class::isInstance)
+                .map(QuantumStorage.class::cast)
+                .toList();
+    }
+
+    public List<QuantumStorage> getQuantumStorages() {
+        return quantumStorages;
     }
 
     @Nonnull
@@ -362,6 +387,7 @@ public class NetworkInfo implements IDisposable {
         if (disposed) return;
 
         // 网络销毁后丢弃未完成的分帧重建，避免残留状态被后续误用
+        topologyRefresh = null;
         recipeRefreshState = null;
         storageRefreshState = null;
 
@@ -422,12 +448,13 @@ public class NetworkInfo implements IDisposable {
     }
 
     public void setNeedsChildrenUpdate(boolean value) {
+        if (value) topologyRefresh = null;
         this.needsChildrenUpdate = value;
     }
 
     /** 放置/破坏节点后统一置脏：拓扑、存储、配方三阶段按需重建。 */
     public void markTopologyDirty() {
-        this.needsChildrenUpdate = true;
+        setNeedsChildrenUpdate(true);
         this.needsStorageUpdate = true;
         this.needsRecipeUpdate = true;
         // 拓扑变化后正在进行的分帧快照的 children/holder 列表已失效，丢弃重来
@@ -821,22 +848,27 @@ public class NetworkInfo implements IDisposable {
         return tempStorage;
     }
 
+    public synchronized Iterator<ItemKey> tempStorageKeys() {
+        Set<ItemKey> keys = tempStorage.getStorageUnsafe().sourceKeySet();
+        return keys.isEmpty() ? Collections.emptyIterator() : new ArrayList<>(keys).iterator();
+    }
+
     public synchronized void updateTempStorage() {
-        Set<ItemKey> toPush = new HashSet<>(tempStorage.getStorageUnsafe().sourceKeySet());
-        for (ItemKey key : toPush) {
-            ItemHashMap<Long> items = tempStorage
-                    .takeItem(new ItemRequest(key, Integer.MAX_VALUE))
-                    .getStorageUnsafe();
-            try {
-                storage.pushItem(items);
-            } catch (RuntimeException | Error e) {
-                // 推入网络存储中途异常时，未成功推入的剩余物品必须放回 tempStorage，避免丢失
-                tempStorage.addItem(items, true);
-                SlimeAEPlugin.getInstance()
-                        .getLogger()
-                        .log(java.util.logging.Level.SEVERE, "Failed to push temp storage items into network storage", e);
-                return;
-            }
+        tempStorageKeys().forEachRemaining(this::pushTempItem);
+    }
+
+    /** 每次完成一次取出、推入和余量回填，跨帧不持有已扣除的物品。 */
+    public synchronized void pushTempItem(ItemKey key) {
+        ItemHashMap<Long> items = tempStorage
+                .takeItem(new ItemRequest(key, Integer.MAX_VALUE))
+                .getStorageUnsafe();
+        try {
+            storage.pushItem(items);
+        } catch (RuntimeException | Error e) {
+            SlimeAEPlugin.getInstance()
+                    .getLogger()
+                    .log(java.util.logging.Level.SEVERE, "Failed to push temp storage items into network storage", e);
+        } finally {
             ItemUtils.trim(items);
             tempStorage.addItem(items, true);
         }

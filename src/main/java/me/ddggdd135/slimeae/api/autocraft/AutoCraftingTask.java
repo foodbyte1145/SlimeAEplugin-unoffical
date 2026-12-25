@@ -534,6 +534,7 @@ public class AutoCraftingTask implements IDisposable {
 
     /** 结算所有步骤的在制进度：虚拟在途原料退还、流程配方设备的在制原料回收/产物收取。 */
     private void settleInProgress() {
+        pass = null;
         for (CraftStep step : craftingSteps) {
             if (step.getVirtualRunning() > 0) {
                 ItemHashMap<Long> refund = new ItemHashMap<>();
@@ -550,14 +551,10 @@ public class AutoCraftingTask implements IDisposable {
             if (step.getRecipe().getCraftType().isProcess()) {
                 Set<Location> toRemove = new HashSet<>();
                 for (Location deviceLoc : step.getRunningDevices()) {
+                    if (!deviceLoc.isChunkLoaded()) continue;
                     Block deviceBlock = deviceLoc.getBlock();
                     var blockData = StorageCacheUtils.getBlock(deviceLoc);
                     if (blockData == null) {
-                        if (!deviceLoc.isChunkLoaded()) {
-                            // 区块卸载导致 Slimefun 方块缓存暂不可用：保留设备跟踪，
-                            // 待区块重新加载后继续收取产物，避免吞掉在制原料。
-                            continue;
-                        }
                         // 区块已加载但分配器已失联，原料可能已投进外部机器；不得按配方整份退款，否则复制物品。
                         SlimeAEPlugin.getInstance()
                                 .getLogger()
@@ -824,6 +821,7 @@ public class AutoCraftingTask implements IDisposable {
     }
 
     public synchronized boolean hasNext() {
+        if (pass != null) return true;
         if (craftingSteps.isEmpty()) return false;
         for (CraftStep step : craftingSteps) {
             if (!step.isCompleted()) return true;
@@ -836,38 +834,75 @@ public class AutoCraftingTask implements IDisposable {
         return lastActiveSteps;
     }
 
+    /** 仅保留主线程游标。每个切片结束时扣料、启动、收取均已结算，持久化仍只保存步骤和库存。 */
+    private static final class CraftPass {
+        final List<CraftStep> ready;
+        final List<StepProcessResult> results = new ArrayList<>();
+        DeviceCursor devices;
+
+        CraftPass(List<CraftStep> ready) {
+            this.ready = ready;
+        }
+    }
+
+    private static final class DeviceCursor {
+        final Iterator<Location> running;
+        final long revision;
+        int holder;
+        int device;
+        boolean hasReal;
+        boolean progressed;
+        boolean waiting;
+
+        DeviceCursor(CraftStep step, long revision) {
+            this.running = step.getRunningDevices().iterator();
+            this.revision = revision;
+        }
+    }
+
+    private CraftPass pass;
+
     public synchronized void moveNext(int maxDevices) {
-        // 原先此处调用 hasNext() 做一遍全扫描；但 getReadySteps() 为空时下方统一
-        // cleanup+return，无论 hasNext 结果如何都会返回，故该扫描冗余，移除以降低每 tick 开销。
-        int parallelism = 1;
-        if (NetworkInfo.isParallelEnabled()) {
-            parallelism = info.getParallelProcessorCount() + 1;
-            parallelism = Math.min(parallelism, NetworkInfo.getMaxParallelism());
-        }
+        moveNextUntil(maxDevices, Long.MAX_VALUE);
+    }
 
-        if (stepDependencies.isEmpty()) {
-            parallelism = 1;
-        }
-
-        List<CraftStep> readySteps = getReadySteps(parallelism);
-        if (readySteps.isEmpty()) {
-            cleanupCompletedSteps();
-            return;
-        }
-
-        lastActiveSteps = List.copyOf(readySteps);
-
+    /** 只在整轮完成后统计阻塞次数，预算耗尽不能触发失败重试。 */
+    public synchronized boolean moveNextUntil(int maxDevices, long deadline) {
         if (isCancelling) {
+            pass = null;
             handleCancellation();
             if (!menu.getInventory().getViewers().isEmpty()) refreshGUI(54);
-            return;
+            return true;
+        }
+        if (pass == null) {
+            int parallelism = 1;
+            if (!stepDependencies.isEmpty() && NetworkInfo.isParallelEnabled()) {
+                parallelism = Math.min(info.getParallelProcessorCount() + 1, NetworkInfo.getMaxParallelism());
+            }
+            List<CraftStep> ready = getReadySteps(parallelism);
+            if (ready.isEmpty()) {
+                cleanupCompletedSteps();
+                return true;
+            }
+            lastActiveSteps = List.copyOf(ready);
+            pass = new CraftPass(ready);
         }
 
-        List<StepProcessResult> results = new ArrayList<>(readySteps.size());
-
-        for (CraftStep step : readySteps) {
-            results.add(processStep(step, maxDevices));
+        while (pass.results.size() < pass.ready.size()) {
+            if (System.nanoTime() >= deadline) return false;
+            CraftStep step = pass.ready.get(pass.results.size());
+            if (step.getRecipe().getCraftType().isProcess()) {
+                if (pass.devices == null || pass.devices.revision != info.getRecipeRevision()) {
+                    // 配方快照变化后按当前在制设备重新定位，已完成的步骤不再重复分配虚拟速度。
+                    pass.devices = new DeviceCursor(step, info.getRecipeRevision());
+                }
+                if (!advanceDevices(step, pass.devices, maxDevices, deadline)) return false;
+            }
+            pass.results.add(processStep(step, maxDevices, pass.devices));
+            pass.devices = null;
         }
+        List<StepProcessResult> results = pass.results;
+        pass = null;
 
         if (results.contains(StepProcessResult.PROGRESSED)) {
             globalFailTimes = 0;
@@ -891,10 +926,11 @@ public class AutoCraftingTask implements IDisposable {
                         retry.start();
                     },
                     ignored -> {});
-            return;
+            return true;
         }
 
         if (!menu.getInventory().getViewers().isEmpty()) refreshGUI(54);
+        return true;
     }
 
     private List<CraftStep> getReadySteps(int maxParallelism) {
@@ -946,13 +982,10 @@ public class AutoCraftingTask implements IDisposable {
                 if (craftType.isProcess()) {
                     Set<Location> toRemove = new HashSet<>();
                     for (Location deviceLoc : step.getRunningDevices()) {
+                        if (!deviceLoc.isChunkLoaded()) continue;
                         Block deviceBlock = deviceLoc.getBlock();
                         var blockData = StorageCacheUtils.getBlock(deviceLoc);
                         if (blockData == null) {
-                            if (!deviceLoc.isChunkLoaded()) {
-                                // 区块未加载：机器仍在制，保留跟踪等待重载后收取产物
-                                continue;
-                            }
                             // 原料已投料到外部目标机器；只解除跟踪，不按配方退款。
                             SlimeAEPlugin.getInstance()
                                     .getLogger()
@@ -1045,99 +1078,90 @@ public class AutoCraftingTask implements IDisposable {
         }
     }
 
-    private StepProcessResult processStep(CraftStep step, int maxDevices) {
+    private boolean advanceDevices(CraftStep step, DeviceCursor cursor, int maxDevices, long deadline) {
+        CraftingRecipe recipe = step.getRecipe();
+        // runningDevices 来自 ConcurrentHashMap；单个设备结算后立即解除跟踪，不跨帧保存待删除列表。
+        while (cursor.running.hasNext()) {
+            if (System.nanoTime() >= deadline) return false;
+            Location loc = cursor.running.next();
+            if (!loc.isChunkLoaded()) {
+                cursor.waiting = true;
+                continue;
+            }
+            SlimefunBlockData data = StorageCacheUtils.getBlock(loc);
+            if (data == null || !(SlimefunItem.getById(data.getSfId()) instanceof IMERealCraftDevice device)) {
+                step.removeRunningDevice(loc);
+                continue;
+            }
+            Block block = loc.getBlock();
+            if (device.isFinished(block) && recipe.equals(device.getFinishedCraftingRecipe(block))
+                    && collectFinishedOutput(device, block, recipe)) {
+                step.removeRunningDevice(loc);
+                cursor.progressed = true;
+            } else {
+                cursor.waiting = true;
+            }
+        }
+        if (step.getAmount() <= 0) return true;
+
+        List<Location> holders = info.getRecipeToHolders().getOrDefault(recipe, Collections.emptyList());
+        Map<Location, Block[]> cache = info.getCachedCraftingDevices();
+        ItemRequest[] requests = null;
+        while (cursor.holder < holders.size() && step.getAmount() > 0) {
+            if (System.nanoTime() >= deadline) return false;
+            Location loc = holders.get(cursor.holder);
+            IMECraftHolder holder = SlimeAEPlugin.getNetworkData().AllCraftHolders.get(loc);
+            if (holder == null || !loc.isChunkLoaded()) {
+                if (holder != null) cursor.waiting = true;
+                cursor.holder++;
+                cursor.device = 0;
+                continue;
+            }
+            Block[] devices = cache.get(loc);
+            if (devices == null) devices = holder.getCraftingDevices(loc.getBlock());
+            while (cursor.device < devices.length) {
+                if (step.getAmount() <= 0 || step.getRunning() >= maxDevices) {
+                    cursor.hasReal = true;
+                    return true;
+                }
+                if (System.nanoTime() >= deadline) return false;
+                Block block = devices[cursor.device++];
+                Location target = block.getLocation();
+                if (!target.isChunkLoaded()) {
+                    cursor.waiting = true;
+                    continue;
+                }
+                SlimefunBlockData data = StorageCacheUtils.getBlock(target);
+                if (data == null || !(SlimefunItem.getById(data.getSfId()) instanceof IMERealCraftDevice device)) {
+                    continue;
+                }
+                cursor.hasReal = true;
+                if (!device.isSupport(block, recipe) || !device.canStartCrafting(block, recipe)) continue;
+                if (requests == null) requests = ItemUtils.createRequests(recipe.getInputAmounts());
+                if (!storage.contains(requests)) return true;
+
+                // 不在扣料和启动/回填之间让出。
+                storage.takeItem(requests);
+                if (device.startCrafting(block, recipe)) {
+                    step.addRunningDevice(target);
+                    step.decreaseAmount(1);
+                    cursor.progressed = true;
+                } else {
+                    storage.addItem(new ItemHashMap<>(recipe.getInputAmounts()));
+                }
+            }
+            cursor.holder++;
+            cursor.device = 0;
+        }
+        return true;
+    }
+
+    private StepProcessResult processStep(CraftStep step, int maxDevices, @Nullable DeviceCursor devices) {
         CraftingRecipe nextRecipe = step.getRecipe();
         CraftType craftType = nextRecipe.getCraftType();
-        boolean doCraft = !isCancelling;
-        boolean hasProgress = false;
-        boolean hasWaiting = false;
-
-        if (step.getAmount() <= 0) {
-            if (step.isIdle()) {
-                return StepProcessResult.BLOCKED;
-            }
-            doCraft = false;
-        }
-
-        List<Location> holderLocations = info.getRecipeToHolders().getOrDefault(nextRecipe, Collections.emptyList());
-
-        if (craftType.isProcess()) {
-            Set<Location> invalidDevices = new HashSet<>();
-            for (Location deviceLoc : step.getRunningDevices()) {
-                Block deviceBlock = deviceLoc.getBlock();
-                var blockData = StorageCacheUtils.getBlock(deviceLoc);
-                if (blockData == null) {
-                    if (!deviceLoc.isChunkLoaded()) {
-                        // 区块未加载：机器容器仍由 Slimefun 持久化，保留跟踪等待重载后收取产物
-                        hasWaiting = true;
-                        continue;
-                    }
-                    invalidDevices.add(deviceLoc);
-                    continue;
-                }
-                SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
-                if (!(sfItem instanceof IMERealCraftDevice device)) {
-                    invalidDevices.add(deviceLoc);
-                    continue;
-                }
-                if (device.isFinished(deviceBlock)) {
-                    CraftingRecipe finished = device.getFinishedCraftingRecipe(deviceBlock);
-                    if (finished != null && finished.equals(nextRecipe)) {
-                        if (collectFinishedOutput(device, deviceBlock, finished)) {
-                            invalidDevices.add(deviceLoc);
-                            hasProgress = true;
-                        } else {
-                            hasWaiting = true;
-                        }
-                    } else {
-                        hasWaiting = true;
-                    }
-                } else {
-                    hasWaiting = true;
-                }
-            }
-            for (Location loc : invalidDevices) {
-                step.removeRunningDevice(loc);
-            }
-
-            if (doCraft) {
-                // 请求数组只依赖配方，提到设备循环外构造一次；原先每个设备都重建一次数组
-                ItemRequest[] inputRequests = ItemUtils.createRequests(nextRecipe.getInputAmounts());
-                Map<Location, Block[]> deviceCache = info.getCachedCraftingDevices();
-                for (Location location : holderLocations) {
-                    IMECraftHolder holder =
-                            SlimeAEPlugin.getNetworkData().AllCraftHolders.get(location);
-                    if (holder == null) continue;
-                    Block[] devices = deviceCache.get(location);
-                    if (devices == null) devices = holder.getCraftingDevices(location.getBlock());
-                    for (Block deviceBlock : devices) {
-                        if (step.getAmount() <= 0 || step.getRunning() >= maxDevices) break;
-                        var blockData = StorageCacheUtils.getBlock(deviceBlock.getLocation());
-                        if (blockData == null) continue;
-                        SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
-                        if (!(sfItem instanceof IMERealCraftDevice device)) continue;
-                        if (!device.isSupport(deviceBlock, nextRecipe)) continue;
-                        if (device.canStartCrafting(deviceBlock, nextRecipe)) {
-                            if (storage.contains(inputRequests)) {
-                                storage.takeItem(inputRequests);
-                                if (device.startCrafting(deviceBlock, nextRecipe)) {
-                                    step.addRunningDevice(deviceBlock.getLocation());
-                                    step.decreaseAmount(1);
-                                    hasProgress = true;
-                                } else {
-                                    ItemHashMap<Long> refund = new ItemHashMap<>();
-                                    for (Map.Entry<ItemKey, Long> re :
-                                            nextRecipe.getInputAmounts().keyEntrySet()) {
-                                        refund.putKey(re.getKey(), re.getValue());
-                                    }
-                                    storage.addItem(refund);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        boolean hasProgress = devices != null && devices.progressed;
+        boolean hasWaiting = devices != null && devices.waiting;
+        boolean hasRealDevices = devices != null && devices.hasReal;
 
         int totalSpeed = info.getVirtualCraftingDeviceSpeeds().getOrDefault(craftType, 0);
         int used = info.getVirtualCraftingDeviceUsed().getOrDefault(craftType, 0);
@@ -1157,17 +1181,17 @@ public class AutoCraftingTask implements IDisposable {
         step.setVirtualProcess(step.getVirtualProcess() - result * 4);
 
         step.setVirtualRunning(step.getVirtualRunning() - result);
-        ItemHashMap<Long> outputAmounts = nextRecipe.getOutputAmounts();
-        ItemHashMap<Long> inputAmounts = nextRecipe.getInputAmounts();
-        ItemHashMap<Long> resultItems = new ItemHashMap<>();
-        for (Map.Entry<ItemKey, Long> entry : outputAmounts.keyEntrySet()) {
-            resultItems.putKey(entry.getKey(), entry.getValue() * result);
+        if (result > 0) {
+            for (Map.Entry<ItemKey, Long> entry : nextRecipe.getOutputAmounts().keyEntrySet()) {
+                storage.addItem(entry.getKey(), entry.getValue() * result);
+            }
+            hasProgress = true;
         }
-        storage.addItem(resultItems);
-        if (result > 0) hasProgress = true;
 
         long actualAmount = Math.min(maxDevices - step.getVirtualRunning(), step.getAmount());
-        if (actualAmount > 0) {
+        // 等待区块重载时不能把暂时不可见的真实设备当成缺失，改走虚拟合成。
+        if (actualAmount > 0 && !isCancelling && totalSpeed > 0 && !hasRealDevices && !hasWaiting) {
+            ItemHashMap<Long> inputAmounts = nextRecipe.getInputAmounts();
             ItemHashMap<Long> neededItems = new ItemHashMap<>();
             for (Map.Entry<ItemKey, Long> entry : inputAmounts.keyEntrySet()) {
                 neededItems.putKey(entry.getKey(), entry.getValue() * actualAmount);
@@ -1175,31 +1199,10 @@ public class AutoCraftingTask implements IDisposable {
 
             ItemRequest[] requests = ItemUtils.createRequests(neededItems);
             if (storage.contains(requests)) {
-                boolean hasRealDevices = false;
-                if (craftType.isProcess()) {
-                    for (Location loc : holderLocations) {
-                        Block[] devs = info.getCachedCraftingDevices().get(loc);
-                        if (devs != null) {
-                            for (Block db : devs) {
-                                var bd = StorageCacheUtils.getBlock(db.getLocation());
-                                if (bd == null) continue;
-                                SlimefunItem si = SlimefunItem.getById(bd.getSfId());
-                                if (si instanceof IMERealCraftDevice) {
-                                    hasRealDevices = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if (hasRealDevices) break;
-                    }
-                }
-                // 零虚拟装配速度时不得扣料进入虚拟在制：否则永久 WAITING 且阻塞重试计数不增长。
-                if (doCraft && totalSpeed > 0 && (!craftType.isProcess() || !hasRealDevices)) {
-                    storage.takeItem(requests);
-                    step.setVirtualRunning(step.getVirtualRunning() + (int) actualAmount);
-                    step.decreaseAmount(actualAmount);
-                    return StepProcessResult.PROGRESSED;
-                }
+                storage.takeItem(requests);
+                step.setVirtualRunning(step.getVirtualRunning() + (int) actualAmount);
+                step.decreaseAmount(actualAmount);
+                return StepProcessResult.PROGRESSED;
             }
         }
 
@@ -1360,6 +1363,7 @@ public class AutoCraftingTask implements IDisposable {
     public synchronized void dispose() {
         if (taskState == TaskState.DISPOSED) return;
         taskState = TaskState.DISPOSED;
+        pass = null;
 
         if (SlimeAEPlugin.getCraftTaskPersistence() != null) {
             SlimeAEPlugin.getCraftTaskPersistence().delete(taskId);

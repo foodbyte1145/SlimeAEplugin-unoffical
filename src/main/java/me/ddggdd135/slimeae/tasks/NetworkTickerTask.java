@@ -32,11 +32,11 @@ import org.bukkit.Location;
 
 public class NetworkTickerTask implements Runnable {
     private static final int MAX_TRANSIENT_CONTROLLER_MISSES = 5;
-    /** 单帧配方重建预算：4ms，远低于 watchdog 阈值，同时能持续推进。 */
-    private static final long RECIPE_REFRESH_BUDGET_NANOS = 4_000_000L;
-    /** 单帧存储重建预算：4ms，逐元件/逐槽推进，防止单个大网络卡死主线程。 */
-    private static final long STORAGE_REFRESH_BUDGET_NANOS = 4_000_000L;
+    /** 所有网络共享的单帧刷新预算：存储与配方合计 8ms，避免按网络数量线性放大。 */
+    private static final long SHARED_REFRESH_BUDGET_NANOS = 8_000_000L;
     private final AtomicBoolean refreshFollowUpScheduled = new AtomicBoolean(false);
+    /** 轮转起点：预算耗尽时下一帧从下一个网络开始，防止大网络 starvation。 */
+    private int refreshCursor = 0;
     public Object2IntOpenHashMap<Location> errorTimes = new Object2IntOpenHashMap<>();
     private int tickRate;
     private int errorResetTime = 2000;
@@ -83,8 +83,10 @@ public class NetworkTickerTask implements Runnable {
                 // 错峰巡检只校验拓扑；稳态下不再对全网做存储/配方全量重建
                 networkData.verifyTopology(tick);
 
-                // ArrayList 快照：避免每 tick 的 HashSet 哈希计算与桶分配，同时保持快照语义
-                List<NetworkInfo> allNetworkData = new ArrayList<>(networkData.AllNetworkData);
+                // ArrayList 快照：避免每 tick 的 HashSet 哈希计算与桶分配，同时保持快照语义；
+                // 按轮转起点排列，存储与配方重建共用同一个绝对帧截止时间。
+                long refreshDeadline = System.nanoTime() + SHARED_REFRESH_BUDGET_NANOS;
+                List<NetworkInfo> allNetworkData = rotatedNetworks(networkData.AllNetworkData);
                 for (NetworkInfo info : allNetworkData) {
                     if (info.isDisposed()) continue;
 
@@ -97,11 +99,11 @@ public class NetworkTickerTask implements Runnable {
                         info.setNeedsRecipeUpdate(true);
                     }
                     if (info.needsStorageUpdate()
-                            && networkData.tickStorageRefresh(info, STORAGE_REFRESH_BUDGET_NANOS)) {
+                            && networkData.tickStorageRefreshUntil(info, refreshDeadline)) {
                         info.setNeedsStorageUpdate(false);
                     }
                     if (info.needsRecipeUpdate()
-                            && networkData.tickRecipeRefresh(info, RECIPE_REFRESH_BUDGET_NANOS)) {
+                            && networkData.tickRecipeRefreshUntil(info, refreshDeadline)) {
                         info.setNeedsRecipeUpdate(false);
                     }
 
@@ -227,19 +229,31 @@ public class NetworkTickerTask implements Runnable {
         Bukkit.getScheduler().runTaskLater(SlimeAEPlugin.getInstance(), () -> {
             refreshFollowUpScheduled.set(false);
             NetworkData data = SlimeAEPlugin.getNetworkData();
-            for (NetworkInfo info : data.AllNetworkData) {
+            long refreshDeadline = System.nanoTime() + SHARED_REFRESH_BUDGET_NANOS;
+            for (NetworkInfo info : rotatedNetworks(data.AllNetworkData)) {
                 if (info.isDisposed()) continue;
                 if (info.needsStorageUpdate()
-                        && data.tickStorageRefresh(info, STORAGE_REFRESH_BUDGET_NANOS)) {
+                        && data.tickStorageRefreshUntil(info, refreshDeadline)) {
                     info.setNeedsStorageUpdate(false);
                 }
                 if (info.needsRecipeUpdate()
-                        && data.tickRecipeRefresh(info, RECIPE_REFRESH_BUDGET_NANOS)) {
+                        && data.tickRecipeRefreshUntil(info, refreshDeadline)) {
                     info.setNeedsRecipeUpdate(false);
                 }
             }
             scheduleRefreshFollowUpIfNeeded();
         }, 1L);
+    }
+
+    private List<NetworkInfo> rotatedNetworks(java.util.Collection<NetworkInfo> networks) {
+        List<NetworkInfo> list = new ArrayList<>(networks);
+        if (list.size() < 2) return list;
+        int start = Math.floorMod(refreshCursor++, list.size());
+        if (start == 0) return list;
+        List<NetworkInfo> rotated = new ArrayList<>(list.size());
+        rotated.addAll(list.subList(start, list.size()));
+        rotated.addAll(list.subList(0, start));
+        return rotated;
     }
 
     public boolean isHalted() {

@@ -33,6 +33,7 @@ public class MEStorageCellCache implements IStorage {
     private static final Map<UUID, MEStorageCellCache> cache =
             me.ddggdd135.slimeae.core.slimefun.BoundedCache.create(CACHE_LIMIT, MEStorageCellCache::isProtected);
     private static final Set<UUID> warnedCells = ConcurrentHashMap.newKeySet();
+    private static final Set<UUID> loadingCells = ConcurrentHashMap.newKeySet();
     private static final Map<UUID, Long> failedLoads = new ConcurrentHashMap<>();
     private static final Map<UUID, List<Runnable>> readyCallbacks = new ConcurrentHashMap<>();
     private static final long LOAD_RETRY_BACKOFF_MS = 1000L;
@@ -158,6 +159,52 @@ public class MEStorageCellCache implements IStorage {
         }
     }
 
+    /**
+     * 后台冷加载：主线程仅读取 UUID 并克隆物品，模板计数/库存与过滤查询全部在异步线程完成，
+     * 成功后回到主线程触发 onReady。返回 false 表示尚未就绪，调用方应保留刷新标记等待回调。
+     */
+    public static boolean preloadAsync(@Nonnull ItemStack itemStack, @Nonnull Runnable onReady) {
+        UUID uuid = uuidOf(itemStack);
+        if (uuid == null) return getMEStorageCellCache(itemStack) != null;
+        if (cache.containsKey(uuid)) return true;
+        Long failedAt = failedLoads.get(uuid);
+        if (failedAt != null && System.currentTimeMillis() - failedAt < LOAD_RETRY_BACKOFF_MS) return false;
+        if (!loadingCells.add(uuid)) return false;
+        whenReady(uuid, onReady);
+        ItemStack snapshot = itemStack.clone();
+        try {
+            Bukkit.getScheduler().runTaskAsynchronously(SlimeAEPlugin.getInstance(), () -> {
+                try {
+                    MEStorageCellCache loaded = getMEStorageCellCache(snapshot);
+                    Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
+                        loadingCells.remove(uuid);
+                        if (loaded != null) {
+                            failedLoads.remove(uuid);
+                            fireReadyCallbacks(uuid);
+                        } else {
+                            failedLoads.put(uuid, System.currentTimeMillis());
+                        }
+                    });
+                } catch (Throwable e) {
+                    Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
+                        loadingCells.remove(uuid);
+                        failedLoads.put(uuid, System.currentTimeMillis());
+                        SlimeAEPlugin.getInstance()
+                                .getLogger()
+                                .log(java.util.logging.Level.WARNING,
+                                        "Async cold load failed for cell " + uuid + ", will retry", e);
+                    });
+                }
+            });
+        } catch (IllegalStateException e) {
+            // 关服阶段调度器已停止，退回同步加载以保留行为
+            loadingCells.remove(uuid);
+            failedLoads.put(uuid, System.currentTimeMillis());
+            return preload(itemStack);
+        }
+        return false;
+    }
+
     /** 冷加载成功后在主线程回调；元件不再可用或插件停用时自动清理。 */
     public static void whenReady(@Nullable UUID uuid, @Nonnull Runnable callback) {
         if (uuid == null) return;
@@ -238,6 +285,7 @@ public class MEStorageCellCache implements IStorage {
     public static void clearCache(@Nonnull UUID uuid) {
         cache.remove(uuid);
         warnedCells.remove(uuid);
+        loadingCells.remove(uuid);
         failedLoads.remove(uuid);
     }
 

@@ -37,8 +37,9 @@ public class JournalWriter {
     }
 
     /** 与 flush 相同，但向调用方返回真实落盘结果。 */
-    public boolean flushAndReport() {
-        return flushRows(null) >= 0;
+    /** @return 实际写入的日志行数；-1 表示失败，0 表示没有待写变更。 */
+    public int flushAndReport() {
+        return flushRows(null);
     }
 
     public void flushCell(UUID cellUUID) {

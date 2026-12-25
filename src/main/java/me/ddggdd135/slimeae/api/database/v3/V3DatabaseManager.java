@@ -129,15 +129,18 @@ public class V3DatabaseManager {
     }
 
     private boolean saveAllBlocking() {
-        boolean ok = storageController.flushPendingDirty()
-                & filterController.flush()
-                & journalWriter.flushAndReport();
-        long count = flushCounter.incrementAndGet();
-        if (checkpointExecutor != null
-                && !checkpointExecutor.isShutdown()
-                && storageConfig.getCheckpointThreshold() > 0
-                && count % storageConfig.getCheckpointThreshold() == 0) {
-            checkpointExecutor.submit(checkpointTask);
+        boolean queueOk = storageController.flushPendingDirty() & filterController.flush();
+        int flushed = journalWriter.flushAndReport();
+        boolean ok = queueOk && flushed >= 0;
+        // 空保存不增加检查点计数，避免定时空跑也会频繁触发全量 checkpoint。
+        if (flushed > 0) {
+            long count = flushCounter.incrementAndGet();
+            if (checkpointExecutor != null
+                    && !checkpointExecutor.isShutdown()
+                    && storageConfig.getCheckpointThreshold() > 0
+                    && count % storageConfig.getCheckpointThreshold() == 0) {
+                checkpointExecutor.submit(checkpointTask);
+            }
         }
         return ok;
     }

@@ -221,7 +221,15 @@ public class NetworkData {
      * @param budgetNanos 本帧预算；&lt; 0 表示不设预算（同步兼容入口使用）
      * @return true 表示本轮重建已完成并已一次性发布快照
      */
+    /** 发布阶段预留时间，避免切片扫描耗尽整帧预算后才开始重建索引。 */
+    private static final long PUBLISH_RESERVE_NANOS = 1_000_000L;
+
     public boolean tickStorageRefresh(@Nonnull NetworkInfo info, long budgetNanos) {
+        return tickStorageRefreshUntil(info, budgetNanos < 0 ? Long.MAX_VALUE : System.nanoTime() + budgetNanos);
+    }
+
+    /** 使用调用方提供的绝对帧截止时间，使多个网络共享同一帧预算。 */
+    public boolean tickStorageRefreshUntil(@Nonnull NetworkInfo info, long deadlineNanos) {
         if (info.isDisposed()) return true;
 
         NetworkInfo.StorageRefreshState state = info.getStorageRefreshState();
@@ -229,7 +237,7 @@ public class NetworkData {
             state = new NetworkInfo.StorageRefreshState(info.getChildren());
             info.setStorageRefreshState(state);
         }
-        long deadline = budgetNanos < 0 ? Long.MAX_VALUE : System.nanoTime() + budgetNanos;
+        long deadline = deadlineNanos;
 
         while (state.index < state.children.size()) {
             Location location = state.children.get(state.index);
@@ -263,8 +271,9 @@ public class NetworkData {
                     ItemStack itemStack = blockMenu.getItemInSlot(slots[state.slotIndex++]);
                     if (MEItemStorageCell.isStorageCell(itemStack)
                             && MEItemStorageCell.isCurrentServer(itemStack)) {
-                        if (!MEItemStorageCell.preloadStorage(itemStack)) {
-                            // 冷加载失败时禁止发布残缺快照，下一 tick 自动重试。
+                        if (!MEStorageCellCache.preloadAsync(itemStack,
+                                () -> { if (!info.isDisposed()) info.setNeedsStorageUpdate(true); })) {
+                            // 冷加载在后台线程进行或失败退避中，禁止发布残缺快照。
                             info.setNeedsStorageUpdate(true);
                             return false;
                         }
@@ -294,6 +303,7 @@ public class NetworkData {
             if (System.nanoTime() >= deadline) return false;
         }
 
+        if (deadline != Long.MAX_VALUE && System.nanoTime() >= deadline - PUBLISH_RESERVE_NANOS) return false;
         publishStorageSnapshot(info, state);
         info.setStorageRefreshState(null);
         return true;
@@ -333,6 +343,11 @@ public class NetworkData {
      * @return true 表示本轮重建已完成并已发布快照
      */
     public boolean tickRecipeRefresh(@Nonnull NetworkInfo info, long budgetNanos) {
+        return tickRecipeRefreshUntil(info, budgetNanos < 0 ? Long.MAX_VALUE : System.nanoTime() + budgetNanos);
+    }
+
+    /** 使用调用方提供的绝对帧截止时间，使多个网络共享同一帧预算。 */
+    public boolean tickRecipeRefreshUntil(@Nonnull NetworkInfo info, long deadlineNanos) {
         if (info.isDisposed()) return true;
 
         NetworkInfo.RecipeRefreshState state = info.getRecipeRefreshState();
@@ -340,7 +355,7 @@ public class NetworkData {
             state = new NetworkInfo.RecipeRefreshState(info.getChildren());
             info.setRecipeRefreshState(state);
         }
-        long deadline = budgetNanos < 0 ? Long.MAX_VALUE : System.nanoTime() + budgetNanos;
+        long deadline = deadlineNanos;
 
         while (true) {
             switch (state.phase) {
@@ -404,6 +419,8 @@ public class NetworkData {
                     state.phase = NetworkInfo.RecipeRefreshState.Phase.FINALIZE;
                 }
                 case FINALIZE -> {
+                    if (deadline != Long.MAX_VALUE
+                            && System.nanoTime() >= deadline - PUBLISH_RESERVE_NANOS) return false;
                     publishRecipeSnapshot(info, state);
                     info.setRecipeRefreshState(null);
                     return true;
@@ -521,6 +538,8 @@ public class NetworkData {
         // 从快照源头排除，两个消费终端（AllInOne / CraftPlanning）自然都不会生成对应按钮与 lore。
         recipesWithoutDevice.removeIf(recipe -> recipe.getCraftType() == CraftType.COOKING);
         info.replaceRecipesWithoutDevice(recipesWithoutDevice);
+        // 与配方/索引/速度同一次 volatile 发布，供异步规划只读取同一代快照。
+        info.publishPlanningSnapshot();
     }
 
     /** 同步兼容入口：一次性跑完分帧状态机。热路径已改为 tickRecipeRefresh 分帧调用。 */

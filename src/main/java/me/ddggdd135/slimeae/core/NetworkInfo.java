@@ -62,21 +62,41 @@ public class NetworkInfo implements IDisposable {
     // === F9: 配方缓存 ===
     private volatile Set<CraftingRecipe> cachedRecipes = null;
 
-    /** 主线程一次发布，异步规划在整个递归期间只读取同一代配方及索引。 */
+    /** 主线程一次发布，异步规划在整个递归期间只读取同一代配方、索引与设备能力。 */
     public record PlanningSnapshot(
-            long revision, Set<CraftingRecipe> recipes, Map<ItemKey, CraftingRecipe> byOutput,
-            Map<CraftType, Integer> speeds) {
+            long revision,
+            Set<CraftingRecipe> recipes,
+            Map<ItemKey, CraftingRecipe> byOutput,
+            Map<CraftType, Integer> speeds,
+            Map<CraftingRecipe, List<Location>> recipeToHolders,
+            Map<Location, Block[]> devicesCache,
+            int parallelProcessorCount) {
+        public PlanningSnapshot(
+                long revision, Set<CraftingRecipe> recipes, Map<ItemKey, CraftingRecipe> byOutput,
+                Map<CraftType, Integer> speeds) {
+            this(revision, recipes, byOutput, speeds, Map.of(), Map.of(), 0);
+        }
+
         public PlanningSnapshot {
             recipes = Set.copyOf(recipes);
             byOutput = Map.copyOf(byOutput);
             speeds = Map.copyOf(speeds);
+            recipeToHolders = Map.copyOf(recipeToHolders);
+            devicesCache = Map.copyOf(devicesCache);
         }
     }
 
     private volatile PlanningSnapshot planning = new PlanningSnapshot(0, Set.of(), Map.of(), Map.of());
 
     public void publishPlanningSnapshot() {
-        planning = new PlanningSnapshot(planning.revision() + 1, getRecipes(), outputIndex, virtualCraftingDeviceSpeeds);
+        planning = new PlanningSnapshot(
+                planning.revision() + 1,
+                getRecipes(),
+                outputIndex,
+                virtualCraftingDeviceSpeeds,
+                recipeToHolders,
+                cachedCraftingDevices,
+                parallelProcessorCount);
     }
 
     public PlanningSnapshot getPlanningSnapshot() {

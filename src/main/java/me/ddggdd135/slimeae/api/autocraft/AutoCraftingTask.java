@@ -136,9 +136,11 @@ public class AutoCraftingTask implements IDisposable {
         }
         ItemHashMap<Long> snapshot;
         String fingerprint;
+        NetworkInfo.PlanningSnapshot plan;
         try {
             snapshot = captureSnapshot(info);
             fingerprint = info.getStorage().getContentFingerprint();
+            plan = info.getPlanningSnapshot();
         } catch (Throwable t) {
             releaseSlot.run();
             onFailure.accept(t);
@@ -158,7 +160,7 @@ public class AutoCraftingTask implements IDisposable {
                 }
                 ComputationResult computed;
                 try {
-                    computed = computeRecipeSteps(info, recipe, count, snapshot);
+                    computed = computeRecipeSteps(info, plan, recipe, count, snapshot);
                 } catch (Throwable t) {
                     ASYNC_PLAN_PERMITS.release();
                     Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
@@ -174,9 +176,11 @@ public class AutoCraftingTask implements IDisposable {
                             onFailure.accept(new IllegalStateException("网络状态已变化"));
                             return;
                         }
-                        // 计算期间网络存储可能变化；指纹不一致时最多重算一次，避免基于旧快照规划
+                        // 计算期间存储或配方/设备能力可能变化；任一不一致时最多重算一次
                         info.getStorage().invalidateStorageCache();
-                        if (!fingerprint.equals(info.getStorage().getContentFingerprint()) && attempt < 1) {
+                        if ((plan.revision() != info.getRecipeRevision()
+                                        || !fingerprint.equals(info.getStorage().getContentFingerprint()))
+                                && attempt < 1) {
                             releaseSlot.run();
                             createAsync(info, recipe, count, onSuccess, onFailure, attempt + 1);
                             return;
@@ -228,6 +232,15 @@ public class AutoCraftingTask implements IDisposable {
             @Nonnull CraftingRecipe recipe,
             long count,
             @Nonnull ItemHashMap<Long> baseSnapshot) {
+        return computeRecipeSteps(info, info.getPlanningSnapshot(), recipe, count, baseSnapshot);
+    }
+
+    private static ComputationResult computeRecipeSteps(
+            @Nonnull NetworkInfo info,
+            @Nonnull NetworkInfo.PlanningSnapshot plan,
+            @Nonnull CraftingRecipe recipe,
+            long count,
+            @Nonnull ItemHashMap<Long> baseSnapshot) {
         List<CraftStep> newSteps = null;
         IterativeCraftCalculator successCalculator = null;
 
@@ -252,7 +265,7 @@ public class AutoCraftingTask implements IDisposable {
 
         try {
             ItemStorage calcStorage = new ItemStorage(baseSnapshot);
-            IterativeCraftCalculator calculator = new IterativeCraftCalculator(info, recipe, count, calcStorage);
+            IterativeCraftCalculator calculator = new IterativeCraftCalculator(plan, recipe, count, calcStorage);
             calculator.processAll();
             if (calculator.getState() == IterativeCraftCalculator.State.COMPLETED) {
                 newSteps = calculator.getResult();
@@ -281,7 +294,7 @@ public class AutoCraftingTask implements IDisposable {
                 debugLog.info("[AutoCraft-Debug] 回退到旧版算法 match()");
             }
             try {
-                usingSteps = match(info, recipe, count, new ItemStorage(baseSnapshot), new HashSet<>());
+                usingSteps = match(plan, recipe, count, new ItemStorage(baseSnapshot), new HashSet<>());
                 if (SlimeAEPlugin.isDebug()) {
                     debugLog.info("[AutoCraft-Debug] 旧版算法成功，步骤数: " + usingSteps.size());
                 }
@@ -703,7 +716,7 @@ public class AutoCraftingTask implements IDisposable {
     }
 
     private static List<CraftStep> match(
-            @Nonnull NetworkInfo info,
+            @Nonnull NetworkInfo.PlanningSnapshot plan,
             CraftingRecipe recipe,
             long count,
             ItemStorage storage,
@@ -713,7 +726,7 @@ public class AutoCraftingTask implements IDisposable {
         }
 
         try {
-            if (!info.getRecipes().contains(recipe)) {
+            if (!plan.recipes().contains(recipe)) {
                 // 配方不可用，记录所有所需材料作为缺失
                 ItemStorage missing = new ItemStorage();
                 ItemHashMap<Long> in = recipe.getInputAmounts();
@@ -751,7 +764,7 @@ public class AutoCraftingTask implements IDisposable {
                     }
 
                     // 尝试合成缺少的材料
-                    CraftingRecipe craftingRecipe = info.getRecipeFor(key.getItemStack());
+                    CraftingRecipe craftingRecipe = plan.byOutput().get(new ItemKey(key.getItemStack()));
                     if (craftingRecipe == null) {
                         missing.addItem(new ItemKey(key.getItemStack()), remainingNeed);
                         continue;
@@ -775,7 +788,7 @@ public class AutoCraftingTask implements IDisposable {
                     }
 
                     try {
-                        result.addAll(match(info, craftingRecipe, countToCraft, storage, craftingPath));
+                        result.addAll(match(plan, craftingRecipe, countToCraft, storage, craftingPath));
                         for (Map.Entry<ItemKey, Long> o : output.keyEntrySet()) {
                             storage.addItem(o.getKey(), o.getValue() * countToCraft);
                         }
@@ -1150,7 +1163,8 @@ public class AutoCraftingTask implements IDisposable {
                         if (hasRealDevices) break;
                     }
                 }
-                if (doCraft && (!craftType.isProcess() || !hasRealDevices)) {
+                // 零虚拟装配速度时不得扣料进入虚拟在制：否则永久 WAITING 且阻塞重试计数不增长。
+                if (doCraft && totalSpeed > 0 && (!craftType.isProcess() || !hasRealDevices)) {
                     storage.takeItem(requests);
                     step.setVirtualRunning(step.getVirtualRunning() + (int) actualAmount);
                     step.decreaseAmount(actualAmount);

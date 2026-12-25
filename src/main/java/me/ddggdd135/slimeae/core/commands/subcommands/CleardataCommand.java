@@ -56,7 +56,7 @@ public class CleardataCommand extends SubCommand {
                     commandSender.sendMessage(ColorService.component("&e你确定你拿着存储元件？"));
                     return false;
                 }
-                data.getStorageUnsafe().clear();
+                data.clearAll();
                 MEItemStorageCell.updateLore(itemStack);
 
                 SlimeAEPlugin.getStorageCellStorageDataController().delete(data.getStorageData());
@@ -75,7 +75,7 @@ public class CleardataCommand extends SubCommand {
             return false;
         }
         MEStorageCellCache data = MEStorageCellCache.getMEStorageCellCache(uuid);
-        if (data != null) data.getStorageUnsafe().clear();
+        if (data != null) data.clearAll();
 
         SlimeAEPlugin.getStorageCellStorageDataController().delete(uuid);
         SlimeAEPlugin.getStorageCellFilterDataController().delete(uuid);

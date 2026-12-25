@@ -6,6 +6,7 @@ import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.SubCommand;
+import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 
@@ -36,9 +37,17 @@ public class SavedataCommand extends SubCommand {
             return false;
         }
 
-        SlimeAEPlugin.getV3DatabaseManager().saveAllAsync();
-        SlimeAEPlugin.getReskinDataController().saveAllAsync();
-        commandSender.sendMessage(ColorService.component("&e成功保存ME存储元件数据"));
+        commandSender.sendMessage(ColorService.component("&e正在后台保存ME存储元件数据..."));
+        SlimeAEPlugin.getV3DatabaseManager().saveAllAsync(ok -> {
+            java.util.concurrent.CompletableFuture<?> reskin = SlimeAEPlugin.getReskinDataController().saveAllAsync();
+            reskin.whenComplete((ignored, error) -> Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
+                if (ok && error == null) {
+                    commandSender.sendMessage(ColorService.component("&a成功保存ME存储元件数据"));
+                } else {
+                    commandSender.sendMessage(ColorService.component("&c保存失败，部分变更仍留在内存中，请查看控制台日志"));
+                }
+            }));
+        });
 
         return false;
     }

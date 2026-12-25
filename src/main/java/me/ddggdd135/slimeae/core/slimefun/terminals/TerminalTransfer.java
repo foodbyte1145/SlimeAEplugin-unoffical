@@ -37,7 +37,7 @@ public final class TerminalTransfer {
     }
 
     /** 仅备份可能被 addItem 修改的同类栈。遇到部分接收时还原存储区，调用方不扣料。 */
-    static boolean tryInsert(Inventory inventory, ItemStack delivered) {
+    public static boolean tryInsert(Inventory inventory, ItemStack delivered) {
         ItemStack[] before = inventory.getStorageContents();
         if (!fits(before, inventory.getMaxStackSize(), delivered)) return false;
         for (int i = 0; i < before.length; i++) {
@@ -71,7 +71,7 @@ public final class TerminalTransfer {
         }
     }
 
-    static ItemStack merged(ItemStack cursor, ItemStack delivered) {
+    public static ItemStack merged(ItemStack cursor, ItemStack delivered) {
         if (cursor == null || cursor.getType().isAir()) return delivered.clone();
         return cursor.asQuantity(cursor.getAmount() + delivered.getAmount());
     }

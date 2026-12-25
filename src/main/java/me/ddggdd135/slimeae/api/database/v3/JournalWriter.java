@@ -36,6 +36,11 @@ public class JournalWriter {
         flushRows(null);
     }
 
+    /** 与 flush 相同，但向调用方返回真实落盘结果。 */
+    public boolean flushAndReport() {
+        return flushRows(null) >= 0;
+    }
+
     public void flushCell(UUID cellUUID) {
         flushRows(cellUUID);
     }

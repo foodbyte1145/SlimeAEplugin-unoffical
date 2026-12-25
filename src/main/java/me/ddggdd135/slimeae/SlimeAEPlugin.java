@@ -205,6 +205,7 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
     @Override
     public void onDisable() {
         if (metrics != null) metrics.shutdown();
+        me.ddggdd135.slimeae.core.commands.subcommands.ViewitemsCommand.stopAllInputTasks();
         // Plugin shutdown logic
         for (World world : Bukkit.getWorlds()) {
             world.getPopulators().removeIf(x -> x instanceof SlimefunBlockPopulator);

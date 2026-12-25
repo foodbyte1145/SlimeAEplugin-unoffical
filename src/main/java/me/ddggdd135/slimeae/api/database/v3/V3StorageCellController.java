@@ -271,14 +271,16 @@ public class V3StorageCellController {
     }
 
     /** 在 journal flush / 关闭前等待异步模板注册队列排空，避免已完成的存储变更未进入日志。 */
-    public void flushPendingDirty() {
-        if (pendingDirty.isEmpty() && !drainScheduled.get()) return;
+    public boolean flushPendingDirty() {
+        if (pendingDirty.isEmpty() && !drainScheduled.get()) return true;
         try {
             // 直接排空当前队列；失败项会带退避重新入队，由后续重试继续处理。
             Future<?> future = templateExecutor.submit(this::drainQueue);
             future.get(15, TimeUnit.SECONDS);
+            return pendingDirty.isEmpty();
         } catch (Exception e) {
             logger.log(Level.WARNING, "Failed to flush pending template dirty queue: " + e.getMessage(), e);
+            return false;
         }
     }
 
@@ -292,6 +294,8 @@ public class V3StorageCellController {
     }
 
     public void delete(@Nonnull UUID uuid) {
+        // 丢弃排队中的旧模板变更，防止删盘后被延迟写回。
+        pendingDirty.removeIf(pending -> pending.cellUuid().equals(uuid));
         dirtyTracker.recordDeleteCell(uuid);
     }
 

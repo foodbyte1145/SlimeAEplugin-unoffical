@@ -73,6 +73,7 @@ public class V3DatabaseManager {
         schemaManager.markSchemaVersion3();
 
         templateRegistry.preloadAll();
+        reskinController.preloadCache();
         checkpointTask.replayPendingJournal();
 
         checkpointExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -116,13 +117,29 @@ public class V3DatabaseManager {
     }
 
     public void saveAllAsync() {
-        storageController.flushPendingDirty();
-        filterController.flush();
-        journalWriter.flush();
+        saveAllAsync(null);
+    }
+
+    /** 在后台保存队列串行执行，callback 收到真实落盘结果（true 表示全部阶段成功）。 */
+    public void saveAllAsync(@Nullable java.util.function.Consumer<Boolean> callback) {
+        submitCheckpointTask(() -> {
+            boolean ok = saveAllBlocking();
+            if (callback != null) callback.accept(ok);
+        });
+    }
+
+    private boolean saveAllBlocking() {
+        boolean ok = storageController.flushPendingDirty()
+                & filterController.flush()
+                & journalWriter.flushAndReport();
         long count = flushCounter.incrementAndGet();
-        if (storageConfig.getCheckpointThreshold() > 0 && count % storageConfig.getCheckpointThreshold() == 0) {
+        if (checkpointExecutor != null
+                && !checkpointExecutor.isShutdown()
+                && storageConfig.getCheckpointThreshold() > 0
+                && count % storageConfig.getCheckpointThreshold() == 0) {
             checkpointExecutor.submit(checkpointTask);
         }
+        return ok;
     }
 
     /** 立即落盘 journal 并应用 checkpoint，供管理命令清理后即时生效。 */

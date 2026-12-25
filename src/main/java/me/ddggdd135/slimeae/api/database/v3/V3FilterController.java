@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -27,14 +28,37 @@ public class V3FilterController {
     private static final Logger logger = Logger.getLogger("SlimeAE-V3Filter");
     private final ConnectionManager connMgr;
     private final DDLProvider ddl;
-    private final ExecutorService saveExecutor;
-    private final Map<UUID, MEStorageCellFilterData> pendingSaves = new ConcurrentHashMap<>();
+    private final java.util.concurrent.ScheduledExecutorService saveExecutor;
+    private final Map<UUID, FilterSnapshot> pendingSaves = new ConcurrentHashMap<>();
     private final AtomicBoolean saveScheduled = new AtomicBoolean(false);
+
+    /** 入队时固定不可变快照，避免后台读取被主线程继续修改的对象。 */
+    private record FilterSnapshot(List<ItemKey> filters, boolean reversed, boolean fuzzy) {
+        static FilterSnapshot of(@Nonnull MEStorageCellFilterData data) {
+            return new FilterSnapshot(List.copyOf(data.getFilters()), data.isReversed(), data.isFuzzy());
+        }
+
+        String toJson() {
+            StringBuilder sb = new StringBuilder("{\"filters\":[");
+            boolean first = true;
+            for (ItemKey key : filters) {
+                if (!first) sb.append(',');
+                first = false;
+                String id = SerializeUtils.getId(key.getItemStack());
+                if (id == null) id = SerializeUtils.object2String(key.getItemStack());
+                sb.append('"').append(escapeJson(id)).append('"');
+            }
+            sb.append("],\"reversed\":").append(reversed);
+            sb.append(",\"fuzzy\":").append(fuzzy);
+            sb.append('}');
+            return sb.toString();
+        }
+    }
 
     public V3FilterController(ConnectionManager connMgr, DDLProvider ddl) {
         this.connMgr = connMgr;
         this.ddl = ddl;
-        this.saveExecutor = Executors.newSingleThreadExecutor(r -> {
+        this.saveExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "SlimeAE-FilterSave");
             t.setDaemon(true);
             return t;
@@ -67,14 +91,19 @@ public class V3FilterController {
     }
 
     public void markDirty(@Nonnull MEStorageCellFilterData data) {
-        pendingSaves.put(data.getUuid(), data);
+        pendingSaves.put(data.getUuid(), FilterSnapshot.of(data));
         scheduleSave();
     }
 
     private void scheduleSave() {
+        scheduleSave(0);
+    }
+
+    private void scheduleSave(long delayMillis) {
         if (saveScheduled.compareAndSet(false, true)) {
             try {
-                saveExecutor.execute(this::drainSaves);
+                if (delayMillis <= 0) saveExecutor.execute(this::drainSaves);
+                else saveExecutor.schedule(this::drainSaves, delayMillis, TimeUnit.MILLISECONDS);
             } catch (RejectedExecutionException e) {
                 saveScheduled.set(false);
             }
@@ -82,26 +111,33 @@ public class V3FilterController {
     }
 
     private void drainSaves() {
+        boolean failed = false;
         try {
-            for (Map.Entry<UUID, MEStorageCellFilterData> entry : pendingSaves.entrySet()) {
+            for (Map.Entry<UUID, FilterSnapshot> entry : pendingSaves.entrySet()) {
                 if (pendingSaves.remove(entry.getKey(), entry.getValue())) {
-                    saveMeta(entry.getValue());
+                    if (!saveMeta(entry.getKey(), entry.getValue())) {
+                        // 写库失败：保留待写快照，退避后重试，避免无限原地循环。
+                        pendingSaves.putIfAbsent(entry.getKey(), entry.getValue());
+                        failed = true;
+                    }
                 }
             }
         } finally {
             saveScheduled.set(false);
-            if (!pendingSaves.isEmpty()) scheduleSave();
+            if (!pendingSaves.isEmpty()) scheduleSave(failed ? 1000L : 0L);
         }
     }
 
     /** 等待异步过滤器保存队列全部完成（journal/关服前调用）。 */
-    public void flush() {
-        if (pendingSaves.isEmpty() && !saveScheduled.get()) return;
+    public boolean flush() {
+        if (pendingSaves.isEmpty() && !saveScheduled.get()) return true;
         try {
             Future<?> future = saveExecutor.submit(this::drainSaves);
             future.get(15, TimeUnit.SECONDS);
+            return pendingSaves.isEmpty();
         } catch (Exception e) {
             logger.log(Level.WARNING, "Failed to flush pending filter saves: " + e.getMessage(), e);
+            return false;
         }
     }
 
@@ -111,16 +147,17 @@ public class V3FilterController {
     }
 
     public void delete(@Nonnull MEStorageCellFilterData data) {
-        deleteMeta(data.getUuid().toString());
+        delete(data.getUuid());
     }
 
     public void delete(@Nonnull UUID uuid) {
+        // 丢弃排队中的旧过滤器保存，避免删盘后又被异步写回。
+        pendingSaves.remove(uuid);
         deleteMeta(uuid.toString());
     }
 
-    private void saveMeta(@Nonnull MEStorageCellFilterData data) {
-        String cellUuid = data.getUuid().toString();
-        String filterJson = buildFilterJson(data);
+    private boolean saveMeta(@Nonnull UUID cellUuid, @Nonnull FilterSnapshot snapshot) {
+        String filterJson = snapshot.toJson();
         long now = System.currentTimeMillis();
         String updateSql = ddl.updateFilterJsonOnly();
         try (Connection conn = connMgr.getWriteConnection()) {
@@ -128,7 +165,7 @@ public class V3FilterController {
             try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
                 ps.setString(1, filterJson);
                 ps.setLong(2, now);
-                ps.setString(3, cellUuid);
+                ps.setString(3, cellUuid.toString());
                 updated = ps.executeUpdate();
             }
 
@@ -136,7 +173,7 @@ public class V3FilterController {
                 String serverUuid = GuguLibSupport.getServerUUID().toString();
                 String upsertSql = ddl.upsertCellMeta();
                 try (PreparedStatement ps = conn.prepareStatement(upsertSql)) {
-                    ps.setString(1, cellUuid);
+                    ps.setString(1, cellUuid.toString());
                     ps.setString(2, serverUuid);
                     ps.setLong(3, 0);
                     ps.setLong(4, 0);
@@ -147,8 +184,10 @@ public class V3FilterController {
                     ps.executeUpdate();
                 }
             }
+            return true;
         } catch (SQLException e) {
             logger.log(Level.WARNING, "Save filter meta error: " + e.getMessage(), e);
+            return false;
         }
     }
 

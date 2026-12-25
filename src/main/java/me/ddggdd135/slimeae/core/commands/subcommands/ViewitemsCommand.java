@@ -5,12 +5,11 @@ import static me.ddggdd135.slimeae.core.slimefun.terminals.METerminal.*;
 import com.balugaq.jeg.api.groups.SearchGroup;
 import com.balugaq.jeg.implementation.JustEnoughGuide;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
-import io.github.thebusybiscuit.slimefun4.libraries.dough.inventory.InvUtils;
 import io.github.thebusybiscuit.slimefun4.utils.ChatUtils;
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.*;
-import java.util.stream.IntStream;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
@@ -25,21 +24,41 @@ import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
 import me.ddggdd135.slimeae.core.items.MenuItems;
 import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
 import me.ddggdd135.slimeae.core.slimefun.terminals.METerminal;
+import me.ddggdd135.slimeae.core.slimefun.terminals.TerminalTransfer;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ChestMenu;
 import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ClickAction;
+import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.HumanEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.scheduler.BukkitTask;
 
 public class ViewitemsCommand extends SubCommand {
-    private final Map<UUID, String> filterCache = new HashMap<>();
-    private final Map<UUID, Integer> sortCache = new HashMap<>();
-    private final Map<UUID, Integer> pageCache = new HashMap<>();
+    private static final class ViewState {
+        volatile String filter = "";
+        volatile int sort = 0;
+        volatile int page = 0;
+    }
+
+    private final Map<UUID, ViewState> viewStates = new ConcurrentHashMap<>();
+    private static final Map<AEMenu, BukkitTask> INPUT_TASKS = new ConcurrentHashMap<>();
+
+    private ViewState state(UUID cellUuid) {
+        return viewStates.computeIfAbsent(cellUuid, k -> new ViewState());
+    }
+
+    public static void stopAllInputTasks() {
+        for (BukkitTask task : List.copyOf(INPUT_TASKS.values())) {
+            task.cancel();
+        }
+        INPUT_TASKS.clear();
+    }
 
     @Override
     @Nonnull
@@ -83,12 +102,13 @@ public class ViewitemsCommand extends SubCommand {
                 return false;
             }
 
-            filterCache.put(data.getUuid(), "");
-            sortCache.put(data.getUuid(), 0);
-            pageCache.put(data.getUuid(), 0);
+            UUID cellUuid = data.getUuid();
+            ViewState state = state(cellUuid);
+            state.filter = "";
+            state.sort = 0;
+            state.page = 0;
 
-            // ------接下来是抄的METerminal的屎山代码------
-            AEMenu menu = new AEMenu("&e存储元件 " + data.getUuid().toString());
+            AEMenu menu = new AEMenu("&e存储元件 " + cellUuid);
             menu.setPlayerInventoryClickable(true);
             menu.setEmptySlotsClickable(true);
             for (int slot : getBorderSlots()) {
@@ -96,26 +116,26 @@ public class ViewitemsCommand extends SubCommand {
                 menu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
             }
             menu.setSize(54);
+            menu.addMenuCloseHandler(p -> stopInputTask(menu));
 
             menu.replaceExistingItem(getPageNext(), MenuItems.PAGE_NEXT_STACK);
             menu.addMenuClickHandler(getPageNext(), (ignore, i, cursor, clickAction) -> {
-                pageCache.put(data.getUuid(), pageCache.get(data.getUuid()) + 1);
+                state.page++;
                 updateGui(menu, data);
                 return false;
             });
 
             menu.replaceExistingItem(getPagePrevious(), MenuItems.PAGE_PREVIOUS_STACK);
             menu.addMenuClickHandler(getPagePrevious(), (ignore, i, cursor, clickAction) -> {
-                pageCache.put(data.getUuid(), pageCache.get(data.getUuid()) - 1);
+                state.page--;
                 updateGui(menu, data);
                 return false;
             });
 
             menu.replaceExistingItem(getChangeSort(), MenuItems.CHANGE_SORT_STACK);
             menu.addMenuClickHandler(getChangeSort(), (ignore, i, cursor, clickAction) -> {
-                Comparator<Map.Entry<ItemStack, Long>> sort = METerminal.int2Sort(sortCache.get(data.getUuid()));
-                if (sort == ALPHABETICAL_SORT) sortCache.put(data.getUuid(), 1);
-                if (sort == NUMERICAL_SORT) sortCache.put(data.getUuid(), 0);
+                Comparator<Map.Entry<ItemStack, Long>> sort = METerminal.int2Sort(state.sort);
+                state.sort = sort == ALPHABETICAL_SORT ? 1 : 0;
                 updateGui(menu, data);
                 return false;
             });
@@ -123,20 +143,22 @@ public class ViewitemsCommand extends SubCommand {
             menu.replaceExistingItem(getFilter(), MenuItems.FILTER_STACK);
             menu.addMenuClickHandler(getFilter(), (ignore, i, cursor, clickAction) -> {
                 if (clickAction.isRightClicked()) {
-                    filterCache.put(data.getUuid(), "");
+                    state.filter = "";
+                    state.page = 0;
                     updateGui(menu, data);
                 } else {
                     player.closeInventory();
                     player.sendMessage(ChatColor.YELLOW + "请输入你想要过滤的物品名称(显示名)或类型");
                     ChatUtils.awaitInput(player, filter -> {
-                        if (filter.isBlank()) {
+                        if (filter.isBlank() || !player.isOnline()) {
                             return;
                         }
-                        filterCache.put(data.getUuid(), filter.toLowerCase(Locale.ROOT));
+                        state.filter = filter.toLowerCase(Locale.ROOT);
+                        state.page = 0;
                         player.sendMessage(ChatColor.GREEN + "已启用过滤器");
                         updateGui(menu, data);
                         menu.open(player);
-                        createInputThread(menu, data);
+                        startInputTask(menu, data);
                     });
                 }
                 return false;
@@ -144,11 +166,12 @@ public class ViewitemsCommand extends SubCommand {
 
             for (int slot : getDisplaySlots()) {
                 menu.replaceExistingItem(slot, MenuItems.EMPTY);
+                menu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
             }
 
             updateGui(menu, data);
             menu.open(player);
-            createInputThread(menu, data);
+            startInputTask(menu, data);
         }
 
         return false;
@@ -160,13 +183,44 @@ public class ViewitemsCommand extends SubCommand {
         return List.of();
     }
 
+    private void stopInputTask(AEMenu menu) {
+        BukkitTask task = INPUT_TASKS.remove(menu);
+        if (task != null) task.cancel();
+    }
+
+    /** 每个打开的菜单只保留一个主线程任务，关闭/插件停用时立即取消。 */
+    private void startInputTask(AEMenu menu, MEStorageCellCache data) {
+        if (INPUT_TASKS.containsKey(menu)) return;
+        BukkitTask task = Bukkit.getScheduler().runTaskTimer(SlimeAEPlugin.getInstance(), () -> {
+            if (menu.getInventory().getViewers().isEmpty()) {
+                stopInputTask(menu);
+                return;
+            }
+            ItemStack itemStack = menu.getItemInSlot(getInputSlot());
+            if (itemStack != null && !itemStack.getType().isAir()) {
+                data.pushItem(itemStack);
+                if (itemStack.getAmount() <= 0) menu.replaceExistingItem(getInputSlot(), null);
+                updateGui(menu, data);
+            }
+        }, 3L, 3L);
+        BukkitTask previous = INPUT_TASKS.putIfAbsent(menu, task);
+        if (previous != null) task.cancel();
+    }
+
     private void updateGui(AEMenu menu, MEStorageCellCache data) {
+        Player viewer = null;
+        for (HumanEntity entity : menu.getInventory().getViewers()) {
+            if (entity instanceof Player p && p.isOnline()) {
+                viewer = p;
+                break;
+            }
+        }
+        if (viewer == null) return;
+
         ItemHashMap<Long> storage = data.getStorageUnsafe();
+        ViewState state = state(data.getUuid());
+        String filter = state.filter.toLowerCase(Locale.ROOT);
 
-        // 获取过滤器
-        String filter = filterCache.get(data.getUuid()).toLowerCase(Locale.ROOT);
-
-        // 过滤和排序逻辑
         List<Map.Entry<ItemStack, Long>> items = new ArrayList<>(storage.entrySet());
         if (!filter.isEmpty()) {
             if (!SlimeAEPlugin.getJustEnoughGuideIntegration().isLoaded())
@@ -181,10 +235,9 @@ public class ViewitemsCommand extends SubCommand {
                     return !name.contains(filter);
                 });
             else {
-                Player player = (Player) menu.getInventory().getViewers().get(0);
                 boolean isPinyinSearch = JustEnoughGuide.getConfigManager().isPinyinSearch();
-                SearchGroup group = new SearchGroup(null, player, filter, isPinyinSearch);
-                List<SlimefunItem> slimefunItems = group.filterItems(player, filter, isPinyinSearch);
+                SearchGroup group = new SearchGroup(null, viewer, filter, isPinyinSearch);
+                List<SlimefunItem> slimefunItems = group.filterItems(viewer, filter, isPinyinSearch);
                 items.removeIf(x -> {
                     SlimefunItem slimefunItem = SlimefunItem.getByItem(x.getKey());
                     if (slimefunItem == null) return true;
@@ -194,47 +247,32 @@ public class ViewitemsCommand extends SubCommand {
         }
 
         if (storage instanceof CreativeItemMap) items.sort(MATERIAL_SORT);
-        else items.sort(METerminal.int2Sort(sortCache.get(data.getUuid())));
+        else items.sort(METerminal.int2Sort(state.sort));
 
-        // 计算分页
-        int page = pageCache.get(data.getUuid());
-        int maxPage = (int) Math.max(0, Math.ceil(items.size() / (double) getDisplaySlots().length) - 1);
-        if (page > maxPage) {
-            page = maxPage;
-            pageCache.put(data.getUuid(), page);
-        }
+        int displayCount = getDisplaySlots().length;
+        int maxPage = (int) Math.max(0, Math.ceil(items.size() / (double) displayCount) - 1);
+        if (state.page > maxPage) state.page = maxPage;
+        if (state.page < 0) state.page = 0;
 
-        if (page < 0) {
-            page = 0;
-            pageCache.put(data.getUuid(), 0);
-        }
+        int startIndex = state.page * displayCount;
+        int endIndex = Math.min(startIndex + displayCount, items.size());
 
-        // 显示当前页的物品
-        int startIndex = page * getDisplaySlots().length;
-        int endIndex = Math.min(startIndex + getDisplaySlots().length, items.size());
-
-        if (startIndex == endIndex) {
-            for (int slot : getDisplaySlots()) {
-                menu.replaceExistingItem(slot, MenuItems.EMPTY);
-            }
-        }
-
-        for (int i = 0; i < getDisplaySlots().length && (i + startIndex) < endIndex; i++) {
+        for (int i = 0; i < displayCount; i++) {
             int slot = getDisplaySlots()[i];
-            if (i + startIndex >= items.size()) {
+            int index = startIndex + i;
+            if (index >= endIndex) {
                 menu.replaceExistingItem(slot, MenuItems.EMPTY);
+                menu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
                 continue;
             }
-            Map.Entry<ItemStack, Long> entry = items.get(i + startIndex);
+            Map.Entry<ItemStack, Long> entry = items.get(index);
             ItemStack itemStack = entry.getKey();
-
             if (itemStack == null || itemStack.getType().isAir()) {
                 menu.replaceExistingItem(slot, MenuItems.EMPTY);
+                menu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
                 continue;
             }
-
             menu.replaceExistingItem(slot, ItemUtils.createDisplayItem(itemStack, entry.getValue()));
-
             menu.addMenuClickHandler(slot, handleGuiClick(menu, data, itemStack));
         }
     }
@@ -254,23 +292,24 @@ public class ViewitemsCommand extends SubCommand {
                         && !itemStack.getType().isAir()
                         && !SlimefunUtils.isItemSimilar(itemStack, MenuItems.EMPTY, true, false)) {
                     ItemStack template = display.asQuantity(display.getMaxStackSize());
-                    if (clickAction.isShiftClicked()
-                            && InvUtils.fits(
-                                    playerInventory,
-                                    template,
-                                    IntStream.range(0, 36).toArray())) {
-                        playerInventory.addItem(
-                                data.takeItem(new ItemRequest(new ItemKey(template), template.getMaxStackSize()))
-                                        .toItemStacks());
-                    } else if (!clickAction.isShiftClicked() && cursor.getType().isAir()
-                            || (SlimefunUtils.isItemSimilar(template, cursor, true, false)
-                                    && cursor.getAmount() + 1 <= cursor.getMaxStackSize())) {
-                        ItemStack[] gotten = data.takeItem(new ItemRequest(new ItemKey(template), 1))
-                                .toItemStacks();
-                        if (gotten.length != 0) {
-                            ItemStack newCursor = gotten[0];
-                            newCursor.add(cursor.getAmount());
-                            player.setItemOnCursor(newCursor);
+                    if (clickAction.isShiftClicked()) {
+                        ItemStack expected = template.asQuantity(template.getMaxStackSize());
+                        if (TerminalTransfer.tryInsert(playerInventory, expected)) {
+                            ItemStack[] gotten = data.takeItem(
+                                            new ItemRequest(new ItemKey(template), template.getMaxStackSize()))
+                                    .toItemStacks();
+                            if (gotten.length == 1 && template.isSimilar(gotten[0])) {
+                                playerInventory.addItem(gotten[0]);
+                            } else {
+                                for (ItemStack stack : gotten) data.pushItem(stack);
+                            }
+                        }
+                    } else if (TerminalTransfer.canMerge(cursor, template.asQuantity(1))) {
+                        ItemStack[] gotten = data.takeItem(new ItemRequest(new ItemKey(template), 1)).toItemStacks();
+                        if (gotten.length == 1 && template.isSimilar(gotten[0])) {
+                            player.setItemOnCursor(TerminalTransfer.merged(cursor, gotten[0]));
+                        } else {
+                            for (ItemStack stack : gotten) data.pushItem(stack);
                         }
                     }
                 }
@@ -283,27 +322,6 @@ public class ViewitemsCommand extends SubCommand {
                 return false;
             }
         };
-    }
-
-    private void createInputThread(AEMenu menu, MEStorageCellCache data) {
-        new Thread(() -> {
-                    while (true) {
-                        try {
-                            if (menu.getInventory().getViewers().isEmpty()) {
-                                return;
-                            }
-                            ItemStack itemStack = menu.getItemInSlot(getInputSlot());
-                            if (itemStack != null && !itemStack.getType().isAir()) {
-                                data.pushItem(itemStack);
-                                updateGui(menu, data);
-                            }
-                            Thread.sleep(50);
-                        } catch (InterruptedException e) {
-                            return;
-                        }
-                    }
-                })
-                .start();
     }
 
     private int[] getBorderSlots() {

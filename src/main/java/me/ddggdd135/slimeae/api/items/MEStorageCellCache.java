@@ -264,6 +264,23 @@ public class MEStorageCellCache implements IStorage {
         }
     }
 
+    /** 持写锁清空库存、容量与过滤状态，保证清盘后立即可重新写入。 */
+    public void clearAll() {
+        rwLock.writeLock().lock();
+        try {
+            if (!(storageData.getStorage() instanceof CreativeItemMap)) {
+                storageData.getStorage().clear();
+                storageData.setStored(0);
+            }
+            filterData.getFilters().clear();
+            filterData.setFilterItemTypes(new java.util.HashSet<>());
+            filterData.setReversed(false);
+            filterData.setFuzzy(false);
+        } finally {
+            rwLock.writeLock().unlock();
+        }
+    }
+
     public long getSize() {
         return storageData.getSize();
     }

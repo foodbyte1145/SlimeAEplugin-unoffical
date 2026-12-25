@@ -75,7 +75,7 @@ public class SlimeAEItems {
     public static final SlimefunItemStack ME_UNIT = new SlimefunItemStack(
             "ME_UNIT",
             new AdvancedCustomItemStack(
-                    Material.BLACK_STAINED_GLASS, "<#ecf245>ME单元", "", "<#b10000>此物品性能极差 仅供测试使用"));
+                    Material.MAGENTA_STAINED_GLASS, "<#ecf245>ME单元", "", "&e其实就是一个大箱子~","&7可以直接被ae网络访问","&7并不支持货运&m禁止刷物"));
     public static final SlimefunItemStack ME_INTERFACE = new SlimefunItemStack(
             "ME_INTERFACE",
             new AdvancedCustomItemStack(
@@ -833,10 +833,7 @@ public class SlimeAEItems {
                     SKY_STONE_DUST, CRYSTAL_FLUIX, SKY_STONE_DUST
                 })
                 .register(plugin);
-        new MEUnit(SlimeAEItemGroups.MACHINE, ME_UNIT, RecipeType.NULL, new ItemStack[] {
-                    null, null, null, new AdvancedCustomItemStack(Material.BARRIER, "&c&l调试物品")
-                })
-                .register(plugin);
+        
         new MEInterface(SlimeAEItemGroups.MACHINE, ME_INTERFACE, RecipeType.ENHANCED_CRAFTING_TABLE, new ItemStack[] {
                     new ItemStack(Material.IRON_INGOT),
                     new ItemStack(Material.GLASS),
@@ -1113,6 +1110,12 @@ public class SlimeAEItems {
                     new ItemStack(Material.IRON_INGOT), SlimefunItems.FERROSILICON, new ItemStack(Material.IRON_INGOT),
                     new ItemStack(Material.IRON_INGOT), null, null,
                     new ItemStack(Material.IRON_INGOT), SlimefunItems.FERROSILICON, new ItemStack(Material.IRON_INGOT)
+                })
+                .register(plugin);
+        new MEUnit(SlimeAEItemGroups.MACHINE, ME_UNIT, RecipeType.ENHANCED_CRAFTING_TABLE, new ItemStack[] {
+                    null, null, null,
+                    new ItemStack(Material.CHEST),PRINTED_SILICON , new ItemStack(Material.CHEST),
+                    null, null, null
                 })
                 .register(plugin);
         new MEImportBus(SlimeAEItemGroups.MACHINE, ME_IMPORT_BUS, RecipeType.ENHANCED_CRAFTING_TABLE, new ItemStack[] {

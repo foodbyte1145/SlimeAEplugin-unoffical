@@ -356,7 +356,11 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
 
         if (safePage > 0) {
             menu.replaceExistingItem(
-                    TARGET_PREV_SLOT, new AdvancedCustomItemStack(Material.RED_STAINED_GLASS_PANE, "&c上一页"));
+                    TARGET_PREV_SLOT,
+                    me.ddggdd135.slimeae.core.items.MenuItems.withPageLabel(
+                            new AdvancedCustomItemStack(Material.RED_STAINED_GLASS_PANE, "&c上一页"),
+                            safePage,
+                            maxPage));
             menu.addMenuClickHandler(TARGET_PREV_SLOT, (p, s, item, action) -> {
                 openTargetSelectionGui(p, block, safePage - 1, filterCardCount);
                 return false;
@@ -368,7 +372,11 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
 
         if (safePage < maxPage) {
             menu.replaceExistingItem(
-                    TARGET_NEXT_SLOT, new AdvancedCustomItemStack(Material.LIME_STAINED_GLASS_PANE, "&a下一页"));
+                    TARGET_NEXT_SLOT,
+                    me.ddggdd135.slimeae.core.items.MenuItems.withPageLabel(
+                            new AdvancedCustomItemStack(Material.LIME_STAINED_GLASS_PANE, "&a下一页"),
+                            safePage,
+                            maxPage));
             menu.addMenuClickHandler(TARGET_NEXT_SLOT, (p, s, item, action) -> {
                 openTargetSelectionGui(p, block, safePage + 1, filterCardCount);
                 return false;
@@ -522,7 +530,11 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
 
         if (safePage > 0) {
             menu.replaceExistingItem(
-                    TARGET_PREV_SLOT, new AdvancedCustomItemStack(Material.RED_STAINED_GLASS_PANE, "&c上一页"));
+                    TARGET_PREV_SLOT,
+                    me.ddggdd135.slimeae.core.items.MenuItems.withPageLabel(
+                            new AdvancedCustomItemStack(Material.RED_STAINED_GLASS_PANE, "&c上一页"),
+                            safePage,
+                            maxPage));
             menu.addMenuClickHandler(TARGET_PREV_SLOT, (p, s, item, action) -> {
                 openTypeSelectionGui(p, block, safePage - 1);
                 return false;
@@ -534,7 +546,11 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
 
         if (safePage < maxPage) {
             menu.replaceExistingItem(
-                    TARGET_NEXT_SLOT, new AdvancedCustomItemStack(Material.LIME_STAINED_GLASS_PANE, "&a下一页"));
+                    TARGET_NEXT_SLOT,
+                    me.ddggdd135.slimeae.core.items.MenuItems.withPageLabel(
+                            new AdvancedCustomItemStack(Material.LIME_STAINED_GLASS_PANE, "&a下一页"),
+                            safePage,
+                            maxPage));
             menu.addMenuClickHandler(TARGET_NEXT_SLOT, (p, s, item, action) -> {
                 openTypeSelectionGui(p, block, safePage + 1);
                 return false;

@@ -110,6 +110,9 @@ public class MECraftPlanningTerminal extends METerminal {
         }
 
         int page = fuckPage(block, recipeEntries.size());
+        int maxPage = (int) Math.max(
+                0, Math.ceil(recipeEntries.size() / (double) getDisplaySlots().length) - 1);
+        updatePageButtons(blockMenu, page, maxPage);
         displayPage(blockMenu, recipeEntries, page, info, block, storage);
     }
 

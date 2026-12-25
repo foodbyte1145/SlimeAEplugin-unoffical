@@ -254,6 +254,10 @@ public class ViewitemsCommand extends SubCommand {
         if (state.page > maxPage) state.page = maxPage;
         if (state.page < 0) state.page = 0;
 
+        menu.replaceExistingItem(getPageNext(), MenuItems.withPageLabel(MenuItems.PAGE_NEXT_STACK, state.page, maxPage));
+        menu.replaceExistingItem(
+                getPagePrevious(), MenuItems.withPageLabel(MenuItems.PAGE_PREVIOUS_STACK, state.page, maxPage));
+
         int startIndex = state.page * displayCount;
         int endIndex = Math.min(startIndex + displayCount, items.size());
 

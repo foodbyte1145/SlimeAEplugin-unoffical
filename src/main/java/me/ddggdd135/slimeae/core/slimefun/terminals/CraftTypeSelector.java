@@ -52,7 +52,10 @@ public final class CraftTypeSelector {
         if (safePage > 0) {
             menu.addItem(
                     PREV_SLOT,
-                    new AdvancedCustomItemStack(org.bukkit.Material.RED_STAINED_GLASS_PANE, "&c上一页"),
+                    me.ddggdd135.slimeae.core.items.MenuItems.withPageLabel(
+                            new AdvancedCustomItemStack(org.bukkit.Material.RED_STAINED_GLASS_PANE, "&c上一页"),
+                            safePage,
+                            maxPage),
                     (p, s, i, a) -> {
                         open(p, safePage - 1, callback);
                         return false;
@@ -64,7 +67,10 @@ public final class CraftTypeSelector {
         if (safePage < maxPage) {
             menu.addItem(
                     NEXT_SLOT,
-                    new AdvancedCustomItemStack(org.bukkit.Material.LIME_STAINED_GLASS_PANE, "&a下一页"),
+                    me.ddggdd135.slimeae.core.items.MenuItems.withPageLabel(
+                            new AdvancedCustomItemStack(org.bukkit.Material.LIME_STAINED_GLASS_PANE, "&a下一页"),
+                            safePage,
+                            maxPage),
                     (p, s, i, a) -> {
                         open(p, safePage + 1, callback);
                         return false;

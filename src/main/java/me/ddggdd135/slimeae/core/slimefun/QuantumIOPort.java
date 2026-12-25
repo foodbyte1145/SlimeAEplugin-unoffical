@@ -277,6 +277,8 @@ public class QuantumIOPort extends TickingBlock implements IMEObject, InventoryB
             page = maxPage;
             setPage(block, page);
         }
+        blockMenu.replaceExistingItem(NEXT_SLOT, MenuItems.withPageLabel(MenuItems.PAGE_NEXT_STACK, page, maxPage));
+        blockMenu.replaceExistingItem(PREV_SLOT, MenuItems.withPageLabel(MenuItems.PAGE_PREVIOUS_STACK, page, maxPage));
         int start = page * PAGE_SIZE;
         String selected = getSelected(block);
 

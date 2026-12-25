@@ -2,6 +2,7 @@ package me.ddggdd135.slimeae.core.items;
 
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.libraries.dough.items.CustomItemStack;
+import javax.annotation.Nonnull;
 import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import org.bukkit.Material;
@@ -99,4 +100,15 @@ public class MenuItems {
             "_AE_MN_QUANTUM_IO_GUIDE_",
             new AdvancedCustomItemStack(Material.KNOWLEDGE_BOOK, "&a操作指南"));
     public static final NamespacedKey MENU_ITEM = new NamespacedKey(SlimeAEPlugin.getInstance(), "menu_item");
+
+    /** 生成页码 lore 文本（1 起始），格式对齐 NetworksExpansion NTW_GRID 的翻页按钮。 */
+    @Nonnull
+    public static String formatPageLabel(int page, int maxPage) {
+        return me.ddggdd135.slimeae.utils.PageLabel.format(page, maxPage);
+    }
+
+    @Nonnull
+    public static ItemStack withPageLabel(@Nonnull ItemStack base, int page, int maxPage) {
+        return me.ddggdd135.slimeae.utils.PageLabel.apply(base, page, maxPage);
+    }
 }

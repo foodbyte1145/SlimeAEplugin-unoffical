@@ -307,6 +307,7 @@ public class MEAllInOneTerminal extends METerminal {
             page = maxPage;
             setPage(block, page);
         }
+        updatePageButtons(blockMenu, page, maxPage);
         int startIndex = page * slots.length;
         int endIndex = Math.min(startIndex + slots.length, allItems.size());
 

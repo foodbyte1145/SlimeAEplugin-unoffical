@@ -155,6 +155,7 @@ public class MEPatternManagementTerminal extends METerminal {
             page = maxPage;
             setPage(block, page);
         }
+        updatePageButtons(blockMenu, page, maxPage);
 
         int startIndex = page * getDisplaySlots().length;
         int endIndex = startIndex + getDisplaySlots().length;

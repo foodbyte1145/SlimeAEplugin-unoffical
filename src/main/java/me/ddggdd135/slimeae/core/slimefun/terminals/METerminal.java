@@ -71,6 +71,8 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
 
     // === F7: 排序结果缓存（每个终端位置一份） ===
     private static final Map<Location, SortedItemsCache> sortedItemsCacheMap = new ConcurrentHashMap<>();
+    /** 翻页按钮页码标签缓存，避免同一页面每 tick 重复克隆 ItemMeta。 */
+    private static final Map<Location, String> pageLabelCache = BoundedCache.create(4096);
 
     // === F8: 每个槽位的上一次显示状态缓存（子类 MEAllInOneTerminal 复用同一套 diff 机制） ===
     static final Map<Location, DisplaySlotCache> displaySlotCacheMap = new ConcurrentHashMap<>();
@@ -125,6 +127,16 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
 
     public int getPageNext() {
         return 53;
+    }
+
+    /** 更新上下页按钮的页码显示（1 起始），页码未变化时跳过 ItemMeta 克隆。 */
+    protected void updatePageButtons(@Nonnull BlockMenu menu, int page, int maxPage) {
+        String label = MenuItems.formatPageLabel(page, maxPage);
+        if (label.equals(pageLabelCache.get(menu.getLocation()))) return;
+        pageLabelCache.put(menu.getLocation(), label);
+        menu.replaceExistingItem(getPageNext(), MenuItems.withPageLabel(MenuItems.PAGE_NEXT_STACK, page, maxPage));
+        menu.replaceExistingItem(
+                getPagePrevious(), MenuItems.withPageLabel(MenuItems.PAGE_PREVIOUS_STACK, page, maxPage));
     }
 
     @Override
@@ -315,6 +327,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
             page = maxPage;
             setPage(block, page);
         }
+        updatePageButtons(blockMenu, page, maxPage);
 
         // 显示当前页的物品
         int startIndex = page * getDisplaySlots().length;
@@ -436,7 +449,10 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
     @Override
     @OverridingMethodsMustInvokeSuper
     public void newInstance(@Nonnull BlockMenu menu, @Nonnull Block block) {
-        menu.addMenuCloseHandler(player -> clearSortedItemsCache(block.getLocation()));
+        menu.addMenuCloseHandler(player -> {
+            clearSortedItemsCache(block.getLocation());
+            pageLabelCache.remove(block.getLocation());
+        });
         menu.addMenuOpeningHandler(player -> {
             NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
             if (info != null) {

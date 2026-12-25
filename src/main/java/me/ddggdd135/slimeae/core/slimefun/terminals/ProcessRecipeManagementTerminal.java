@@ -136,6 +136,7 @@ public class ProcessRecipeManagementTerminal extends METerminal {
             page = maxPage;
             setPage(block, page);
         }
+        updatePageButtons(blockMenu, page, maxPage);
         int startIndex = page * slots.length;
 
         for (int i = 0; i < slots.length; i++) {

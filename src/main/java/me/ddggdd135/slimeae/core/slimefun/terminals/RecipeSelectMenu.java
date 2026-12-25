@@ -74,7 +74,12 @@ public final class RecipeSelectMenu {
 
         if (safePage > 0) {
             menu.addItem(
-                    PREV_SLOT, new AdvancedCustomItemStack(Material.RED_STAINED_GLASS_PANE, "&c上一页"), (p, s, i, a) -> {
+                    PREV_SLOT,
+                    me.ddggdd135.slimeae.core.items.MenuItems.withPageLabel(
+                            new AdvancedCustomItemStack(Material.RED_STAINED_GLASS_PANE, "&c上一页"),
+                            safePage,
+                            maxPage),
+                    (p, s, i, a) -> {
                         open(p, safePage - 1, recipes, backAction, callback);
                         return false;
                     });
@@ -84,7 +89,12 @@ public final class RecipeSelectMenu {
 
         if (safePage < maxPage) {
             menu.addItem(
-                    NEXT_SLOT, new AdvancedCustomItemStack(Material.LIME_STAINED_GLASS_PANE, "&a下一页"), (p, s, i, a) -> {
+                    NEXT_SLOT,
+                    me.ddggdd135.slimeae.core.items.MenuItems.withPageLabel(
+                            new AdvancedCustomItemStack(Material.LIME_STAINED_GLASS_PANE, "&a下一页"),
+                            safePage,
+                            maxPage),
+                    (p, s, i, a) -> {
                         open(p, safePage + 1, recipes, backAction, callback);
                         return false;
                     });

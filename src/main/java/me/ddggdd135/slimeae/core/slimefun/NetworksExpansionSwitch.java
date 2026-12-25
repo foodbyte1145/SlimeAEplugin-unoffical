@@ -90,9 +90,14 @@ public class NetworksExpansionSwitch extends NetworkObject implements IMEStorage
         return created;
     }
 
-    /** 异步事件线程只读已预热缓存，禁止触发全量重建；并用上限保护避免异常数据每 tick 生成数万 wrapper。 */
-    public Set<BarrelIdentity> wrapIStorageAsBarrelIdentities(
-            @Nonnull Location location, @Nonnull NetworkInfo networkInfo, @Nullable IStorage storage) {
+    /**
+     * 异步事件线程只读已预热缓存，禁止触发全量重建；并用上限保护避免异常数据每 tick 生成数万 wrapper。
+     *
+     * @return null 表示缓存未命中且已排定主线程刷新，调用方必须保留现有 barrel，禁止清空。
+     */
+    @Nullable public Set<BarrelIdentity> wrapIStorageAsBarrelIdentities(
+            @Nonnull Location location, @Nonnull NetworkInfo networkInfo, @Nullable IStorage storage,
+            @Nonnull Runnable mainThreadRefresh) {
         if (storage == null) {
             return new HashSet<>();
         }
@@ -109,7 +114,7 @@ public class NetworksExpansionSwitch extends NetworkObject implements IMEStorage
                         Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
                             try {
                                 if (!networkInfo.isDisposed() && networkInfo.getStorageNoNetworks() == collection) {
-                                    collection.getStorageUnsafe();
+                                    mainThreadRefresh.run();
                                 }
                             } finally {
                                 pendingRefresh.remove(collection);
@@ -120,7 +125,7 @@ public class NetworksExpansionSwitch extends NetworkObject implements IMEStorage
                         throw ex;
                     }
                 }
-                return Set.of();
+                return null;
             }
         }
 

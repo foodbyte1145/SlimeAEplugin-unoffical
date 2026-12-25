@@ -42,12 +42,16 @@ public class NetworksIntegrationListener implements Listener {
 
     @EventHandler
     public void onNetworkRootLocateStorage(NetworkRootLocateStorageEvent e) {
-        if (!NetworksExpansionSwitch.isAllowAE2Networks()) return;
         if (!(e.getStorageType() == StorageType.BARREL)) {
             return;
         }
+        refreshBarrels(e.getRoot(), e.isInputAble(), e.isOutputAble());
+    }
 
-        NetworkRoot root = e.getRoot();
+    /** 刷新 Networks 侧可见的 AE barrel；缓存未命中时保留既有 wrapper，避免网络侧瞬间丢失全部 AE 物品。 */
+    public static void refreshBarrels(@javax.annotation.Nonnull NetworkRoot root, boolean inputAble,
+            boolean outputAble) {
+        if (!NetworksExpansionSwitch.isAllowAE2Networks()) return;
 
         // 新版 NetworkRoot 用节点类型索引替代原来的 getMonitors()
         Set<Location> monitors = new HashSet<>();
@@ -55,6 +59,7 @@ public class NetworksIntegrationListener implements Listener {
         monitors.addAll(root.getNodes(NodeType.INPUT_ONLY_MONITOR));
         monitors.addAll(root.getNodes(NodeType.OUTPUT_ONLY_MONITOR));
         Set<BarrelIdentity> barrelIdentities = new HashSet<>();
+        boolean cacheMiss = false;
         for (Location location : monitors) {
             SlimefunBlockData slimefunBlockData = StorageCacheUtils.getBlock(location);
             if (slimefunBlockData == null) continue;
@@ -63,15 +68,23 @@ public class NetworksIntegrationListener implements Listener {
                 NetworkInfo networkInfo = SlimeAEPlugin.getNetworkData().getNetworkInfo(location);
                 if (networkInfo == null) continue;
                 // 新增 wrapper 动态读取当前 NetworkInfo 存储快照，不再持有旧 StorageCollection 引用
-                barrelIdentities.addAll(networksExpansionSwitch.wrapIStorageAsBarrelIdentities(
-                        location, networkInfo, networkInfo.getStorageNoNetworks()));
+                Set<BarrelIdentity> wrapped = networksExpansionSwitch.wrapIStorageAsBarrelIdentities(
+                        location, networkInfo, networkInfo.getStorageNoNetworks(),
+                        () -> refreshBarrels(root, inputAble, outputAble));
+                if (wrapped == null) {
+                    cacheMiss = true;
+                    continue;
+                }
+                barrelIdentities.addAll(wrapped);
             }
         }
-        if (e.isInputAble()) {
+        // 缓存未命中时已排定主线程刷新，此时清空旧 wrapper 会让 Networks 侧完全看不到 AE 物品。
+        if (cacheMiss) return;
+        if (inputAble) {
             root.getInputAbleBarrels().removeIf(x -> x instanceof StorageToBarrelWrapper);
             root.getInputAbleBarrels().addAll(barrelIdentities);
         }
-        if (e.isOutputAble()) {
+        if (outputAble) {
             root.getOutputAbleBarrels().removeIf(x -> x instanceof StorageToBarrelWrapper);
             root.getOutputAbleBarrels().addAll(barrelIdentities);
         }

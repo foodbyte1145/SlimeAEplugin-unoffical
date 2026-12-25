@@ -395,9 +395,10 @@ public class StorageCollection implements IStorage {
      * 供 NetworksExpansion 的异步事件线程读取 AE 存储视图，避免跨线程重建缓存与操作底层 ItemStack。
      */
     @Nullable public ItemHashMap<Long> getStorageUnsafeIfCached() {
+        // 版本由 adjustCache / invalidateStorageCache 在关联视图间同步递增，
+        // 内容变化会立即令缓存失效；不需要按时间过期（否则联动事件线程会频繁读到 null 并清空 barrel 列表）。
         ItemHashMap<Long> cached = cachedStorage;
-        if (cached != null && cachedVersion == changeVersion.get()
-                && System.currentTimeMillis() - lastCacheTime < STORAGE_CACHE_INTERVAL) {
+        if (cached != null && cachedVersion == changeVersion.get()) {
             return cached;
         }
         return null;

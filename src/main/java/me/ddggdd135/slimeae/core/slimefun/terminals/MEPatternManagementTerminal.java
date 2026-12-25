@@ -33,11 +33,13 @@ import me.ddggdd135.slimeae.core.slimefun.MEPatternInterface;
 import me.ddggdd135.slimeae.core.slimefun.Pattern;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ChestMenu;
+import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ClickAction;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import org.bukkit.Location;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.inventory.ItemStack;
 
 public class MEPatternManagementTerminal extends METerminal {
@@ -348,20 +350,29 @@ public class MEPatternManagementTerminal extends METerminal {
     private void distributePatternFromInput(Block block, BlockMenu blockMenu) {
         ItemStack inputItem = blockMenu.getItemInSlot(getInputSlot());
         if (inputItem == null || inputItem.getType().isAir()) return;
-        if (ItemUtils.getSlimefunItemFast(inputItem, Pattern.class) == null) return;
-        int originalAmount = inputItem.getAmount();
-        try {
-            CraftingRecipe recipe = Pattern.getRecipe(inputItem);
-            if (recipe == null) return;
-        } catch (Exception e) {
-            return;
-        }
-
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
         if (info == null) return;
 
+        int originalAmount = inputItem.getAmount();
+        while (inputItem.getAmount() > 0 && insertPattern(info, inputItem)) {
+            inputItem.subtract();
+        }
+        if (inputItem.getAmount() != originalAmount) blockMenu.markDirty();
+    }
+
+    /**
+     * 将一个样板放入网络中第一个可用的样板接口空槽，成功返回 true。
+     * Shift+左键滑动快速插入与输入槽分发共用同一条路径。
+     */
+    private boolean insertPattern(@Nonnull NetworkInfo info, @Nonnull ItemStack pattern) {
+        if (ItemUtils.getSlimefunItemFast(pattern, Pattern.class) == null) return false;
+        try {
+            if (Pattern.getRecipe(pattern) == null) return false;
+        } catch (Exception e) {
+            return false;
+        }
+
         for (Location holderLoc : info.getCraftingHolders()) {
-            if (inputItem.getAmount() <= 0) break;
             // 流程接口不接收样板管理器的分发（ME_INTERFACE 与 ME_PATTERN_INTERFACE 统一覆盖）
             if (isAllocatorBoundInterface(holderLoc.getBlock())) continue;
             SlimefunBlockData blockData =
@@ -382,13 +393,13 @@ public class MEPatternManagementTerminal extends METerminal {
             }
             int freeIndex = slots.firstFreeIndex();
             if (freeIndex < 0) continue;
-            ItemStack toPlace = inputItem.asOne();
+            ItemStack toPlace = pattern.asOne();
             slots.getMenu().replaceExistingItem(slots.getSlot(freeIndex), toPlace);
             slots.markFilled(freeIndex, toPlace);
-            inputItem.subtract();
             info.setNeedsRecipeUpdate(true);
+            return true;
         }
-        if (inputItem.getAmount() != originalAmount) blockMenu.markDirty();
+        return false;
     }
 
     @Override
@@ -485,7 +496,44 @@ public class MEPatternManagementTerminal extends METerminal {
 
     @Override
     public boolean fastInsert() {
-        return false;
+        return true;
+    }
+
+    /**
+     * Shift+左键滑动玩家背包时，仅样板分发到样板接口空槽；非样板物品一律拦截，
+     * 既不推入网络存储，也不允许经原版移动落进展示槽或输入槽。
+     */
+    @Override
+    protected void installFastInsertHandler(@Nonnull BlockMenu menu, @Nonnull Block block) {
+        menu.addPlayerInventoryClickHandler(new ChestMenu.AdvancedMenuClickHandler() {
+            @Override
+            public boolean onClick(
+                    InventoryClickEvent event,
+                    Player player,
+                    int slot,
+                    ItemStack cursor,
+                    ClickAction action) {
+                if (!action.isShiftClicked() || action.isRightClicked()) return true;
+                ItemStack clicked = event.getCurrentItem();
+                if (clicked == null || clicked.getType().isAir()) return true;
+                if (ItemUtils.getSlimefunItemFast(clicked, Pattern.class) == null) return false;
+
+                NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
+                if (info == null) return false;
+
+                // 每种样板通常只有一份，一次点击只放入一个空槽
+                if (insertPattern(info, clicked)) {
+                    clicked.subtract();
+                    player.getInventory().setItem(slot, clicked.getAmount() <= 0 ? null : clicked);
+                }
+                return false;
+            }
+
+            @Override
+            public boolean onClick(Player player, int slot, ItemStack itemStack, ClickAction clickAction) {
+                return true;
+            }
+        });
     }
 
     /** 输入槽的样板由 distributePatternFromInput 直接分发到样板接口，不进入网络存储。 */

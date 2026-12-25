@@ -551,26 +551,31 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         });
 
         if (fastInsert()) {
-            menu.addPlayerInventoryClickHandler((p, s, itemStack, a) -> {
-                if (!a.isShiftClicked() || a.isRightClicked()) {
-                    return true;
-                }
-
-                // Shift+Left-click
-                NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-                if (info == null) {
-                    return false;
-                }
-
-                if (itemStack != null && !itemStack.getType().isAir()) {
-                    info.getStorage().pushItem(itemStack);
-                }
-
-                return false;
-            });
+            installFastInsertHandler(menu, block);
         }
 
         addJEGFindingButton(menu, getJEGFindingButtonSlot());
+    }
+
+    /** 安装 Shift+左键滑动快速插入处理器。子类可覆写以改变快速插入的目标（如样板接口）。 */
+    protected void installFastInsertHandler(@Nonnull BlockMenu menu, @Nonnull Block block) {
+        menu.addPlayerInventoryClickHandler((p, s, itemStack, a) -> {
+            if (!a.isShiftClicked() || a.isRightClicked()) {
+                return true;
+            }
+
+            // Shift+Left-click
+            NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
+            if (info == null) {
+                return false;
+            }
+
+            if (itemStack != null && !itemStack.getType().isAir()) {
+                info.getStorage().pushItem(itemStack);
+            }
+
+            return false;
+        });
     }
 
     @Override

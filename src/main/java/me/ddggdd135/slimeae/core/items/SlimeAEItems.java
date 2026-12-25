@@ -72,10 +72,6 @@ public class SlimeAEItems {
             "ME_CONTROLLER",
             new AdvancedCustomItemStack(
                     Material.BLACK_STAINED_GLASS, "<#3c4151>ME控制器", "", "&e&lAE网络的核心", "&eAE不允许同一个网络中存在多个控制器"));
-    public static final SlimefunItemStack ME_UNIT = new SlimefunItemStack(
-            "ME_UNIT",
-            new AdvancedCustomItemStack(
-                    Material.MAGENTA_STAINED_GLASS, "<#ecf245>ME单元", "", "&e其实就是一个大箱子~","&7可以直接被ae网络访问","&7并不支持货运&m禁止刷物"));
     public static final SlimefunItemStack ME_INTERFACE = new SlimefunItemStack(
             "ME_INTERFACE",
             new AdvancedCustomItemStack(
@@ -206,6 +202,10 @@ public class SlimeAEItems {
             "ME_INSCRIBER", new AdvancedCustomItemStack(Material.LODESTONE, "&f压印机", "", "<#3366ff>用<#337afd>于<#338ffa>生<#33a3f8>产<#33b8f5>板<#33ccf3>材"));
     public static final SlimefunItemStack CHARGER = new SlimefunItemStack(
             "ME_CHARGER", new AdvancedCustomItemStack(Material.LECTERN, "&f充能器", "", "<#3366ff>用<#3373fe>于<#3380fc>制<#338cfa>造<#3399f9>赛<#33a6f8>特<#33b2f6>斯<#33bff4>石<#33ccf3>英"));
+    public static final SlimefunItemStack ME_UNIT = new SlimefunItemStack(
+            "ME_UNIT",
+            new AdvancedCustomItemStack(
+                    Material.MAGENTA_STAINED_GLASS, "<#ecf245>ME单元", "", "&e其实就是一个大箱子~", "&7可以直接被ae网络访问", "&7并不支持货运&m禁止刷物"));
     public static final SlimefunItemStack ME_IMPORT_BUS = new SlimefunItemStack(
             "ME_IMPORT_BUS",
             new AdvancedCustomItemStack(
@@ -1114,7 +1114,7 @@ public class SlimeAEItems {
                 .register(plugin);
         new MEUnit(SlimeAEItemGroups.MACHINE, ME_UNIT, RecipeType.ENHANCED_CRAFTING_TABLE, new ItemStack[] {
                     null, null, null,
-                    new ItemStack(Material.CHEST),PRINTED_SILICON , new ItemStack(Material.CHEST),
+                    new ItemStack(Material.CHEST), QUARTZ_GLASS, new ItemStack(Material.CHEST),
                     null, null, null
                 })
                 .register(plugin);

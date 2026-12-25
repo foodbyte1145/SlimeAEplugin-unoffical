@@ -443,15 +443,17 @@ public class AutoCraftingTask implements IDisposable {
 
     public synchronized void suspend() {
         if (taskState != TaskState.RUNNING && taskState != TaskState.CANCELLING) return;
-        taskState = TaskState.SUSPENDED;
 
-        // 结算在制进度：退还在途原料、回收流程配方设备上已完成的产物
+        // 先结算在制进度，再等待挂起记录落盘确认；写库失败时保持任务运行，避免内存与存档双丢失。
         settleInProgress();
-
-        if (SlimeAEPlugin.getCraftTaskPersistence() != null) {
-            SlimeAEPlugin.getCraftTaskPersistence().saveSuspended(this);
+        if (SlimeAEPlugin.getCraftTaskPersistence() != null
+                && !SlimeAEPlugin.getCraftTaskPersistence().saveSuspended(this)) {
+            SlimeAEPlugin.getInstance()
+                    .getLogger()
+                    .warning("Suspend persistence failed for craft task " + taskId + "; keeping it running");
+            return;
         }
-
+        taskState = TaskState.SUSPENDED;
         info.removeAutoCraftingTask(this);
     }
 
@@ -501,23 +503,21 @@ public class AutoCraftingTask implements IDisposable {
                     Block deviceBlock = deviceLoc.getBlock();
                     var blockData = StorageCacheUtils.getBlock(deviceLoc);
                     if (blockData == null) {
-                        ItemHashMap<Long> refund = new ItemHashMap<>();
-                        for (Map.Entry<ItemKey, Long> entry :
-                                step.getRecipe().getInputAmounts().keyEntrySet()) {
-                            refund.putKey(entry.getKey(), entry.getValue());
-                        }
-                        storage.addItem(refund);
+                        // 分配器已失联，原料可能已投进外部机器；不得按配方整份退款，否则复制物品。
+                        SlimeAEPlugin.getInstance()
+                                .getLogger()
+                                .warning("Process allocator at " + deviceLoc
+                                        + " is gone; input remains in the external machine (no refund)");
                         toRemove.add(deviceLoc);
                         continue;
                     }
                     SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
                     if (!(sfItem instanceof IMERealCraftDevice device)) {
-                        ItemHashMap<Long> refund = new ItemHashMap<>();
-                        for (Map.Entry<ItemKey, Long> entry :
-                                step.getRecipe().getInputAmounts().keyEntrySet()) {
-                            refund.putKey(entry.getKey(), entry.getValue());
-                        }
-                        storage.addItem(refund);
+                        // 方块已被替换为非分配器：同样不能据此判定外部原料已收回。
+                        SlimeAEPlugin.getInstance()
+                                .getLogger()
+                                .warning("Process allocator at " + deviceLoc
+                                        + " is no longer a crafting device; skipping refund");
                         toRemove.add(deviceLoc);
                         continue;
                     }
@@ -893,24 +893,13 @@ public class AutoCraftingTask implements IDisposable {
                     for (Location deviceLoc : step.getRunningDevices()) {
                         Block deviceBlock = deviceLoc.getBlock();
                         var blockData = StorageCacheUtils.getBlock(deviceLoc);
-                        if (blockData == null) {
-                            ItemHashMap<Long> refund = new ItemHashMap<>();
-                            for (Map.Entry<ItemKey, Long> entry :
-                                    nextRecipe.getInputAmounts().keyEntrySet()) {
-                                refund.putKey(entry.getKey(), entry.getValue());
-                            }
-                            storage.addItem(refund);
-                            toRemove.add(deviceLoc);
-                            continue;
-                        }
-                        SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
-                        if (!(sfItem instanceof IMERealCraftDevice device)) {
-                            ItemHashMap<Long> refund = new ItemHashMap<>();
-                            for (Map.Entry<ItemKey, Long> entry :
-                                    nextRecipe.getInputAmounts().keyEntrySet()) {
-                                refund.putKey(entry.getKey(), entry.getValue());
-                            }
-                            storage.addItem(refund);
+                        if (blockData == null || !(SlimefunItem.getById(blockData.getSfId())
+                                instanceof IMERealCraftDevice device)) {
+                            // 原料已投料到外部目标机器；只解除跟踪，不按配方退款。
+                            SlimeAEPlugin.getInstance()
+                                    .getLogger()
+                                    .warning("Process allocator at " + deviceLoc
+                                            + " unavailable; skipping input refund");
                             toRemove.add(deviceLoc);
                             continue;
                         }
@@ -1270,7 +1259,8 @@ public class AutoCraftingTask implements IDisposable {
     }
 
     public boolean start() {
-        if (!SlimeAEPlugin.getNetworkData().AllNetworkData.contains(info)) return false;
+        // NetworkInfo.equals 按坐标比较，原址重建后仍须核验是否是当前实例。
+        if (!info.isCurrentNetwork()) return false;
 
         if (info.getAutoCraftingSessions().contains(this)) return true;
 

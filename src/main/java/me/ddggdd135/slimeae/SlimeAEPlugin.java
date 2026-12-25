@@ -237,6 +237,10 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
             }
         }
 
+        if (craftTaskPersistence != null) {
+            craftTaskPersistence.shutdown();
+        }
+
         if (dataSavingTask != null) {
             int waitCount = 0;
             while (dataSavingTask.isRunning() && waitCount < 30) {

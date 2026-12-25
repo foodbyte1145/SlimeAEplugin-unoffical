@@ -271,6 +271,11 @@ public class MECraftPlanningTerminal extends METerminal {
                 task.dispose();
                 return false;
             }
+            if (!info.isCurrentNetwork()) {
+                player.sendMessage(ColorService.component("&c&l网络状态已变化，合成任务未启动"));
+                task.dispose();
+                return false;
+            }
             task.setOwnerPlayer(player.getUniqueId());
             if (task.start()) {
                 player.sendMessage(ColorService.component("&a&l成功规划了合成任务"));

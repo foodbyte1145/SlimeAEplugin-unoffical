@@ -361,6 +361,12 @@ public class NetworkInfo implements IDisposable {
         // 挂起对象由持久化队列保留至数据库确认，防止网络销毁先释放未落盘的任务。
 
         updateTempStorage();
+        // 仍有放不回网络的余量时持久化为待领取记录，供重建或重启后回填。
+        if (!tempStorage.getStorageUnsafe().isEmpty() && SlimeAEPlugin.getCraftTaskPersistence() != null) {
+            SlimeAEPlugin.getCraftTaskPersistence()
+                    .savePendingRefund(controller, new me.ddggdd135.slimeae.api.items.ItemHashMap<>(tempStorage.getStorageUnsafe()));
+            tempStorage.getStorageUnsafe().clear();
+        }
 
         disposed = true;
 

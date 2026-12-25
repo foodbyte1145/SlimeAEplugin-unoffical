@@ -108,16 +108,18 @@ public class NetworkTickerTask implements Runnable {
                     // 任务恢复与网络构造解耦，保持原有 160 tick 节奏；每个网络对象只查一次挂起任务，
                     // 避免在同一条主线程 tick 上反复同步执行 SQL 查询
                     if (tick % 160 == 0 && !info.isRestoreAttempted()) {
-                        info.setRestoreAttempted(true);
                         CraftTaskPersistence persistence = SlimeAEPlugin.getCraftTaskPersistence();
                         if (persistence != null) {
                             try {
-                                persistence.tryRestore(info);
+                                // 查询失败返回 -1，此时不标记已尝试，下一轮自动重试。
+                                if (persistence.tryRestore(info) >= 0) info.setRestoreAttempted(true);
                             } catch (Exception e) {
                                 SlimeAEPlugin.getInstance()
                                         .getLogger()
                                         .log(Level.WARNING, "Failed to restore tasks for network", e);
                             }
+                        } else {
+                            info.setRestoreAttempted(true);
                         }
                     }
                     Location controller = info.getController();

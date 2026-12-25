@@ -306,13 +306,16 @@ public class NetworkData {
         }
 
         if (deadline != Long.MAX_VALUE && System.nanoTime() >= deadline - PUBLISH_RESERVE_NANOS) return false;
-        publishStorageSnapshot(info, state);
+        // 帧预算内不在此一次性预热聚合缓存：大菜单（如 MEUnit）的全量扫描留到首次读取或
+        // Networks 主线程刷新回调按需构建，避免发布阶段突破单帧预算。
+        publishStorageSnapshot(info, state, deadline == Long.MAX_VALUE);
         info.setStorageRefreshState(null);
         return true;
     }
 
     /** 一次性发布存储快照，读方只会看到完整旧快照或完整新快照。 */
-    private void publishStorageSnapshot(@Nonnull NetworkInfo info, @Nonnull NetworkInfo.StorageRefreshState state) {
+    private void publishStorageSnapshot(
+            @Nonnull NetworkInfo info, @Nonnull NetworkInfo.StorageRefreshState state, boolean warmCache) {
         StorageCollection storageNoNetworks = state.storageNoNetworks;
         storageNoNetworks.addStorage(info.getTempStorage());
         // MEDrive 等返回的 StorageCollection 会被 addStorage 展开为多个 MEStorageCellCache，
@@ -327,9 +330,10 @@ public class NetworkData {
             }
         }
         MEStorageCellCache.replaceActiveCells(activeUuids);
-        // 主线程预热聚合缓存：NetworksExpansion 的异步事件线程只读该缓存构建 barrel 视图，
-        // 避免跨线程触发 rebuildStorageCacheLocked 与底层 ItemStack 操作。
-        storageNoNetworks.getStorageUnsafe();
+        if (warmCache) {
+            // 同步兼容入口（无帧预算）才主动预热；帧预算内由首次读取或 Networks 主线程回调按需构建。
+            storageNoNetworks.getStorageUnsafe();
+        }
         info.setStorageNoNetworks(storageNoNetworks);
         info.setStorageCells(storageCells);
         StorageCollection storageCollection = new StorageCollection(storageNoNetworks);

@@ -13,10 +13,12 @@ import javax.annotation.OverridingMethodsMustInvokeSuper;
 import me.ddggdd135.slimeae.libs.gugulib.api.interfaces.InventoryBlock;
 import me.ddggdd135.slimeae.api.interfaces.IMEStorageObject;
 import me.ddggdd135.slimeae.api.interfaces.IStorage;
-import me.ddggdd135.slimeae.api.items.BlockMenuStorage;
+import java.util.Map;
+import me.ddggdd135.slimeae.api.items.MEUnitStorage;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenuPreset;
+import org.bukkit.Location;
 import org.bukkit.block.Block;
 import org.bukkit.inventory.ItemStack;
 
@@ -32,6 +34,10 @@ public class MEUnit extends SlimefunItem implements IMEStorageObject, InventoryB
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
         30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53
     };
+    /** 不向 Slimefun 货运暴露槽位（借鉴 NetworkCell 的防复制做法），仅由 ME 网络读写。 */
+    private static final int[] NO_TRANSPORT_SLOTS = new int[0];
+    /** 按坐标复用增量缓存实例，淘汰后可依据菜单重新同步。 */
+    private static final Map<Location, MEUnitStorage> storageCache = BoundedCache.create(4096);
 
     /**
      * 构造一个新的ME单元
@@ -66,6 +72,7 @@ public class MEUnit extends SlimefunItem implements IMEStorageObject, InventoryB
         return new SimpleBlockBreakHandler() {
             @Override
             public void onBlockBreak(@Nonnull Block b) {
+                storageCache.remove(b.getLocation());
                 BlockMenu blockMenu = StorageCacheUtils.getMenu(b.getLocation());
 
                 if (blockMenu != null) {
@@ -77,22 +84,27 @@ public class MEUnit extends SlimefunItem implements IMEStorageObject, InventoryB
 
     @Override
     @Nullable public IStorage getStorage(Block block) {
-        BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
-        if (blockMenu != null) {
-            return new BlockMenuStorage(blockMenu, false);
+        Location location = block.getLocation();
+        BlockMenu blockMenu = StorageCacheUtils.getMenu(location);
+        if (blockMenu == null) {
+            storageCache.remove(location);
+            return null;
         }
-
-        return null;
+        MEUnitStorage cached = storageCache.get(location);
+        if (cached != null && cached.getMenu() == blockMenu) return cached;
+        MEUnitStorage created = new MEUnitStorage(blockMenu, Slots);
+        MEUnitStorage canonical = storageCache.putIfAbsent(location, created);
+        return canonical != null ? canonical : created;
     }
 
     @Override
     public int[] getInputSlots() {
-        return Slots;
+        return NO_TRANSPORT_SLOTS;
     }
 
     @Override
     public int[] getOutputSlots() {
-        return Slots;
+        return NO_TRANSPORT_SLOTS;
     }
 
     @Override

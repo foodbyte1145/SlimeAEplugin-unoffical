@@ -310,6 +310,7 @@ public class NetworkData {
         info.setStorageCells(storageCells);
         StorageCollection storageCollection = new StorageCollection(storageNoNetworks);
         storageCollection.addStorage(state.networksStorage);
+        StorageCollection.linkViews(storageCollection, storageNoNetworks, storageCells);
         info.setStorage(storageCollection);
     }
 

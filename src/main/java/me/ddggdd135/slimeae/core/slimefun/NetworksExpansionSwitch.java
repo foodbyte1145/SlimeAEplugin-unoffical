@@ -25,6 +25,7 @@ import me.ddggdd135.slimeae.api.interfaces.IStorage;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.integrations.networks.NetworksStorage;
 import me.ddggdd135.slimeae.integrations.networks.StorageToBarrelWrapper;
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.block.Block;
 import org.bukkit.inventory.ItemStack;
@@ -33,6 +34,7 @@ import org.bukkit.inventory.ItemStack;
  * 只能在网络拓展里用
  */
 public class NetworksExpansionSwitch extends NetworkObject implements IMEStorageObject {
+    private static final Set<StorageCollection> pendingRefresh = ConcurrentHashMap.newKeySet();
     private static boolean allowNetworks2AE;
     private static boolean allowAE2Networks;
     private static int maxWrappedItems;
@@ -95,11 +97,31 @@ public class NetworksExpansionSwitch extends NetworkObject implements IMEStorage
             return new HashSet<>();
         }
 
-        ItemHashMap<Long> itemMap = storage instanceof StorageCollection collection
-                ? collection.getStorageUnsafeIfCached()
-                : null;
+        if (!(storage instanceof StorageCollection collection)) return Set.of();
+        ItemHashMap<Long> itemMap = collection.getStorageUnsafeIfCached();
         if (itemMap == null) {
-            return new HashSet<>();
+            // 联动事件可从异步线程到达。每个视图只排一次主线程刷新，禁止在回调中扫描世界。
+            if (Bukkit.isPrimaryThread()) {
+                itemMap = collection.getStorageUnsafe();
+            } else {
+                if (pendingRefresh.add(collection)) {
+                    try {
+                        Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
+                            try {
+                                if (!networkInfo.isDisposed() && networkInfo.getStorageNoNetworks() == collection) {
+                                    collection.getStorageUnsafe();
+                                }
+                            } finally {
+                                pendingRefresh.remove(collection);
+                            }
+                        });
+                    } catch (RuntimeException ex) {
+                        pendingRefresh.remove(collection);
+                        throw ex;
+                    }
+                }
+                return Set.of();
+            }
         }
 
         int limit = maxWrappedItems;

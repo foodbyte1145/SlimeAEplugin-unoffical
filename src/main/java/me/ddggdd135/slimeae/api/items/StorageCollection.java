@@ -7,19 +7,17 @@ import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
-import me.ddggdd135.slimeae.api.items.ItemHashSet;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.items.ItemStackCache;
 import me.ddggdd135.slimeae.api.ConcurrentHashSet;
 import me.ddggdd135.slimeae.api.interfaces.IStorage;
-import me.ddggdd135.slimeae.utils.ItemUtils;
 import org.bukkit.inventory.ItemStack;
 
 public class StorageCollection implements IStorage {
     private final Set<IStorage> storages;
     private final Map<ItemKey, IStorage> takeCache;
     private final Map<ItemKey, IStorage> pushCache;
-    private final ItemHashSet notIncluded;
+    private final Set<StorageCollection> peers = ConcurrentHashMap.newKeySet();
 
     private volatile ItemHashMap<Long> cachedStorage = null;
     private volatile Map<ItemKey, List<IStorage>> itemToStorageIndex = null;
@@ -28,17 +26,23 @@ public class StorageCollection implements IStorage {
     private final AtomicLong changeVersion = new AtomicLong();
     private volatile long cachedVersion = -1;
 
-    // 终端 GUI 用的 O(1) 内容指纹：缓存重建时全量计算，adjustCache 时增量维护。
-    // 避免 MEAllInOneTerminal.buildSignature 每次点击都 O(n) 遍历全网存储。
-    private volatile long fpAmountSum = 0;
-    private volatile int fpTypeHash = 0;
-    private volatile int fpKeyCount = 0;
+    // 新建的网络快照不能与旧快照复用同一个版本，哪怕键数和总量相同。
+    private static final AtomicLong NEXT_REVISION = new AtomicLong();
+    private long contentRevision = NEXT_REVISION.incrementAndGet();
+
+    /** 仅关联同一网络同时发布的视图。没有全局引用，整组会随旧网络一起回收。 */
+    public static void linkViews(StorageCollection... views) {
+        for (StorageCollection view : views) {
+            for (StorageCollection other : views) {
+                if (other != view) view.peers.add(other);
+            }
+        }
+    }
 
     public StorageCollection(@Nonnull IStorage... storages) {
         this.storages = new ConcurrentHashSet<>();
         this.takeCache = new ConcurrentHashMap<>();
         this.pushCache = new ConcurrentHashMap<>();
-        this.notIncluded = new ItemHashSet();
         for (IStorage storage : storages) {
             addStorage(storage);
         }
@@ -56,7 +60,6 @@ public class StorageCollection implements IStorage {
             return;
         }
         storages.add(storage);
-        notIncluded.clear();
         invalidateStorageCache();
     }
 
@@ -73,7 +76,11 @@ public class StorageCollection implements IStorage {
         pushCache.values().removeIf(v -> v == storage);
 
         boolean removed = storages.remove(storage);
-        if (removed) invalidateStorageCache();
+        if (removed) {
+            // 取货快速路径也会读取索引，不能继续向已经拔掉的盘发请求。
+            itemToStorageIndex = null;
+            invalidateStorageCache();
+        }
         return removed;
     }
 
@@ -81,7 +88,6 @@ public class StorageCollection implements IStorage {
         ItemStack itemStack = itemStackCache.getItemStack();
         ItemKey key = itemStackCache.getItemKey();
 
-        if (notIncluded.contains(key)) notIncluded.remove(key);
 
         int amountBefore = itemStack.getAmount();
         IStorage pushStorage = pushCache.get(key);
@@ -122,7 +128,6 @@ public class StorageCollection implements IStorage {
     public void pushItem(@Nonnull ItemInfo itemInfo) {
         ItemKey key = itemInfo.getItemKey();
 
-        if (notIncluded.contains(key)) notIncluded.remove(key);
 
         long amountBefore = itemInfo.getAmount();
         IStorage pushStorage = pushCache.get(key);
@@ -160,21 +165,38 @@ public class StorageCollection implements IStorage {
         }
     }
 
-    public boolean contains(@Nonnull ItemRequest[] requests) {
-        ItemHashMap<Long> storage = getStorageUnsafe();
+    private static ItemRequest[] mergeRequests(ItemRequest[] requests) {
+        if (requests.length == 1 && requests[0].getAmount() > 0) return requests;
+        // 下层按键返回数量，逐请求回填会把同一份结果计算多次。溢出必须在扣货前失败。
+        Map<ItemKey, Long> amounts = new LinkedHashMap<>();
         for (ItemRequest request : requests) {
-            if (notIncluded.contains(request.getKey())) return false;
-            if (!ItemUtils.contains(storage, request)) {
-                notIncluded.add(request.getKey());
-                return false;
+            if (request.getAmount() > 0) {
+                amounts.merge(request.getKey(), request.getAmount(), Math::addExact);
             }
         }
-        return requests.length != 0;
+        ItemRequest[] merged = new ItemRequest[amounts.size()];
+        int i = 0;
+        for (var entry : amounts.entrySet()) merged[i++] = new ItemRequest(entry.getKey(), entry.getValue());
+        return merged;
     }
 
+    @Override
+    public boolean contains(@Nonnull ItemRequest[] requests) {
+        ItemRequest[] merged = mergeRequests(requests);
+        if (merged.length == 0) return false;
+        ItemHashMap<Long> snapshot = getStorageUnsafe();
+        for (ItemRequest request : merged) {
+            if (snapshot.getOrDefault(request.getKey(), 0L) < request.getAmount()) return false;
+        }
+        return true;
+    }
+
+    @Override
     @Nonnull
     public ItemStorage takeItem(@Nonnull ItemRequest[] requests) {
+        requests = mergeRequests(requests);
         ItemStorage found = new ItemStorage();
+        if (requests.length == 0) return found;
 
         long[] remaining = new long[requests.length];
         for (int i = 0; i < requests.length; i++) {
@@ -303,14 +325,6 @@ public class StorageCollection implements IStorage {
             }
         }
 
-        for (int i = 0; i < requests.length; i++) {
-            if (remaining[i] > 0) {
-                notIncluded.add(requests[i].getKey());
-            } else {
-                notIncluded.remove(requests[i].getKey());
-            }
-        }
-
         ItemHashMap<Long> foundStorage = found.getStorageUnsafe();
         for (ItemKey key : foundStorage.sourceKeySet()) {
             Long takenAmount = foundStorage.getKey(key);
@@ -324,46 +338,33 @@ public class StorageCollection implements IStorage {
 
     public void invalidateStorageCache() {
         changeVersion.incrementAndGet();
+        invalidatePeers();
     }
 
-    /**
-     * 供终端 GUI 签名使用的 O(1) 内容指纹（物品种类数 + 数量总和 + 类型哈希聚合）。
-     * 会先确保缓存为最新（内部 push/take 经 adjustCache 增量维护，外部变更经 200ms 缓存重建全量重算）。
-     */
+    private void invalidatePeers() {
+        for (StorageCollection peer : peers) peer.changeVersion.incrementAndGet();
+    }
+
     @Nonnull
     public String getContentFingerprint() {
         synchronized (cacheLock) {
             getStorageUnsafe();
-            return fpKeyCount + "|" + fpAmountSum + "|" + fpTypeHash;
+            return Long.toString(contentRevision);
         }
     }
 
-    private static int typeHashOf(@Nonnull ItemStack item) {
-        org.bukkit.Material type = item.getType();
-        return type == null ? 0 : type.hashCode();
-    }
-
-    /**
-     * 缓存重建时全量重算指纹（此时本来就要遍历，无额外 O(n) 成本）。
-     * 聚合顺序无关（求和），与 adjustCache 的增量维护保持一致，避免签名抖动。
-     */
-    private void recomputeFingerprint(@Nonnull ItemHashMap<Long> storage) {
-        long amountSum = 0;
-        int typeHash = 0;
-        int count = 0;
-        for (Map.Entry<ItemStack, Long> entry : storage.entrySet()) {
-            amountSum += entry.getValue();
-            typeHash += typeHashOf(entry.getKey());
-            count++;
+    private void updateRevision(ItemHashMap<Long> refreshed) {
+        // 过期重读时也要识别总线等直接修改底层存储的情况。内容未变则保留缓存。
+        ItemHashMap<Long> previous = cachedStorage;
+        if (previous == null || !previous.keyEntrySet().equals(refreshed.keyEntrySet())) {
+            contentRevision = NEXT_REVISION.incrementAndGet();
         }
-        fpKeyCount = count;
-        fpAmountSum = amountSum;
-        fpTypeHash = typeHash;
     }
 
     private final Object cacheLock = new Object();
 
     private void adjustCache(@Nonnull ItemKey key, long delta) {
+        invalidatePeers();
         synchronized (cacheLock) {
             ItemHashMap<Long> cached = cachedStorage;
             if (cached == null || cached instanceof CreativeItemMap) return;
@@ -377,20 +378,12 @@ public class StorageCollection implements IStorage {
                 cached.putKey(key, newValue);
             }
             // 增量维护指纹（顺序无关求和，与 recomputeFingerprint 一致）
-            fpAmountSum += delta;
-            if (oldValue <= 0 && newValue > 0) {
-                fpKeyCount++;
-                fpTypeHash += typeHashOf(key.getItemStack());
-            } else if (oldValue > 0 && newValue <= 0) {
-                fpKeyCount--;
-                fpTypeHash -= typeHashOf(key.getItemStack());
-            }
+            contentRevision = NEXT_REVISION.incrementAndGet();
         }
     }
 
-    public void clearNotIncluded() {
-        notIncluded.clear();
-    }
+    /** 兼容已有调用方。库存不足不会再按物品键缓存为缺货。 */
+    public void clearNotIncluded() {}
 
     public void clearTakeAndPushCache() {
         takeCache.clear();
@@ -403,7 +396,8 @@ public class StorageCollection implements IStorage {
      */
     @Nullable public ItemHashMap<Long> getStorageUnsafeIfCached() {
         ItemHashMap<Long> cached = cachedStorage;
-        if (cached != null && cachedVersion == changeVersion.get()) {
+        if (cached != null && cachedVersion == changeVersion.get()
+                && System.currentTimeMillis() - lastCacheTime < STORAGE_CACHE_INTERVAL) {
             return cached;
         }
         return null;
@@ -441,7 +435,7 @@ public class StorageCollection implements IStorage {
             ItemHashMap<Long> tmp = storage.getStorageUnsafe();
             if (tmp instanceof CreativeItemMap) {
                 itemToStorageIndex = null;
-                recomputeFingerprint(tmp);
+                updateRevision(tmp);
                 cachedStorage = tmp;
                 lastCacheTime = System.currentTimeMillis();
                 cachedVersion = currentVersion;
@@ -469,7 +463,7 @@ public class StorageCollection implements IStorage {
                 }
             }
         }
-        recomputeFingerprint(result);
+        updateRevision(result);
         itemToStorageIndex = newIndex;
         cachedStorage = result;
         lastCacheTime = System.currentTimeMillis();

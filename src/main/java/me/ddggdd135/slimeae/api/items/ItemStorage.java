@@ -102,7 +102,7 @@ public class ItemStorage implements IStorage {
 
     public void addItem(@Nonnull ItemStack itemStack, boolean force) {
         if (isReadonly && !force) return;
-        addItem(new ItemStack[] {itemStack});
+        addItem(new ItemStack[] {itemStack}, force);
     }
 
     @Override

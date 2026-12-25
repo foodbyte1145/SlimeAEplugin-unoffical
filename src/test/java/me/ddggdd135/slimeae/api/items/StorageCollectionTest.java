@@ -88,6 +88,97 @@ class StorageCollectionTest {
         assertEquals(42L, cell.snapshotForLore().stored());
     }
 
+    @Test void aggregateUsesOneCopyPerInputAndKeepsDistinctKeys() {
+        class Counted extends ItemStack {
+            int copies;
+            final int id;
+
+            Counted(int id, int count) {
+                super(Material.STONE, count);
+                this.id = id;
+            }
+
+            @Override public ItemStack asOne() {
+                copies++;
+                return new KeyStack(id);
+            }
+        }
+        Counted first = new Counted(1, 3);
+        Counted duplicate = new Counted(1, 4);
+        Counted distinct = new Counted(2, 5);
+        ItemStack[] input = {null, first, duplicate, distinct};
+        ItemStorage inventory = new ItemStorage(input);
+        assertEquals(7L, inventory.getStorageUnsafe().getKey(a));
+        assertEquals(5L, inventory.getStorageUnsafe().getKey(b));
+        assertEquals(3, first.copies + duplicate.copies + distinct.copies);
+        inventory.addItem(input);
+        assertEquals(14L, inventory.getStorageUnsafe().getKey(a));
+        assertEquals(10L, inventory.getStorageUnsafe().getKey(b));
+        assertEquals(6, first.copies + duplicate.copies + distinct.copies);
+        assertEquals(3, first.getAmount());
+
+        inventory.setReadonly(true);
+        ItemStack[] cancel = {new Counted(1, -14), new Counted(3, 0)};
+        inventory.addItem(cancel);
+        assertEquals(14L, inventory.getStorageUnsafe().getKey(a));
+        inventory.addItem(cancel, true);
+        assertEquals(1, inventory.getStorageUnsafe().size());
+        assertEquals(10L, inventory.getStorageUnsafe().getKey(b));
+    }
+
+    @Test void preciseLookupsUseIndependentTemplatesEvenWithHashCollisions() {
+        class TaggedStack extends ItemStack {
+            int tag;
+
+            TaggedStack(int tag, int amount) {
+                super(Material.STONE, amount);
+                this.tag = tag;
+            }
+
+            @Override public int hashCode() { return 42; }
+            @Override public boolean isSimilar(ItemStack other) {
+                return other instanceof TaggedStack stack && tag == stack.tag;
+            }
+        }
+        TaggedStack source = new TaggedStack(1, 7);
+        ItemStorage inventory = new ItemStorage(source, new TaggedStack(2, 3));
+        source.tag = 2;
+        source.setAmount(18);
+        ItemKey first = new ItemKey(new TaggedStack(1, 2));
+        ItemKey second = new ItemKey(source);
+        assertEquals(7L, inventory.getStorageUnsafe().getKey(first));
+        assertEquals(3L, inventory.getStorageUnsafe().getKey(second));
+        assertEquals(1, first.getItemStack().getAmount());
+        assertFalse(first.matches(source));
+        assertTrue(second.matches(source));
+        MEStorageCellFilterData filter = new MEStorageCellFilterData();
+        filter.getFilters().add(first);
+        assertTrue(filter.matches(first));
+        assertFalse(filter.matches(second));
+    }
+
+    @Test void fuzzyFilterResolvesTheCoarseTypeOnce() {
+        MEStorageCellFilterData filter = new MEStorageCellFilterData();
+        filter.getFilters().add(a);
+        filter.setFuzzy(true);
+        filter.updateItemTypes();
+        // 两个不同的空模板按 ItemType 都视为 AIR。
+        assertSame(a.getType(), a.getType());
+        assertEquals(Material.AIR, a.getType().getMaterial());
+        assertTrue(filter.matches(b));
+        filter.setReversed(true);
+        assertFalse(filter.matches(b));
+    }
+
+    @Test void emptySlotsAndMismatchesDoNotRequireMetadata() {
+        ItemStack[] empty = {null, new ItemStack(Material.AIR)};
+        assertTrue(me.ddggdd135.slimeae.utils.ItemUtils.matchesAll(empty, new ItemStack[0], true));
+        assertFalse(me.ddggdd135.slimeae.utils.ItemUtils.matchesAll(empty, new ItemStack[]{new KeyStack(1)}, false));
+        assertFalse(me.ddggdd135.slimeae.utils.ItemUtils.matchesAll(
+                new ItemStack[]{new ItemStack(Material.STONE, 2)},
+                new ItemStack[]{new ItemStack(Material.STONE, 3)}, true));
+    }
+
     @Test void removedDiskCannotBeReachedByCachedIndex() {
         base.addItem(a, 2);
         view.getStorageUnsafe();

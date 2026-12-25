@@ -13,21 +13,26 @@ import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.api.items.StorageCollection;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
+import me.ddggdd135.slimeae.api.database.v3.SwitchOwnerRegistry;
 import me.ddggdd135.slimeae.api.interfaces.IMEStorageObject;
 import me.ddggdd135.slimeae.api.interfaces.IStorage;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.integrations.networks.NetworksStorage;
 import me.ddggdd135.slimeae.integrations.networks.StorageToBarrelWrapper;
+import me.ddggdd135.slimeae.utils.ColorService;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.block.Block;
+import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
 /*
@@ -43,7 +48,8 @@ public class NetworksExpansionSwitch extends NetworkObject implements IMEStorage
     private static final Map<NetworkRoot, CachedRootStorage> rootStorageCache = new ConcurrentHashMap<>();
     private static final long ROOT_CACHE_TTL_NANOS = 100_000_000L;
     private static final int MAX_CACHED_ROOTS = 64;
-    private static volatile long lastWrapperLimitWarnNanos = 0L;
+    private static final Set<UUID> warnedPlayers = ConcurrentHashMap.newKeySet();
+    private static final AtomicBoolean notifyScheduled = new AtomicBoolean(false);
 
     private static final class CachedRootStorage {
         final NetworksStorage storage;
@@ -134,14 +140,7 @@ public class NetworksExpansionSwitch extends NetworkObject implements IMEStorage
         int count = 0;
         for (ItemKey key : itemMap.sourceKeySet()) {
             if (limit > 0 && count >= limit) {
-                long now = System.nanoTime();
-                if (now - lastWrapperLimitWarnNanos > 60_000_000_000L) {
-                    lastWrapperLimitWarnNanos = now;
-                    SlimeAEPlugin.getInstance()
-                            .getLogger()
-                            .warning("[SlimeAE] 网络交换机包装 AE 存储条目超过上限 " + limit
-                                    + "，已截断以防止 Networks 侧性能退化；请检查异常存储数据。");
-                }
+                notifyOwnerOnce(location);
                 break;
             }
             Long amount = itemMap.getKey(key);
@@ -151,6 +150,29 @@ public class NetworksExpansionSwitch extends NetworkObject implements IMEStorage
         }
 
         return result;
+    }
+
+    /** 超限只提醒该交换器的放置者一次，不刷屏后台日志；放置者离线时不计入已提醒。 */
+    private static void notifyOwnerOnce(@Nonnull Location location) {
+        SwitchOwnerRegistry registry = SlimeAEPlugin.getSwitchOwnerRegistry();
+        if (registry == null) return;
+        UUID owner = registry.getOwner(location);
+        if (owner == null || warnedPlayers.contains(owner)) return;
+        if (!notifyScheduled.compareAndSet(false, true)) return;
+        try {
+            Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
+                try {
+                    Player player = Bukkit.getPlayer(owner);
+                    if (player == null || !player.isOnline() || !warnedPlayers.add(owner)) return;
+                    player.sendMessage(ColorService.component("&e[SlimeAE] 网络交换机包装 AE 存储条目超过上限 "
+                            + maxWrappedItems + "，已截断以防止 Networks 侧性能退化，请检查异常存储数据。"));
+                } finally {
+                    notifyScheduled.set(false);
+                }
+            });
+        } catch (IllegalStateException e) {
+            notifyScheduled.set(false);
+        }
     }
 
     public static void invalidateRootCache() {

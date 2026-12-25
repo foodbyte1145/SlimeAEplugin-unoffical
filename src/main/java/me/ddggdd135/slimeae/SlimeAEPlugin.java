@@ -410,6 +410,12 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
         return getInstance().craftTaskPersistence;
     }
 
+    @javax.annotation.Nullable public static me.ddggdd135.slimeae.api.database.v3.SwitchOwnerRegistry
+            getSwitchOwnerRegistry() {
+        V3DatabaseManager db = getInstance().v3DatabaseManager;
+        return db != null ? db.getSwitchOwnerRegistry() : null;
+    }
+
     @Nonnull
     public static NetworkTickerTask getNetworkTicker() {
         return getInstance().networkTicker;

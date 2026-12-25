@@ -88,11 +88,10 @@ public class CraftingCard extends Card {
                     continue;
                 }
 
-                ItemStack itemStack = setting.getFirstValue().getItemStack();
                 if (!networkInfo
                         .getStorage()
                         .contains(new ItemRequest(setting.getFirstValue(), setting.getSecondValue()))) {
-                    NetworkUtils.doCraft(networkInfo, itemStack, setting.getSecondValue());
+                    NetworkUtils.doCraft(networkInfo, setting.getFirstValue(), setting.getSecondValue());
                 }
             }
             cooldowns.put(loc, currentTick);

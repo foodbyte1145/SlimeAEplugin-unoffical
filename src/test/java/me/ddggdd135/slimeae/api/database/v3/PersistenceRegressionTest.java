@@ -3,6 +3,7 @@ package me.ddggdd135.slimeae.api.database.v3;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -302,6 +303,31 @@ class PersistenceRegressionTest {
             long version = ((java.util.concurrent.atomic.AtomicLong) field.get(restarted)).get();
             assertTrue(version >= 5000, "state_version must resume from DB max, got " + version);
             restarted.shutdown();
+        }
+    }
+
+    /** 网络交换机放置者需跨重启保留，并在方块被破坏后清除。 */
+    @Test
+    void switchOwnerRegistryPersistsAndClears() throws Exception {
+        try (InMemoryDb db = new InMemoryDb()) {
+            org.bukkit.World world = (org.bukkit.World) java.lang.reflect.Proxy.newProxyInstance(
+                    org.bukkit.World.class.getClassLoader(),
+                    new Class<?>[] {org.bukkit.World.class},
+                    (proxy, method, args) -> "getName".equals(method.getName()) ? "world" : null);
+            org.bukkit.Location loc = new org.bukkit.Location(world, 12, 64, -8);
+            UUID owner = UUID.randomUUID();
+            SwitchOwnerRegistry first = new SwitchOwnerRegistry(db);
+            first.init();
+            first.record(loc, owner);
+            assertEquals(owner, first.getOwner(loc));
+            first.shutdown();
+
+            SwitchOwnerRegistry reloaded = new SwitchOwnerRegistry(db);
+            reloaded.init();
+            assertEquals(owner, reloaded.getOwner(loc));
+            reloaded.remove(loc);
+            assertNull(reloaded.getOwner(loc));
+            reloaded.shutdown();
         }
     }
 }

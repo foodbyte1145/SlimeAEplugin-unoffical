@@ -165,9 +165,9 @@ public class IterativeCraftCalculator {
                 if (frame.childFailed) {
                     frame.childFailed = false;
                     if (frame.childException != null) {
-                        for (Map.Entry<ItemStack, Long> entry :
-                                frame.childException.getMissingMaterials().entrySet()) {
-                            frame.missing.addItem(new ItemKey(entry.getKey()), entry.getValue());
+                        for (Map.Entry<ItemKey, Long> entry :
+                                frame.childException.getMissingMaterials().keyEntrySet()) {
+                            frame.missing.addItem(entry.getKey(), entry.getValue());
                         }
                         frame.childException = null;
                     }
@@ -200,7 +200,7 @@ public class IterativeCraftCalculator {
 
                 CraftingRecipe childRecipe = plan.byOutput().get(key);
                 if (childRecipe == null) {
-                    frame.missing.addItem(new ItemKey(key.getItemStack()), remainingNeed);
+                    frame.missing.addItem(key, remainingNeed);
                     frame.keyIndex++;
                     continue;
                 }
@@ -212,13 +212,13 @@ public class IterativeCraftCalculator {
                 if (out <= 0) {
                     // 配方对该物品没有净产出（输出即输入或净消耗），无法用它补齐缺口，
                     // 否则 countToCraft 会变成负数或 Infinity(Long.MAX_VALUE) 导致复制/异常
-                    frame.missing.addItem(new ItemKey(key.getItemStack()), remainingNeed);
+                    frame.missing.addItem(key, remainingNeed);
                     frame.keyIndex++;
                     continue;
                 }
                 long countToCraft = (long) Math.ceil(remainingNeed / (double) out);
                 if (countToCraft <= 0) {
-                    frame.missing.addItem(new ItemKey(key.getItemStack()), remainingNeed);
+                    frame.missing.addItem(key, remainingNeed);
                     frame.keyIndex++;
                     continue;
                 }

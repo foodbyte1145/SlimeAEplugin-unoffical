@@ -19,7 +19,7 @@ import org.bukkit.inventory.ItemStack;
  */
 public class ItemKey {
     private final ItemStack itemStack;
-    private final ItemType type;
+    private volatile ItemType type;
     private final int hash;
 
     public ItemKey(@Nonnull ItemStack itemStack) {
@@ -29,7 +29,6 @@ public class ItemKey {
     private ItemKey(@Nonnull ItemStack itemStack, boolean alreadySingle) {
         ItemStack one = alreadySingle ? itemStack : itemStack.asOne();
         this.itemStack = one;
-        this.type = resolveType(one);
         this.hash = one.hashCode();
     }
 
@@ -49,7 +48,13 @@ public class ItemKey {
 
     @Nonnull
     public ItemType getType() {
-        return type;
+        // 聚合与配方查表只用完整物品身份。仅在模糊过滤或检查嵌套元件时读取 Slimefun ID。
+        ItemType cached = type;
+        if (cached != null) return cached;
+        synchronized (this) {
+            if (type == null) type = resolveType(itemStack);
+            return type;
+        }
     }
 
     private static ItemType resolveType(@Nonnull ItemStack itemStack) {
@@ -68,7 +73,7 @@ public class ItemKey {
 
     /**
      * 与给定 ItemStack 做忽略数量的同键比较，等价于 {@code equals(new ItemKey(other))}
-     * 但跳过 asOne() 克隆、resolveType() 的 NBT 读取与 hashCode() 计算。
+     * 但跳过 asOne() 克隆与 hashCode() 计算。
      */
     public boolean matches(@Nonnull ItemStack other) {
         return itemStack.getType() == other.getType() && itemStack.isSimilar(other);

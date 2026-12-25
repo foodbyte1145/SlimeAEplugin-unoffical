@@ -229,12 +229,8 @@ public class ItemUtils {
         ItemHashMap<Long> storage = new ItemHashMap<>();
         for (ItemStack itemStack : itemStacks) {
             if (itemStack == null || itemStack.getType().isAir()) continue;
-            ItemStack template = itemStack.asOne();
-            if (storage.containsKey(template)) {
-                storage.put(template, storage.get(template) + itemStack.getAmount());
-            } else {
-                storage.put(template, (long) itemStack.getAmount());
-            }
+            ItemKey key = new ItemKey(itemStack);
+            storage.putKey(key, storage.getOrDefault(key, 0L) + itemStack.getAmount());
         }
         return storage;
     }
@@ -244,11 +240,7 @@ public class ItemUtils {
         ItemHashMap<Long> storage = new ItemHashMap<>();
         for (ItemRequest request : requests) {
             ItemKey key = request.getKey();
-            if (storage.containsKey(key)) {
-                storage.putKey(key, storage.getKey(key) + request.getAmount());
-            } else {
-                storage.putKey(key, request.getAmount());
-            }
+            storage.putKey(key, Math.addExact(storage.getOrDefault(key, 0L), request.getAmount()));
         }
         return storage;
     }
@@ -304,18 +296,15 @@ public class ItemUtils {
         for (Iterator<Map.Entry<ItemKey, Long>> it = storage.keyEntrySet().iterator(); it.hasNext(); ) {
             Map.Entry<ItemKey, Long> data = it.next();
             ItemKey key = data.getKey();
-            if (key == null
-                    || key.getItemStack().getType().isAir()
-                    || key.getItemStack().getType().isAir()
-                    || storage.getKey(key) <= 0) it.remove();
+            if (key == null || key.getItemStack().getType().isAir() || data.getValue() <= 0) it.remove();
         }
     }
 
     public static boolean contains(BlockMenu inv, int[] slots, ItemStack[] itemStacks) {
         ItemHashMap<Long> toTake = getAmounts(itemStacks);
 
-        for (ItemStack itemStack : toTake.keySet()) {
-            if (toTake.get(itemStack) > getItemAmount(inv, slots, itemStack)) {
+        for (Map.Entry<ItemKey, Long> entry : toTake.keyEntrySet()) {
+            if (entry.getValue() > getItemAmount(inv, slots, entry.getKey().getItemStack())) {
                 return false;
             }
         }
@@ -325,8 +314,8 @@ public class ItemUtils {
     public static boolean contains(Inventory inv, int[] slots, ItemStack[] itemStacks) {
         ItemHashMap<Long> toTake = getAmounts(itemStacks);
 
-        for (ItemStack itemStack : toTake.keySet()) {
-            if (toTake.get(itemStack) > getItemAmount(inv, slots, itemStack)) {
+        for (Map.Entry<ItemKey, Long> entry : toTake.keyEntrySet()) {
+            if (entry.getValue() > getItemAmount(inv, slots, entry.getKey().getItemStack())) {
                 return false;
             }
         }
@@ -839,27 +828,21 @@ public class ItemUtils {
     }
 
     public static ItemStack[] takeItems(Inventory inventory, int[] slots, ItemRequest[] requests) {
-        ItemStack[] items = Arrays.stream(slots).mapToObj(inventory::getItem).toArray(ItemStack[]::new);
         ItemHashMap<Long> amounts = ItemUtils.getAmounts(requests);
+        ItemStack[] items = Arrays.stream(slots).mapToObj(inventory::getItem).toArray(ItemStack[]::new);
         ItemStorage found = new ItemStorage();
 
-        for (ItemStack itemStack : amounts.keySet()) {
+        for (Map.Entry<ItemKey, Long> entry : amounts.keyEntrySet()) {
+            ItemKey key = entry.getKey();
+            long remaining = entry.getValue();
             for (ItemStack item : items) {
+                if (remaining <= 0) break;
                 if (item == null || item.getType().isAir()) continue;
-                if (SlimefunUtils.isItemSimilar(item, itemStack, true, false)) {
-                    if (item.getAmount() > amounts.get(itemStack)) {
-                        found.addItem(new ItemKey(itemStack), amounts.get(itemStack));
-                        long rest = item.getAmount() - amounts.get(itemStack);
-                        item.setAmount((int) rest);
-                        break;
-                    } else {
-                        found.addItem(new ItemKey(itemStack), item.getAmount());
-                        long rest = amounts.get(itemStack) - item.getAmount();
-                        item.setAmount(0);
-                        if (rest != 0) amounts.put(itemStack, rest);
-                        else break;
-                    }
-                }
+                if (!SlimefunUtils.isItemSimilar(item, key.getItemStack(), true, false)) continue;
+                int taken = (int) Math.min(remaining, item.getAmount());
+                found.addItem(key, taken);
+                item.setAmount(item.getAmount() - taken);
+                remaining -= taken;
             }
         }
         return found.toItemStacks();
@@ -899,26 +882,10 @@ public class ItemUtils {
             if (checkAmount && l.getAmount() != r.getAmount()) return false;
         }
         for (int i = 0; i < length; i++) {
-            ItemStack x = new ItemStack(Material.AIR);
-            ItemStack y = new ItemStack(Material.AIR);
-            if (left.length > i) {
-                x = left[i];
-                if (x == null) x = new ItemStack(Material.AIR);
-            }
-            if (right.length > i) {
-                y = right[i];
-                if (y == null) y = new ItemStack(Material.AIR);
-            }
-
-            // 不要直接修改原始 ItemStack 的 amount（会破坏 CraftItemStack 的 hashCode 稳定性），
-            // 改为创建副本
-            if (x.getType().isAir()) {
-                x = new ItemStack(Material.AIR, 0);
-            }
-            if (y.getType().isAir()) {
-                y = new ItemStack(Material.AIR, 0);
-            }
-
+            // 首轮已确认两侧空槽一致。保留 Slimefun 的比较语义，跳过成对空槽。
+            ItemStack x = i < left.length ? left[i] : null;
+            if (x == null || x.getType().isAir()) continue;
+            ItemStack y = right[i];
             if (!SlimefunUtils.isItemSimilar(x, y, true, checkAmount)) {
                 return false;
             }

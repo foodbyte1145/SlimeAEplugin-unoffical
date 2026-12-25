@@ -9,6 +9,16 @@ import org.junit.jupiter.api.Test;
 
 class TickQueueTest {
     @Test
+    void sharesLoadReadingWithinOneServerTickButKeepsSeparateBudgets() {
+        NetworkTickLoop.TickBudget budget = new NetworkTickLoop.TickBudget();
+        assertEquals(8_000_000L, budget.forTick(0, 8_000_000L, () -> 44.99));
+        assertEquals(4_000_000L, budget.forTick(0, 4_000_000L, () -> fail("duplicate MSPT read")));
+        assertEquals(2_000_000L, budget.forTick(1, 4_000_000L, () -> 45.0));
+        assertEquals(1_000_000L, budget.forTick(1, 2_000_000L, () -> fail("duplicate MSPT read")));
+        assertEquals(2_000_000L, budget.forTick(25, 2_000_000L, () -> 10.0));
+    }
+
+    @Test
     void yieldsToOtherNetworksAndDoesNotRepeatFinishedNodes() {
         AtomicLong clock = new AtomicLong();
         TickQueue queue = new TickQueue(clock::get);

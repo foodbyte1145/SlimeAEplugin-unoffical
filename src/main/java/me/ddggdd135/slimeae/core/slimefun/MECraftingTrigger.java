@@ -9,17 +9,16 @@ import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.implementation.handlers.SimpleBlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.utils.ChatUtils;
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
-import java.util.HashMap;
 import java.util.Map;
 import javax.annotation.Nonnull;
-import me.ddggdd135.slimeae.api.items.ItemHashMap;
+import javax.annotation.Nullable;
+import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.libs.gugulib.api.abstracts.TickingBlock;
 import me.ddggdd135.slimeae.libs.gugulib.api.interfaces.InventoryBlock;
 import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
 import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.interfaces.IMEObject;
-import me.ddggdd135.slimeae.api.interfaces.IStorage;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.utils.NetworkUtils;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
@@ -35,6 +34,7 @@ public class MECraftingTrigger extends TickingBlock implements IMEObject, Invent
     public static final String AMOUNT_KEY = "amount";
     private static long defaultAmount = 64L;
     private static final Map<Location, Long> ticks = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<Location, Long> displayedAmounts = BoundedCache.create(1024);
 
     @Override
     public boolean isSynchronized() {
@@ -47,7 +47,14 @@ public class MECraftingTrigger extends TickingBlock implements IMEObject, Invent
     }
 
     protected void tickOnMainThread(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
-        updateGUI(block);
+        BlockMenu menu = data.getBlockMenu();
+        if (menu == null || menu.locked() || !menu.hasViewer()) return;
+        Location location = block.getLocation();
+        // 异步 ticker 排队后，原方块可能已经卸载或在同一坐标被替换。
+        if (getReadyData(location) != data) return;
+        long amount = readAmount(data);
+        Long displayed = displayedAmounts.get(location);
+        if (displayed == null || displayed != amount) renderAmount(menu, amount);
     }
 
     public MECraftingTrigger(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {
@@ -57,6 +64,7 @@ public class MECraftingTrigger extends TickingBlock implements IMEObject, Invent
             @Override
             public void onBlockBreak(@NotNull Block block) {
                 ticks.remove(block.getLocation());
+                displayedAmounts.remove(block.getLocation());
                 BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
                 if (blockMenu == null) return;
 
@@ -73,24 +81,22 @@ public class MECraftingTrigger extends TickingBlock implements IMEObject, Invent
 
     @Override
     public void onNetworkTimeConsumingTick(Block block, NetworkInfo networkInfo) {
-        BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
-        if (blockMenu == null) return;
+        Location location = block.getLocation();
+        SlimefunBlockData data = getReadyData(location);
+        if (data == null) return;
+        BlockMenu blockMenu = data.getBlockMenu();
+        if (blockMenu == null || blockMenu.locked()) return;
 
-        long tick = ticks.getOrDefault(block.getLocation(), 0L);
-        tick++;
-        ticks.put(block.getLocation(), tick);
-
-        long setting = getAmount(block.getLocation());
-
-        IStorage networkStorage = networkInfo.getStorage();
-        ItemHashMap<Long> total = networkStorage.getStorageUnsafe();
-
-        int slot = getSettingSlots()[(int) (tick % getSettingSlots().length)];
-
+        long tick = ticks.merge(location, 1L, Long::sum);
+        int[] slots = getSettingSlots();
+        int slot = slots[(int) (tick % slots.length)];
         ItemStack itemStack = blockMenu.getItemInSlot(slot);
         if (itemStack == null || itemStack.getType().isAir()) return;
-        ItemStack template = itemStack.asOne();
-        long current = total.getOrDefault(template, 0L);
+
+        // 空设置槽只轮转游标，不触发全网库存重建。
+        long setting = readAmount(data);
+        ItemKey key = new ItemKey(itemStack);
+        long current = networkInfo.getStorage().getStorageUnsafe().getOrDefault(key, 0L);
         if (current >= setting) return;
 
         long toCraft = setting - current;
@@ -101,7 +107,7 @@ public class MECraftingTrigger extends TickingBlock implements IMEObject, Invent
         }
         if (amount > toCraft) amount = toCraft;
 
-        NetworkUtils.doCraft(networkInfo, template, amount);
+        NetworkUtils.doCraft(networkInfo, key, amount);
     }
 
     @Override
@@ -123,10 +129,13 @@ public class MECraftingTrigger extends TickingBlock implements IMEObject, Invent
 
     @Override
     public void newInstance(@Nonnull BlockMenu menu, @Nonnull Block block) {
+        displayedAmounts.remove(menu.getLocation());
+        menu.addMenuOpeningHandler(player -> updateGUI(block));
         menu.addMenuClickHandler(getInfoSlot(), (player, i, itemStack, clickAction) -> {
             player.closeInventory();
             player.sendMessage(ChatColor.YELLOW + "请输入你想要设置的数量");
             ChatUtils.awaitInput(player, msg -> {
+                if (menu.locked() || StorageCacheUtils.getMenu(block.getLocation()) != menu) return;
                 try {
                     long amount = Long.parseLong(msg);
                     if (amount <= 0) {
@@ -139,7 +148,6 @@ public class MECraftingTrigger extends TickingBlock implements IMEObject, Invent
                     player.sendMessage(ColorService.component("&c&l无效的数字"));
                 }
 
-                updateGUI(block);
                 menu.open(player);
             });
             return false;
@@ -147,19 +155,35 @@ public class MECraftingTrigger extends TickingBlock implements IMEObject, Invent
     }
 
     public long getAmount(@Nonnull Location location) {
-        SlimefunBlockData slimefunBlockData = StorageCacheUtils.getBlock(location);
-        if (slimefunBlockData == null) return defaultAmount;
+        SlimefunBlockData data = getReadyData(location);
+        return data != null ? readAmount(data) : defaultAmount;
+    }
+
+    @Nullable
+    private SlimefunBlockData getReadyData(Location location) {
+        SlimefunBlockData data = StorageCacheUtils.getBlock(location);
+        if (data == null || data.isPendingRemove() || !getId().equals(data.getSfId())) return null;
+        if (data.isDataLoaded()) return data;
+        // 保留 StorageCacheUtils.getMenu 的冷加载行为，加载完成前不读取设置或触发合成。
+        StorageCacheUtils.requestLoad(data);
+        return null;
+    }
+
+    private long readAmount(SlimefunBlockData data) {
+        String value = data.getData(AMOUNT_KEY);
+        if (value == null || value.isEmpty()) return defaultAmount;
         try {
-            return Long.parseLong(slimefunBlockData.getData(AMOUNT_KEY));
-        } catch (Exception ignored) {
+            return Long.parseLong(value);
+        } catch (NumberFormatException e) {
+            SlimeAEPlugin.getInstance().getLogger().log(java.util.logging.Level.WARNING,
+                    "Invalid crafting trigger amount at " + data.getLocation(), e);
             return defaultAmount;
         }
     }
 
     public void setAmount(@Nonnull Location location, long value) {
-        SlimefunBlockData slimefunBlockData = StorageCacheUtils.getBlock(location);
-        if (slimefunBlockData == null) return;
-        slimefunBlockData.setData(AMOUNT_KEY, String.valueOf(value));
+        SlimefunBlockData data = getReadyData(location);
+        if (data != null) data.setData(AMOUNT_KEY, String.valueOf(value));
     }
 
     public int getInfoSlot() {
@@ -167,15 +191,20 @@ public class MECraftingTrigger extends TickingBlock implements IMEObject, Invent
     }
 
     public void updateGUI(@Nonnull Block block) {
-        BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
-        if (blockMenu == null) return;
+        SlimefunBlockData data = getReadyData(block.getLocation());
+        if (data == null) return;
+        BlockMenu menu = data.getBlockMenu();
+        if (menu != null && !menu.locked()) renderAmount(menu, readAmount(data));
+    }
 
+    private void renderAmount(BlockMenu blockMenu, long amount) {
         ItemStack info = new AdvancedCustomItemStack(
                 Material.LIME_STAINED_GLASS_PANE,
-                "&c已设置数量" + getAmount(block.getLocation()),
+                "&c已设置数量" + amount,
                 "",
                 "&eAE网络中 设定物品不会低于这个数量");
         blockMenu.replaceExistingItem(getInfoSlot(), info);
+        displayedAmounts.put(blockMenu.getLocation(), amount);
     }
 
     public static void reloadConfig() {

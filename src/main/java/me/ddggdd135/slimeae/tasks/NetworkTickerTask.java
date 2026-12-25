@@ -37,7 +37,7 @@ public class NetworkTickerTask extends NetworkTickLoop {
     }
 
     @Override
-    protected void maintain(boolean starting, boolean busy) {
+    protected void maintain(boolean starting) {
         NetworkData data = SlimeAEPlugin.getNetworkData();
         if (starting) {
             if (tick % 2000 == 0) errorTimes.clear();
@@ -48,7 +48,12 @@ public class NetworkTickerTask extends NetworkTickLoop {
         }
 
         // 刷新与续跑共用一个入口，每个服务器 tick 每个网络最多刷新一次。
-        long deadline = System.nanoTime() + (busy ? SHARED_REFRESH_BUDGET_NANOS / 2 : SHARED_REFRESH_BUDGET_NANOS);
+        if (!refresh.isEmpty()) refreshNetworks(data, deadline(SHARED_REFRESH_BUDGET_NANOS));
+        CraftTaskPersistence persistence = SlimeAEPlugin.getCraftTaskPersistence();
+        if (persistence != null) persistence.advanceRestores(System.nanoTime() + 1_000_000L);
+    }
+
+    private void refreshNetworks(NetworkData data, long deadline) {
         for (int remaining = refresh.size(); remaining > 0 && System.nanoTime() < deadline; remaining--) {
             NetworkInfo info = refresh.removeFirst();
             queued.remove(info);
@@ -70,8 +75,6 @@ public class NetworkTickerTask extends NetworkTickLoop {
                         "Failed to refresh network " + info.getController(), e);
             }
         }
-        CraftTaskPersistence persistence = SlimeAEPlugin.getCraftTaskPersistence();
-        if (persistence != null) persistence.advanceRestores(System.nanoTime() + 1_000_000L);
     }
 
     private void queueRefresh(NetworkInfo info) {

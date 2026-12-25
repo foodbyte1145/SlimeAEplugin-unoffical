@@ -234,8 +234,7 @@ public class ItemHashMap<V> implements Map<ItemStack, V> {
     }
 
     public @Nullable V getOrDefault(ItemKey key, V defaultValue) {
-        V v;
-        return (((v = getKey(key)) != null) || containsKey(key)) ? v : defaultValue;
+        return map.getOrDefault(key, defaultValue);
     }
 
     @Override

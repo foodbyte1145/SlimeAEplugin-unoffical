@@ -18,6 +18,7 @@ import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.AutoCraftingTask;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
 import me.ddggdd135.slimeae.api.interfaces.*;
+import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import org.bukkit.Location;
 import org.bukkit.block.Block;
@@ -131,6 +132,15 @@ public class NetworkUtils {
     }
 
     public static void doCraft(@Nonnull NetworkInfo networkInfo, @Nonnull ItemStack itemStack, long amount) {
+        doCraft(networkInfo, itemStack, amount, null);
+    }
+
+    public static void doCraft(@Nonnull NetworkInfo networkInfo, @Nonnull ItemKey key, long amount) {
+        doCraft(networkInfo, key.getItemStack(), amount, key);
+    }
+
+    private static void doCraft(
+            NetworkInfo networkInfo, ItemStack itemStack, long amount, @Nullable ItemKey existingKey) {
         if (amount <= 0) return;
         // 检查是否已有相同的合成任务
         boolean hasExistingTask = false;
@@ -148,10 +158,11 @@ public class NetworkUtils {
         // 如果没有现有任务且未达到最大任务数，则创建新的合成任务
         if (!hasExistingTask
                 && networkInfo.getAutoCraftingSessions().size() < NetworkInfo.getMaxCraftingSessions()) {
-            CraftingRecipe recipe = networkInfo.getRecipeFor(itemStack);
+            ItemKey key = existingKey != null ? existingKey : new ItemKey(itemStack);
+            CraftingRecipe recipe = networkInfo.getRecipeFor(key);
             PendingCraft pending = recipe == null ? null : new PendingCraft(networkInfo, recipe);
             if (recipe != null && pending != null && !PENDING_CRAFTS.contains(pending)) {
-                long output = recipe.getOutputAmounts().getOrDefault(itemStack, 0L);
+                long output = recipe.getOutputAmounts().getOrDefault(key, 0L);
                 long count = craftCount(amount, output);
                 if (count > 0 && PENDING_CRAFTS.add(pending)) {
                     try {

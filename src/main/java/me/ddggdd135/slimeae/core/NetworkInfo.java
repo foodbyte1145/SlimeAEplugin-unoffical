@@ -606,13 +606,16 @@ public class NetworkInfo implements IDisposable {
     }
 
     @Nullable public CraftingRecipe getRecipeFor(@Nonnull ItemStack output) {
-        ItemKey key = new ItemKey(output.asOne());
+        return getRecipeFor(new ItemKey(output));
+    }
+
+    @Nullable public CraftingRecipe getRecipeFor(@Nonnull ItemKey key) {
         CraftingRecipe indexed = outputIndex.get(key);
         if (indexed != null) return indexed;
 
         for (CraftingRecipe recipe : getRecipes()) {
             for (ItemStack itemStack : recipe.getOutput()) {
-                if (itemStack.asOne().equals(output.asOne())) return recipe;
+                if (itemStack.asOne().equals(key.getItemStack())) return recipe;
             }
         }
 

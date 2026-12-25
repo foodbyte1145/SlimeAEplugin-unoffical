@@ -68,11 +68,10 @@ public class ItemStorage implements IStorage {
         if (isReadonly && !force) return;
         for (ItemStack itemStack : itemStacks) {
             if (itemStack == null || itemStack.getType().isAir()) continue;
-            ItemStack template = itemStack.asOne();
-            long amount = storage.getOrDefault(template, 0L);
-            amount += itemStack.getAmount();
-            storage.put(template, amount);
-            trim(new ItemKey(itemStack));
+            ItemKey key = new ItemKey(itemStack);
+            long total = storage.getOrDefault(key, 0L) + itemStack.getAmount();
+            if (total == 0) storage.removeKey(key);
+            else storage.putKey(key, total);
         }
     }
 

@@ -130,7 +130,7 @@ public class QuantumStorage implements IStorage {
             long toTake = Math.min(stored, request.getAmount());
             if (toTake <= 0) continue;
             stored -= toTake;
-            toReturn.addItem(new ItemKey(storedItem.asOne()), toTake);
+            toReturn.addItem(new ItemKey(storedItem), toTake);
         }
         QuantumCacheUtils.setAmount(quantumCache, stored);
 
@@ -146,7 +146,7 @@ public class QuantumStorage implements IStorage {
 
         if (amount <= 0) return storage;
         ItemStack itemStack = quantumCache.getItemStack();
-        if (itemStack != null && !itemStack.getType().isAir()) storage.put(itemStack.asOne(), amount);
+        if (itemStack != null && !itemStack.getType().isAir()) storage.put(itemStack, amount);
         return storage;
     }
 

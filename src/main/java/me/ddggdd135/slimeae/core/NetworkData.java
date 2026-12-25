@@ -560,7 +560,7 @@ public class NetworkData {
             Location loc = entry.getKey();
             for (CraftingRecipe r : entry.getValue()) {
                 for (ItemStack output : r.getOutput()) {
-                    newOutputIndex.putIfAbsent(new ItemKey(output.asOne()), r);
+                    newOutputIndex.putIfAbsent(new ItemKey(output), r);
                 }
                 newRecipeToHolders.computeIfAbsent(r, k -> new ArrayList<>()).add(loc);
             }

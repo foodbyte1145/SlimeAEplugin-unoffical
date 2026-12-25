@@ -90,7 +90,6 @@ public final class ExportOperation {
         if (settings == null) return;
 
         int tickMultiplier = context.getTickMultiplier();
-        ItemHashMap<Long> storageSnapshot = networkStorage.getStorageUnsafe();
 
         int slotCount = settingHolder.getSettingSlots().length;
         int uniqueCount = 0;
@@ -121,6 +120,7 @@ public final class ExportOperation {
         }
         if (uniqueCount == 0) return;
 
+        ItemHashMap<Long> storageSnapshot = networkStorage.getStorageUnsafe();
         int reqCount = 0;
         int[] reqIndices = new int[uniqueCount];
         ItemRequest[] batchReqs = new ItemRequest[uniqueCount];
@@ -184,7 +184,6 @@ public final class ExportOperation {
         for (int s = 0; s < invSize; s++) inputSlots[s] = s;
 
         int tickMultiplier = context.getTickMultiplier();
-        ItemHashMap<Long> storageSnapshot = networkStorage.getStorageUnsafe();
 
         int slotCount = settingHolder.getSettingSlots().length;
         int uniqueCount = 0;
@@ -215,6 +214,7 @@ public final class ExportOperation {
         }
         if (uniqueCount == 0) return;
 
+        ItemHashMap<Long> storageSnapshot = networkStorage.getStorageUnsafe();
         int reqCount = 0;
         int[] reqIndices = new int[uniqueCount];
         ItemRequest[] batchReqs = new ItemRequest[uniqueCount];

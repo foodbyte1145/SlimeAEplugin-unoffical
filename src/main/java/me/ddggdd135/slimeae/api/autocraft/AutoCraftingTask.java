@@ -768,9 +768,9 @@ public class AutoCraftingTask implements IDisposable {
                     }
 
                     // 尝试合成缺少的材料
-                    CraftingRecipe craftingRecipe = plan.byOutput().get(new ItemKey(key.getItemStack()));
+                    CraftingRecipe craftingRecipe = plan.byOutput().get(key);
                     if (craftingRecipe == null) {
-                        missing.addItem(new ItemKey(key.getItemStack()), remainingNeed);
+                        missing.addItem(key, remainingNeed);
                         continue;
                     }
 
@@ -782,12 +782,12 @@ public class AutoCraftingTask implements IDisposable {
                     if (out <= 0) {
                         // 配方对该物品没有净产出（输出即输入或净消耗），无法用它补齐缺口，
                         // 否则 countToCraft 会变成负数或 Infinity(Long.MAX_VALUE) 导致复制/异常
-                        missing.addItem(new ItemKey(key.getItemStack()), remainingNeed);
+                        missing.addItem(key, remainingNeed);
                         continue;
                     }
                     long countToCraft = (long) Math.ceil(remainingNeed / (double) out);
                     if (countToCraft <= 0) {
-                        missing.addItem(new ItemKey(key.getItemStack()), remainingNeed);
+                        missing.addItem(key, remainingNeed);
                         continue;
                     }
 
@@ -799,9 +799,9 @@ public class AutoCraftingTask implements IDisposable {
                         storage.takeItem(new ItemRequest(key, remainingNeed));
                     } catch (NoEnoughMaterialsException e) {
                         // 合并子合成缺少的材料
-                        for (Map.Entry<ItemStack, Long> entry :
-                                e.getMissingMaterials().entrySet()) {
-                            missing.addItem(new ItemKey(entry.getKey()), entry.getValue());
+                        for (Map.Entry<ItemKey, Long> entry :
+                                e.getMissingMaterials().keyEntrySet()) {
+                            missing.addItem(entry.getKey(), entry.getValue());
                         }
                     }
                 }

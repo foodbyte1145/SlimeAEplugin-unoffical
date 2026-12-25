@@ -26,6 +26,7 @@ public class V3DatabaseManager {
     private final V3StorageCellController storageController;
     private final V3FilterController filterController;
     private final V3ReskinController reskinController;
+    private final SwitchOwnerRegistry switchOwnerRegistry;
     private final MigrationV2ToV3 migration;
     private final BackupTask backupTask;
     private ScheduledExecutorService checkpointExecutor;
@@ -46,6 +47,7 @@ public class V3DatabaseManager {
         this.storageController = new V3StorageCellController(connMgr, bridge, dirtyTracker);
         this.filterController = new V3FilterController(connMgr, ddl);
         this.reskinController = new V3ReskinController(connMgr, ddl);
+        this.switchOwnerRegistry = new SwitchOwnerRegistry(connMgr);
         this.migration = new MigrationV2ToV3(connMgr, templateRegistry, ddl);
         this.backupTask = new BackupTask(storageConfig, connMgr);
     }
@@ -74,6 +76,7 @@ public class V3DatabaseManager {
 
         templateRegistry.preloadAll();
         reskinController.preloadCache();
+        switchOwnerRegistry.init();
         checkpointTask.replayPendingJournal();
 
         checkpointExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -211,6 +214,7 @@ public class V3DatabaseManager {
         storageController.shutdown();
         filterController.shutdown();
         reskinController.shutdown();
+        switchOwnerRegistry.shutdown();
         connMgr.shutdown();
         logger.info("V3 database manager shut down");
     }
@@ -261,5 +265,9 @@ public class V3DatabaseManager {
 
     public CheckpointTask getCheckpointTask() {
         return checkpointTask;
+    }
+
+    public SwitchOwnerRegistry getSwitchOwnerRegistry() {
+        return switchOwnerRegistry;
     }
 }

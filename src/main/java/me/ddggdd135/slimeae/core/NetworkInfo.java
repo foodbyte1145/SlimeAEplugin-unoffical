@@ -375,7 +375,13 @@ public class NetworkInfo implements IDisposable {
 
         List<AutoCraftingTask> tasks = new ArrayList<>(autoCraftingTasks);
         for (AutoCraftingTask task : tasks) {
-            task.suspend();
+            if (!task.suspend()) {
+                // 挂起落盘失败时网络即将销毁，改为直接退还任务私有原料，防止吞料。
+                SlimeAEPlugin.getInstance()
+                        .getLogger()
+                        .warning("Falling back to material refund for unsuspended craft task " + task.getTaskId());
+                task.dispose();
+            }
         }
 
         // 挂起对象由持久化队列保留至数据库确认，防止网络销毁先释放未落盘的任务。

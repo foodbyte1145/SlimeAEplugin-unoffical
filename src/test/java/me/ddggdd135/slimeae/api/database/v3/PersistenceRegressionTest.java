@@ -202,4 +202,30 @@ class PersistenceRegressionTest {
             assertEquals(1, db.scalar("SELECT COUNT(*) FROM ae_v3_journal"));
         }
     }
+
+    /** 区块卸载/重启后 state_version 必须从数据库最大值续接，否则挂起写入会静默失败并吞掉材料。 */
+    @Test
+    void craftTaskStateVersionContinuesAfterRestart() throws Exception {
+        try (InMemoryDb db = new InMemoryDb()) {
+            CraftTaskPersistence first = new CraftTaskPersistence(db);
+            first.initSchema();
+            try (PreparedStatement s = db.anchor.prepareStatement(
+                    "INSERT INTO ae_v3_craft_tasks(task_id,controller_world,controller_x,controller_y,controller_z,"
+                            + "recipe_data,task_count,steps_data,deps_data,completed_idx,storage_data,"
+                            + "global_fail,cancel_fail,is_cancelling,is_suspended,created_at,suspended_at,"
+                            + "player_uuid,submitted_at,state_version)"
+                            + " VALUES('t1','world',0,0,0,X'00',1,X'00',X'00','',X'00',0,0,0,1,1,1,NULL,0,5000)")) {
+                s.executeUpdate();
+            }
+            first.shutdown();
+
+            CraftTaskPersistence restarted = new CraftTaskPersistence(db);
+            restarted.initSchema();
+            java.lang.reflect.Field field = CraftTaskPersistence.class.getDeclaredField("persistenceVersion");
+            field.setAccessible(true);
+            long version = ((java.util.concurrent.atomic.AtomicLong) field.get(restarted)).get();
+            assertTrue(version >= 5000, "state_version must resume from DB max, got " + version);
+            restarted.shutdown();
+        }
+    }
 }

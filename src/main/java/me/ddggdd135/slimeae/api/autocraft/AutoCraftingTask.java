@@ -489,8 +489,9 @@ public class AutoCraftingTask implements IDisposable {
                 submittedAt);
     }
 
-    public synchronized void suspend() {
-        if (taskState != TaskState.RUNNING && taskState != TaskState.CANCELLING) return;
+    /** @return true 表示已落盘挂起并释放内存任务；false 表示写库失败，任务仍保持运行。 */
+    public synchronized boolean suspend() {
+        if (taskState != TaskState.RUNNING && taskState != TaskState.CANCELLING) return true;
 
         // 先结算在制进度，再等待挂起记录落盘确认；写库失败时保持任务运行，避免内存与存档双丢失。
         settleInProgress();
@@ -499,10 +500,11 @@ public class AutoCraftingTask implements IDisposable {
             SlimeAEPlugin.getInstance()
                     .getLogger()
                     .warning("Suspend persistence failed for craft task " + taskId + "; keeping it running");
-            return;
+            return false;
         }
         taskState = TaskState.SUSPENDED;
         info.removeAutoCraftingTask(this);
+        return true;
     }
 
     /**
@@ -551,7 +553,12 @@ public class AutoCraftingTask implements IDisposable {
                     Block deviceBlock = deviceLoc.getBlock();
                     var blockData = StorageCacheUtils.getBlock(deviceLoc);
                     if (blockData == null) {
-                        // 分配器已失联，原料可能已投进外部机器；不得按配方整份退款，否则复制物品。
+                        if (!deviceLoc.isChunkLoaded()) {
+                            // 区块卸载导致 Slimefun 方块缓存暂不可用：保留设备跟踪，
+                            // 待区块重新加载后继续收取产物，避免吞掉在制原料。
+                            continue;
+                        }
+                        // 区块已加载但分配器已失联，原料可能已投进外部机器；不得按配方整份退款，否则复制物品。
                         SlimeAEPlugin.getInstance()
                                 .getLogger()
                                 .warning("Process allocator at " + deviceLoc
@@ -941,13 +948,25 @@ public class AutoCraftingTask implements IDisposable {
                     for (Location deviceLoc : step.getRunningDevices()) {
                         Block deviceBlock = deviceLoc.getBlock();
                         var blockData = StorageCacheUtils.getBlock(deviceLoc);
-                        if (blockData == null || !(SlimefunItem.getById(blockData.getSfId())
-                                instanceof IMERealCraftDevice device)) {
+                        if (blockData == null) {
+                            if (!deviceLoc.isChunkLoaded()) {
+                                // 区块未加载：机器仍在制，保留跟踪等待重载后收取产物
+                                continue;
+                            }
                             // 原料已投料到外部目标机器；只解除跟踪，不按配方退款。
                             SlimeAEPlugin.getInstance()
                                     .getLogger()
                                     .warning("Process allocator at " + deviceLoc
                                             + " unavailable; skipping input refund");
+                            toRemove.add(deviceLoc);
+                            continue;
+                        }
+                        if (!(SlimefunItem.getById(blockData.getSfId())
+                                instanceof IMERealCraftDevice device)) {
+                            SlimeAEPlugin.getInstance()
+                                    .getLogger()
+                                    .warning("Process allocator at " + deviceLoc
+                                            + " is no longer a crafting device; skipping input refund");
                             toRemove.add(deviceLoc);
                             continue;
                         }
@@ -984,13 +1003,19 @@ public class AutoCraftingTask implements IDisposable {
 
         cancelFailTimes++;
         if (cancelFailTimes >= 64) {
+            // 只要还有未加载区块中的在制设备，就必须继续等待其重载，不能清理跟踪或销毁任务
+            boolean anyUnloadedDevice = false;
             for (CraftStep step : craftingSteps) {
                 if (step.getRunning() > 0 || !step.getRunningDevices().isEmpty()) {
                     CraftingRecipe nextRecipe = step.getRecipe();
                     if (nextRecipe.getCraftType().isProcess()) {
                         // 真实机器内仍持有原料，不能退款（否则与机器内原料/产物形成复制）；
-                        // 仅解除任务对设备的占用并清理分配器状态，物品保留在目标机器中。
+                        // 仅解除任务对已加载设备的占用并清理分配器状态，物品保留在目标机器中。
                         for (Location loc : new HashSet<>(step.getRunningDevices())) {
+                            if (!loc.isChunkLoaded()) {
+                                anyUnloadedDevice = true;
+                                continue;
+                            }
                             SlimefunBlockData blockData = StorageCacheUtils.getBlock(loc);
                             if (blockData != null) {
                                 SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
@@ -1016,7 +1041,7 @@ public class AutoCraftingTask implements IDisposable {
                     }
                 }
             }
-            dispose();
+            if (!anyUnloadedDevice) dispose();
         }
     }
 
@@ -1042,6 +1067,11 @@ public class AutoCraftingTask implements IDisposable {
                 Block deviceBlock = deviceLoc.getBlock();
                 var blockData = StorageCacheUtils.getBlock(deviceLoc);
                 if (blockData == null) {
+                    if (!deviceLoc.isChunkLoaded()) {
+                        // 区块未加载：机器容器仍由 Slimefun 持久化，保留跟踪等待重载后收取产物
+                        hasWaiting = true;
+                        continue;
+                    }
                     invalidDevices.add(deviceLoc);
                     continue;
                 }
@@ -1434,8 +1464,12 @@ public class AutoCraftingTask implements IDisposable {
             debugLog.info("[AutoCraft-Debug] === dispose() 完成 ===");
         }
 
-        Bukkit.getScheduler()
-                .runTask(SlimeAEPlugin.getInstance(), () -> menu.getInventory().close());
+        try {
+            Bukkit.getScheduler()
+                    .runTask(SlimeAEPlugin.getInstance(), () -> menu.getInventory().close());
+        } catch (IllegalStateException ignored) {
+            // 关服阶段调度器已停止，忽略菜单关闭
+        }
     }
 
     @Override

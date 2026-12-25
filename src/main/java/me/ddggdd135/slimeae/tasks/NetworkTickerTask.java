@@ -125,9 +125,13 @@ public class NetworkTickerTask implements Runnable {
                         }
                     }
                     Location controller = info.getController();
-                    // 未加载区块无需查 Slimefun 方块缓存（getBlock 会构造字符串键）
-                    SlimefunBlockData slimefunBlockData =
-                            controller.isChunkLoaded() ? StorageCacheUtils.getBlock(controller) : null;
+                    // 区块卸载是临时状态：绝不销毁网络或挂起合成任务，否则在制材料会随内存任务消失。
+                    // 保留 NetworkInfo 与全部任务，区块重新加载后 MEController.tick 会重建索引并自动继续 tick。
+                    if (!controller.isChunkLoaded()) {
+                        info.markControllerAvailable();
+                        continue;
+                    }
+                    SlimefunBlockData slimefunBlockData = StorageCacheUtils.getBlock(controller);
                     if (slimefunBlockData == null) {
                         if (info.markControllerUnavailable() >= MAX_TRANSIENT_CONTROLLER_MISSES) {
                             info.dispose();

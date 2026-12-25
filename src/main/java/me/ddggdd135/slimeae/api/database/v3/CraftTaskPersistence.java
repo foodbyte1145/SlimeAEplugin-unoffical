@@ -35,7 +35,11 @@ public class CraftTaskPersistence {
     private final AtomicLong persistenceVersion = new AtomicLong();
 
     public CraftTaskPersistence(V3DatabaseManager dbManager) {
-        this.connMgr = dbManager.getConnectionManager();
+        this(dbManager.getConnectionManager());
+    }
+
+    public CraftTaskPersistence(ConnectionManager connMgr) {
+        this.connMgr = connMgr;
         this.mysql = connMgr.isMysql();
         this.writeExecutor = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "SlimeAE-CraftTaskSave");
@@ -180,6 +184,20 @@ public class CraftTaskPersistence {
         } catch (SQLException e) {
             logger.log(Level.SEVERE, "Failed to create ae_v3_craft_tasks table", e);
         }
+
+        // state_version 是跨重启持久化的单调版本号；若启动时从 0 重新计数，
+        // 所有 UPDATE ... WHERE state_version < ? 都会被旧记录挡住且 INSERT OR IGNORE 静默失败，
+        // 导致挂起存档未写入却返回成功，区块卸载/关服时直接吞掉任务材料。
+        try (Connection conn = connMgr.getReadConnection();
+                PreparedStatement ps = conn.prepareStatement(
+                        "SELECT COALESCE(MAX(state_version), 0) FROM ae_v3_craft_tasks");
+                ResultSet rs = ps.executeQuery()) {
+            if (rs.next()) {
+                persistenceVersion.set(Math.max(0L, rs.getLong(1)));
+            }
+        } catch (SQLException e) {
+            logger.log(Level.WARNING, "Failed to initialize craft task state version", e);
+        }
     }
 
     private static final String TASK_COLUMNS =
@@ -277,13 +295,11 @@ public class CraftTaskPersistence {
                 ps.setLong(21, version);
                 updated = ps.executeUpdate();
             }
-            if (updated == 0) {
-                try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
-                    bindTask(ps, snap, suspended, now, version);
-                    ps.executeUpdate();
-                }
+            if (updated > 0) return true;
+            try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
+                bindTask(ps, snap, suspended, now, version);
+                return ps.executeUpdate() > 0;
             }
-            return true;
         } catch (SQLException e) {
             logger.log(Level.SEVERE, "Failed to save craft task " + snap.taskId(), e);
             return false;
@@ -482,19 +498,8 @@ public class CraftTaskPersistence {
                         step.setVirtualProcess(0);
                     }
 
-                    Set<Location> toRemove = new HashSet<>();
-                    for (Location deviceLoc : step.getRunningDevices()) {
-                        if (!deviceLoc.isChunkLoaded()) {
-                            // 目标机器所在区块未加载，原料仍在机器容器内；此时退还网络会与机器内原料形成复制，
-                            // 仅解除任务对未加载设备的跟踪并告警，物品保留在目标机器中。
-                            logger.warning("Restored task " + rec.taskId
-                                    + " stopped tracking unloaded device at " + deviceLoc + " without refund");
-                            toRemove.add(deviceLoc);
-                        }
-                    }
-                    for (Location loc : toRemove) {
-                        step.removeRunningDevice(loc);
-                    }
+                    // 未加载区块中的在制设备必须保留跟踪：Slimefun 会在区块重载后恢复机器容器，
+                    // 届时任务才能继续收取产物；提前解除跟踪会永久吞掉在制原料。
                 }
 
                 AutoCraftingTask task = AutoCraftingTask.restore(

@@ -26,6 +26,7 @@ import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.core.items.MenuItems;
+import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
 import me.ddggdd135.slimeae.core.slimefun.CookingAllocator;
 import me.ddggdd135.slimeae.core.slimefun.MEInterface;
 import me.ddggdd135.slimeae.core.slimefun.MEPatternInterface;
@@ -54,10 +55,20 @@ public class MEPatternManagementTerminal extends METerminal {
      */
     private static final Map<Location, PatternListCache> PATTERN_LIST_CACHE = new ConcurrentHashMap<>();
 
+    /**
+     * 样板分发槽位缓存：参考 MEUnitStorage 的增量槽位思想，缓存每个样板接口各槽位的哈希与"是否空/占位"，
+     * 避免放置时重复执行昂贵的 SlimefunUtils.isItemSimilar 与 NBT 比较。
+     */
+    private static final Map<Location, HolderPatternSlots> HOLDER_SLOTS_CACHE = BoundedCache.create(4096);
+
     static {
         addCacheClearHook(loc -> {
-            if (loc == null) PATTERN_LIST_CACHE.clear();
-            else PATTERN_LIST_CACHE.remove(loc);
+            if (loc == null) {
+                PATTERN_LIST_CACHE.clear();
+                HOLDER_SLOTS_CACHE.clear();
+            } else {
+                PATTERN_LIST_CACHE.remove(loc);
+            }
         });
     }
 
@@ -289,7 +300,8 @@ public class MEPatternManagementTerminal extends METerminal {
             lore.add(ColorService.asLegacyString("&c该样板已废弃，无法用于自动合成"));
         }
         lore.add(ColorService.asLegacyString("&7样板位置: &f" + formatLocation(entry.holderLocation)));
-        lore.add(ColorService.asLegacyString("&e点击取出样板"));
+        lore.add(ColorService.asLegacyString("&e左键: 取出样板"));
+        lore.add(ColorService.asLegacyString("&e右键: 高亮该样板接口"));
         display.setLore(lore);
         return display;
     }
@@ -300,6 +312,11 @@ public class MEPatternManagementTerminal extends METerminal {
 
     private ChestMenu.MenuClickHandler handlePatternClick(PatternEntry entry, NetworkInfo info) {
         return (player, slot, itemStack, action) -> {
+            if (action.isRightClicked()) {
+                me.ddggdd135.slimeae.utils.ParticleGuide.show(player, entry.holderLocation);
+                return false;
+            }
+
             SlimefunBlockData blockData =
                     Slimefun.getDatabaseManager().getBlockDataController().getBlockData(entry.holderLocation);
             if (blockData == null) return false;
@@ -345,42 +362,33 @@ public class MEPatternManagementTerminal extends METerminal {
 
         for (Location holderLoc : info.getCraftingHolders()) {
             if (inputItem.getAmount() <= 0) break;
+            // 流程接口不接收样板管理器的分发（ME_INTERFACE 与 ME_PATTERN_INTERFACE 统一覆盖）
+            if (isAllocatorBoundInterface(holderLoc.getBlock())) continue;
             SlimefunBlockData blockData =
                     Slimefun.getDatabaseManager().getBlockDataController().getBlockData(holderLoc);
             if (blockData == null) continue;
             SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
-            int[] patternSlots;
-            if (sfItem instanceof MEPatternInterface mpi) {
-                patternSlots = mpi.getPatternSlots();
-            } else if (sfItem instanceof MEInterface mi) {
-                patternSlots = mi.getPatternSlots();
-            } else {
+            int[] patternSlots = patternSlotsOf(sfItem);
+            if (patternSlots == null || sfItem == null) continue;
+
+            HolderPatternSlots slots = HOLDER_SLOTS_CACHE.get(holderLoc);
+            if (slots == null) {
+                slots = new HolderPatternSlots(sfItem, patternSlots);
+                HOLDER_SLOTS_CACHE.put(holderLoc, slots);
+            }
+            if (!slots.sync(blockData)) {
+                HOLDER_SLOTS_CACHE.remove(holderLoc, slots);
                 continue;
             }
-            // 流程接口不接收样板管理器的分发（ME_INTERFACE 与 ME_PATTERN_INTERFACE 统一覆盖）
-            if (isAllocatorBoundInterface(holderLoc.getBlock())) continue;
-            BlockMenu holderMenu = blockData.getBlockMenu();
-            if (holderMenu == null) continue;
-            if (tryPlacePattern(holderMenu, patternSlots, inputItem)) {
-                info.setNeedsRecipeUpdate(true);
-                if (inputItem.getAmount() <= 0) break;
-            }
+            int freeIndex = slots.firstFreeIndex();
+            if (freeIndex < 0) continue;
+            ItemStack toPlace = inputItem.asOne();
+            slots.getMenu().replaceExistingItem(slots.getSlot(freeIndex), toPlace);
+            slots.markFilled(freeIndex, toPlace);
+            inputItem.subtract();
+            info.setNeedsRecipeUpdate(true);
         }
         if (inputItem.getAmount() != originalAmount) blockMenu.markDirty();
-    }
-
-    private boolean tryPlacePattern(BlockMenu holderMenu, int[] patternSlots, ItemStack pattern) {
-        for (int slot : patternSlots) {
-            ItemStack existing = holderMenu.getItemInSlot(slot);
-            if (existing != null
-                    && !existing.getType().isAir()
-                    && !SlimefunUtils.isItemSimilar(existing, MenuItems.PATTERN, true, false)) continue;
-            ItemStack toPlace = pattern.asOne();
-            holderMenu.replaceExistingItem(slot, toPlace);
-            pattern.subtract();
-            return true;
-        }
-        return false;
     }
 
     @Override
@@ -484,6 +492,91 @@ public class MEPatternManagementTerminal extends METerminal {
     @Override
     protected boolean pushInputToNetwork() {
         return false;
+    }
+
+    /**
+     * 单个样板接口的槽位状态缓存。未变化槽位只做一次廉价 hashCode 比较，
+     * 仅当槽位内容变化时才调用 SlimefunUtils.isItemSimilar 判定是否空/占位。
+     */
+    private static final class HolderPatternSlots {
+        private final SlimefunItem sfItem;
+        private final int[] patternSlots;
+        private final int[] slotHashes;
+        private final boolean[] free;
+        private BlockMenu menu;
+        private int freeCount;
+        private boolean initialized;
+
+        HolderPatternSlots(@Nonnull SlimefunItem sfItem, @Nonnull int[] patternSlots) {
+            this.sfItem = sfItem;
+            this.patternSlots = patternSlots;
+            this.slotHashes = new int[patternSlots.length];
+            this.free = new boolean[patternSlots.length];
+        }
+
+        /** @return 当前接口是否仍可分发（菜单与方块身份一致），否则返回 false。 */
+        boolean sync(@Nonnull SlimefunBlockData blockData) {
+            BlockMenu live = blockData.getBlockMenu();
+            if (live == null || SlimefunItem.getById(blockData.getSfId()) != sfItem) {
+                initialized = false;
+                return false;
+            }
+            if (live != menu) {
+                menu = live;
+                initialized = false;
+            }
+            if (!initialized) {
+                freeCount = 0;
+                for (int i = 0; i < patternSlots.length; i++) {
+                    ItemStack item = menu.getItemInSlot(patternSlots[i]);
+                    slotHashes[i] = item == null || item.getType().isAir() ? 0 : item.hashCode();
+                    free[i] = isFreeSlot(item);
+                    if (free[i]) freeCount++;
+                }
+                initialized = true;
+                return true;
+            }
+            for (int i = 0; i < patternSlots.length; i++) {
+                ItemStack item = menu.getItemInSlot(patternSlots[i]);
+                int hash = item == null || item.getType().isAir() ? 0 : item.hashCode();
+                if (hash == slotHashes[i]) continue;
+                slotHashes[i] = hash;
+                boolean nowFree = isFreeSlot(item);
+                if (nowFree != free[i]) {
+                    free[i] = nowFree;
+                    freeCount += nowFree ? 1 : -1;
+                }
+            }
+            return true;
+        }
+
+        /** @return 第一个空/占位槽在 patternSlots 中的下标，无空槽返回 -1。 */
+        int firstFreeIndex() {
+            if (freeCount <= 0) return -1;
+            for (int i = 0; i < free.length; i++) {
+                if (free[i]) return i;
+            }
+            return -1;
+        }
+
+        void markFilled(int index, @Nonnull ItemStack placed) {
+            free[index] = false;
+            freeCount--;
+            slotHashes[index] = placed.hashCode();
+        }
+
+        @Nonnull BlockMenu getMenu() {
+            return menu;
+        }
+
+        int getSlot(int index) {
+            return patternSlots[index];
+        }
+
+        private static boolean isFreeSlot(@Nullable ItemStack item) {
+            if (item == null || item.getType().isAir()) return true;
+            return SlimefunUtils.isItemSimilar(item, MenuItems.PATTERN, true, false);
+        }
     }
 
     private static class PatternEntry {

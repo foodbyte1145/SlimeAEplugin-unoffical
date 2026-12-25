@@ -12,7 +12,7 @@ import org.bukkit.inventory.ItemStack;
 
 public class SlimeAEItemGroups {
     public static final ItemStack MAIN_ITEM_GROUP_ICON =
-            new AdvancedCustomItemStack(Material.BLACK_STAINED_GLASS, "<#00ff7f>应用能源2");
+            new AdvancedCustomItemStack(Material.BLACK_STAINED_GLASS, "<#00ff7f>应用能源2 - PLUS");
     public static final ItemStack INFO_ICON = new AdvancedCustomItemStack(Material.BOOK, "&eSlimeAE信息");
     public static final ItemStack CABLE_ICON =
             new AdvancedCustomItemStack(SlimefunItems.ENERGY_CONNECTOR, "<#f3d9df>线缆");

@@ -263,8 +263,17 @@ public class NetworkData {
                     ItemStack itemStack = blockMenu.getItemInSlot(slots[state.slotIndex++]);
                     if (MEItemStorageCell.isStorageCell(itemStack)
                             && MEItemStorageCell.isCurrentServer(itemStack)) {
+                        if (!MEItemStorageCell.preloadStorage(itemStack)) {
+                            // 冷加载失败时禁止发布残缺快照，下一 tick 自动重试。
+                            info.setNeedsStorageUpdate(true);
+                            return false;
+                        }
                         MEStorageCellCache result = MEItemStorageCell.getStorageFast(itemStack);
-                        if (result != null) state.storageNoNetworks.addStorage(result);
+                        if (result == null) {
+                            info.setNeedsStorageUpdate(true);
+                            return false;
+                        }
+                        state.storageNoNetworks.addStorage(result);
                     }
                     if (System.nanoTime() >= deadline) return false;
                 }

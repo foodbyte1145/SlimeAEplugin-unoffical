@@ -110,6 +110,7 @@ public class MECellWorkbench extends SlimefunItem implements InventoryBlock {
         if (itemStack != null) ItemUtils.setSettingItem(menu.getInventory(), getStorageCellSlot(), itemStack);
 
         menu.addMenuClickHandler(getStorageCellSlot(), onStorageCellSlotClick(menu, block));
+        menu.addMenuOpeningHandler(player -> updateGUI(block));
 
         updateGUI(block);
     }
@@ -189,7 +190,18 @@ public class MECellWorkbench extends SlimefunItem implements InventoryBlock {
         menu.addMenuClickHandler(getFuzzySlot(), ChestMenuUtils.getEmptyClickHandler());
 
         ItemStack itemStack = menu.getItemInSlot(getStorageCellSlot());
-        if (SlimefunUtils.isItemSimilar(itemStack, MenuItems.STORAGE_CELL, true, false)) return;
+        if (!MEItemStorageCell.isStorageCell(itemStack) || !MEItemStorageCell.isCurrentServer(itemStack)) return;
+
+        // 冷加载期间保留实物，禁用过滤按钮。回调只刷新仍打开、仍展示同一元件的工作台。
+        if (!MEItemStorageCell.preloadStorage(itemStack)) {
+            ItemStack expected = itemStack.clone();
+            MEItemStorageCell.whenStorageReady(itemStack, () -> {
+                if (StorageCacheUtils.getMenu(block.getLocation()) != menu || !menu.hasViewer()) return;
+                ItemStack current = menu.getItemInSlot(getStorageCellSlot());
+                if (expected.isSimilar(current)) updateGUI(block);
+            });
+            return;
+        }
 
         MEStorageCellCache cache = MEItemStorageCell.getStorage(itemStack);
         if (cache == null) return;

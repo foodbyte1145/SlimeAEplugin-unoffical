@@ -8,9 +8,6 @@ import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.core.handlers.BlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.implementation.handlers.SimpleBlockBreakHandler;
-import io.github.thebusybiscuit.slimefun4.libraries.dough.inventory.InvUtils;
-import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
-import java.util.stream.IntStream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import javax.annotation.OverridingMethodsMustInvokeSuper;
@@ -114,40 +111,22 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
                 CraftingRecipe recipe = matchRecipe(blockMenu);
                 ItemStack matched = recipeOutput(recipe);
                 if (matched == null || matched.getType().isAir()) return false;
-                if (cursor.getType().isAir() || SlimefunUtils.isItemSimilar(matched, cursor, true, false)) {
-                    if (inventoryClickEvent.isShiftClick()) {
-                        Inventory playerInventory = player.getInventory();
-                        int count = 0;
-                        while (matched != null
-                                && !matched.getType().isAir()
-                                && InvUtils.fits(
-                                        playerInventory,
-                                        matched,
-                                        IntStream.range(0, playerInventory.getSize())
-                                                .toArray())
-                                && count < 64) {
-                            doCraft(blockMenu, info, recipe);
-                            playerInventory.addItem(matched);
-                            // 消耗后只需对当前配方做轻量校验；输入矩阵确实变化时才重新全量匹配
-                            if (!ItemUtils.matchesAll(readCraftInputs(blockMenu), recipe.getInput(), true)) {
-                                recipe = matchRecipe(blockMenu);
-                                matched = recipeOutput(recipe);
-                            }
-                            count++;
-                        }
-                        updateCraftingGui(blockMenu, matched);
-                    } else if (inventoryClickEvent.isLeftClick()
-                            && cursor.getAmount() + matched.getAmount() <= matched.getMaxStackSize()) {
-                        if (cursor.getType().isAir()
-                                || (SlimefunUtils.isItemSimilar(matched, cursor, true, false)
-                                        && cursor.getAmount() + matched.getAmount() <= cursor.getMaxStackSize())) {
-                            ItemStack newCursor = matched.clone();
-                            newCursor.add(cursor.getAmount());
-                            player.setItemOnCursor(newCursor);
-                            doCraft(blockMenu, info, recipe);
-                            updateCraftingGui(blockMenu, matched);
+                if (inventoryClickEvent.isShiftClick()) {
+                    Inventory playerInventory = player.getInventory();
+                    // 每轮独立交付，只有完整放入玩家主背包才消耗本轮材料。
+                    for (int count = 0; count < 64 && matched != null; count++) {
+                        if (!TerminalTransfer.tryInsert(playerInventory, matched)) break;
+                        doCraft(blockMenu, info, recipe);
+                        if (!ItemUtils.matchesAll(readCraftInputs(blockMenu), recipe.getInput(), true)) {
+                            recipe = matchRecipe(blockMenu);
+                            matched = recipeOutput(recipe);
                         }
                     }
+                    updateCraftingGui(blockMenu, matched);
+                } else if (inventoryClickEvent.isLeftClick() && TerminalTransfer.canMerge(cursor, matched)) {
+                    player.setItemOnCursor(TerminalTransfer.merged(cursor, matched));
+                    doCraft(blockMenu, info, recipe);
+                    updateCraftingGui(blockMenu);
                 }
                 return false;
             }
@@ -219,6 +198,8 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
         IStorage networkStorage = info.getStorage();
         ItemStack[] input = recipe.getInput();
         int[] craftSlots = getCraftSlots();
+        // 先结算本轮全部输入，再接触外部存储，避免补料中断令已交付的产物只扣掉部分材料。
+        int refillMask = 0;
         for (int i = 0; i < craftSlots.length; i++) {
             ItemStack itemStack = blockMenu.getItemInSlot(craftSlots[i]);
             if (itemStack == null || itemStack.getType().isAir()) continue;
@@ -229,14 +210,26 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
             ItemStack needed = input[i];
             if (needed == null || needed.getType().isAir()) continue;
             itemStack.setAmount(itemStack.getAmount() - needed.getAmount());
-            if (itemStack.getAmount() == 0) {
-                ItemStack[] gotten = networkStorage
-                        .takeItem(new ItemRequest(new ItemKey(needed), needed.getAmount()))
-                        .toItemStacks();
-                if (gotten.length != 0) itemStack.setAmount(gotten[0].getAmount());
-            }
+            if (itemStack.getAmount() == 0) refillMask |= 1 << i;
         }
         blockMenu.markDirty();
+        for (int i = 0; i < craftSlots.length; i++) {
+            if ((refillMask & (1 << i)) == 0) continue;
+            ItemStack needed = input[i];
+            ItemStack[] gotten = networkStorage
+                    .takeItem(new ItemRequest(new ItemKey(needed), needed.getAmount()))
+                    .toItemStacks();
+            if (gotten.length == 0) continue;
+            // 将实取物品放回空槽，不复用已耗尽物品的旧元数据。
+            if (gotten.length == 1 && needed.isSimilar(gotten[0])) {
+                blockMenu.replaceExistingItem(craftSlots[i], gotten[0]);
+            } else {
+                networkStorage.pushItem(gotten);
+                for (ItemStack stack : gotten) {
+                    if (stack.getAmount() > 0) info.getTempStorage().addItem(new ItemStack[] {stack}, true);
+                }
+            }
+        }
     }
 
     @Nullable public ItemStack matchItem(@Nonnull Block block) {
@@ -273,6 +266,7 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
 
             @Override
             public void onBlockBreak(@Nonnull Block b) {
+                clearSortedItemsCache(b.getLocation());
                 BlockMenu blockMenu = StorageCacheUtils.getMenu(b.getLocation());
 
                 if (blockMenu != null) {

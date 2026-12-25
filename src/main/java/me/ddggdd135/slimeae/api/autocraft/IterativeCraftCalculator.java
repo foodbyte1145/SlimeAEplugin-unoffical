@@ -20,7 +20,7 @@ public class IterativeCraftCalculator {
         FAILED
     }
 
-    private final NetworkInfo info;
+    private final NetworkInfo.PlanningSnapshot plan;
     private final CraftingRecipe rootRecipe;
     private final long rootCount;
     private final ItemStorage storage;
@@ -36,7 +36,13 @@ public class IterativeCraftCalculator {
 
     public IterativeCraftCalculator(
             @Nonnull NetworkInfo info, @Nonnull CraftingRecipe recipe, long count, @Nonnull ItemStorage storage) {
-        this.info = info;
+        this(info.getPlanningSnapshot(), recipe, count, storage);
+    }
+
+    IterativeCraftCalculator(
+            @Nonnull NetworkInfo.PlanningSnapshot plan, @Nonnull CraftingRecipe recipe, long count,
+            @Nonnull ItemStorage storage) {
+        this.plan = plan;
         this.rootRecipe = recipe;
         this.rootCount = count;
         this.storage = storage;
@@ -114,7 +120,7 @@ public class IterativeCraftCalculator {
                 throw new IllegalStateException("Circular dependency detected");
             }
 
-            if (!info.getRecipes().contains(frame.recipe)) {
+            if (!plan.recipes().contains(frame.recipe)) {
                 craftingPath.remove(frame.recipe);
                 ItemStorage missing = new ItemStorage();
                 ItemHashMap<Long> in = frame.recipe.getInputAmounts();
@@ -192,7 +198,7 @@ public class IterativeCraftCalculator {
                     storage.takeItem(new ItemRequest(key, amount));
                 }
 
-                CraftingRecipe childRecipe = info.getRecipeFor(key.getItemStack());
+                CraftingRecipe childRecipe = plan.byOutput().get(key);
                 if (childRecipe == null) {
                     frame.missing.addItem(new ItemKey(key.getItemStack()), remainingNeed);
                     frame.keyIndex++;

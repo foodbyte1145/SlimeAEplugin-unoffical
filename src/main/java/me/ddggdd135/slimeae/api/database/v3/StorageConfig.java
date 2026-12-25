@@ -33,6 +33,10 @@ public class StorageConfig {
 
     public StorageConfig(ConfigurationSection config) {
         ConfigurationSection storage = config.getConfigurationSection("storage");
+        int period = config.contains("auto-save-period", true)
+                ? config.getInt("auto-save-period", 300)
+                : config.getInt("storage.auto-save-period", 300);
+        autoSavePeriod = period > 0 && period <= Integer.MAX_VALUE / 20 ? period : 300;
         if (storage == null) {
             backend = "sqlite";
             independentPool = false;
@@ -53,7 +57,6 @@ public class StorageConfig {
             journalFlushBatchSize = 2000;
             checkpointInterval = 60;
             checkpointThreshold = 5000;
-            autoSavePeriod = 10;
             flushOnCellUnload = false;
             startupVerifyLevel = 1;
             backupEnabled = true;
@@ -85,10 +88,10 @@ public class StorageConfig {
         archiveEnabled = arc != null && arc.getBoolean("enabled", true);
         archiveRetentionDays = arc != null ? arc.getInt("retention-days", 7) : 7;
         archiveMaxRows = arc != null ? arc.getInt("max-rows", 2000000) : 2000000;
-        journalFlushBatchSize = storage.getInt("journal-flush-batch-size", 2000);
+        int batch = storage.getInt("journal-flush-batch-size", 2000);
+        journalFlushBatchSize = batch > 0 ? batch : 2000;
         checkpointInterval = storage.getInt("checkpoint-interval", 60);
         checkpointThreshold = storage.getInt("checkpoint-threshold", 5000);
-        autoSavePeriod = storage.getInt("auto-save-period", 10);
         flushOnCellUnload = storage.getBoolean("flush-on-cell-unload", false);
         startupVerifyLevel = storage.getInt("startup-verify-level", 1);
         ConfigurationSection bk = storage.getConfigurationSection("backup");

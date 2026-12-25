@@ -2,15 +2,12 @@ package me.ddggdd135.slimeae.core.slimefun;
 
 import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
-import io.github.sefiraat.networks.network.stackcaches.QuantumCache;
-import io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage;
 import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.core.handlers.BlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.implementation.handlers.SimpleBlockBreakHandler;
-import io.github.thebusybiscuit.slimefun4.libraries.dough.inventory.InvUtils;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.Map;
 import javax.annotation.Nonnull;
@@ -27,10 +24,7 @@ import me.ddggdd135.slimeae.api.items.ItemRequest;
 import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
-import me.ddggdd135.slimeae.core.items.SlimeAEItems;
 import me.ddggdd135.slimeae.utils.ItemUtils;
-import me.ddggdd135.slimeae.utils.QuantumCacheUtils;
-import me.ddggdd135.slimeae.utils.QuantumUtils;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenuPreset;
 import org.bukkit.block.Block;
@@ -55,6 +49,9 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
         boolean changed = false;
 
         IStorage networkStorage = info.getStorage();
+        // 只有已加载的联动才可进入引用 Networks 类型的类，普通元件无需该依赖。
+        boolean quantumEnabled = SlimeAEPlugin.getNetworksIntegration().isLoaded()
+                || SlimeAEPlugin.getNetworksExpansionIntegration().isLoaded();
         ItemStack setting = blockMenu.getItemInSlot(getSettingSlot());
         if (setting == null || setting.getType().isAir()) return;
         if (SlimefunUtils.isItemSimilar(setting, MenuItems.INPUT_MODE, true, false)) {
@@ -90,43 +87,14 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
                     changed = true;
                 }
 
-                if (itemStack != null
-                        && !itemStack.getType().isAir()
-                        && itemStack.getAmount() == 1
-                        && ItemUtils.getSlimefunItemFast(itemStack, NetworkQuantumStorage.class) != null) {
-                    QuantumCache quantumCache = QuantumUtils.getQuantumCache(itemStack);
-
-                    if (quantumCache == null) {
-                        if (changed) blockMenu.markDirty();
-                        return;
-                    }
-                    if (quantumCache.getItemStack() == null) {
-                        if (changed) blockMenu.markDirty();
-                        return;
-                    }
-
-                    if (quantumCache.getItemStack() == null || quantumCache.getAmount() <= 0) {
+                if (quantumEnabled && QuantumPortTransfer.accepts(itemStack)) {
+                    if (QuantumPortTransfer.transfer(itemStack, networkStorage, true)) {
                         blockMenu.replaceExistingItem(slot, null);
                         pushToOutputOrRestore(blockMenu, slot, itemStack);
+                        blockMenu.markDirty();
                         return;
                     }
-
-                    ItemHashMap<Long> tmp = new ItemHashMap<>();
-                    long amount = Math.max(1L, QuantumCacheUtils.getLimit(quantumCache) / 100L);
-                    long current = quantumCache.getAmount();
-
-                    long toTake = Math.min(amount, current);
-                    current -= toTake;
-
-                    ItemKey itemKey = new ItemKey(quantumCache.getItemStack());
-                    tmp.putKey(itemKey, toTake);
-                    networkStorage.pushItem(tmp);
-                    ItemUtils.trim(tmp);
-
-                    current += tmp.getOrDefault(itemKey, 0L);
-                    QuantumCacheUtils.setAmount(quantumCache, current);
-                    QuantumUtils.setQuantumCache(itemStack, quantumCache);
-                    if (toTake > 0) changed = true;
+                    changed = true;
                 }
             }
 
@@ -167,42 +135,14 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
                 changed = true;
             }
 
-            if (itemStack != null
-                    && !itemStack.getType().isAir()
-                    && itemStack.getAmount() == 1
-                    && ItemUtils.getSlimefunItemFast(itemStack, NetworkQuantumStorage.class) != null) {
-                QuantumCache quantumCache = QuantumUtils.getQuantumCache(itemStack);
-
-                if (quantumCache == null) {
-                    if (changed) blockMenu.markDirty();
-                    return;
-                }
-                if (quantumCache.getItemStack() == null) {
-                    if (changed) blockMenu.markDirty();
-                    return;
-                }
-
-                if (quantumCache.getItemStack() == null || quantumCache.getAmount() >= QuantumCacheUtils.getLimit(quantumCache)) {
+            if (quantumEnabled && QuantumPortTransfer.accepts(itemStack)) {
+                if (QuantumPortTransfer.transfer(itemStack, networkStorage, false)) {
                     blockMenu.replaceExistingItem(slot, null);
                     pushToOutputOrRestore(blockMenu, slot, itemStack);
+                    blockMenu.markDirty();
                     return;
                 }
-
-                ItemKey itemKey = new ItemKey(quantumCache.getItemStack());
-
-                long limit = QuantumCacheUtils.getLimit(quantumCache);
-                long amount = Math.max(1L, limit / 100L);
-                long current = quantumCache.getAmount();
-
-                long toTake = Math.min(Math.max(0L, limit - current), amount);
-                ItemHashMap<Long> tmp = networkStorage
-                        .takeItem(new ItemRequest(itemKey, toTake))
-                        .getStorageUnsafe();
-
-                current += tmp.getOrDefault(itemKey, 0L);
-                QuantumCacheUtils.setAmount(quantumCache, current);
-                QuantumUtils.setQuantumCache(itemStack, quantumCache);
-                if (toTake > 0) changed = true;
+                changed = true;
             }
         }
         if (changed) blockMenu.markDirty();

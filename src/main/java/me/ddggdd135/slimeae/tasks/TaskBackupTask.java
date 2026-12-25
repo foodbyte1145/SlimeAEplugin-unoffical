@@ -16,7 +16,8 @@ public class TaskBackupTask implements Runnable {
         if (seconds <= 0) return;
         this.tickRate = seconds * 20;
         BukkitScheduler scheduler = plugin.getServer().getScheduler();
-        scheduler.runTaskTimerAsynchronously(plugin, this, tickRate, tickRate);
+        // 只在主线程采集 Bukkit 对象；写入交给与挂起、删除共用的后台顺序队列。
+        scheduler.runTaskTimer(plugin, this, tickRate, tickRate);
     }
 
     @Override

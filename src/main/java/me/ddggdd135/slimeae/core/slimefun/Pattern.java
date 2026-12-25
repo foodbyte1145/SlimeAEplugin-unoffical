@@ -7,7 +7,6 @@ import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.utils.ColorService;
@@ -27,11 +26,10 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
 public class Pattern extends SlimefunItem {
-    private static final Map<UUID, CraftingRecipe> cache = new HashMap<>();
+    // 配方和解析失败记录共用上限。淘汰后仍可从样板本身的 NBT 重新解析。
+    private static final Map<UUID, CraftingRecipe> cache = BoundedCache.create(8192);
     /** 服务器完全加载后为 true：此后才允许把解析失败的样板标记为废弃，并尝试复活历史废弃样板。 */
     private static volatile boolean recipeResolutionReady = false;
-    /** 本次会话已尝试复活过的样板 uuid（每次重启清空，避免同一会话内反复重试）。 */
-    private static final Set<UUID> retriedThisSession = Collections.newSetFromMap(new ConcurrentHashMap<>());
     public static final String UUID_KEY = "uuid";
     public static final String RECIPE_KEY = "recipe";
     public static final String DEPRECATED_KEY = "deprecated";
@@ -61,11 +59,8 @@ public class Pattern extends SlimefunItem {
             return x.hasTag(DEPRECATED_KEY, NBTType.NBTTagByte);
         });
         if (deprecated) {
-            // 废弃样板保留配方数据：服务器完全加载后（附属物品/配方表就绪）每次重启尝试复活一次。
-            boolean canRetry = recipeResolutionReady
-                    && uuid != null
-                    && retriedThisSession.add(uuid)
-                    && hasRecipeData(itemStack);
+            // 重试失败的 UUID 会缓存空值，只有淘汰或重启后才再次尝试。
+            boolean canRetry = recipeResolutionReady && uuid != null && hasRecipeData(itemStack);
             if (!canRetry) {
                 return null;
             }
@@ -185,10 +180,10 @@ public class Pattern extends SlimefunItem {
         }
     }
 
-    /** 新会话开始（启动/重载）时重置：禁止标记废弃，清空本会话重试记录。 */
+    /** 新会话开始或卸载时丢弃旧注册表对象及解析失败记录。 */
     public static void resetResolutionReady() {
         recipeResolutionReady = false;
-        retriedThisSession.clear();
+        cache.clear();
     }
 
     /** 样板是否带有废弃标记。 */

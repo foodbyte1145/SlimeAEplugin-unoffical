@@ -1,6 +1,5 @@
 package me.ddggdd135.slimeae.core.items;
 
-import io.github.sefiraat.networks.slimefun.NetworkSlimefunItems;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
@@ -759,6 +758,44 @@ public class SlimeAEItems {
                     "",
                     "&c&o&8\u21E8 &e\u26A1 &70 / 8000 J"));
 
+    /** 量子端口配方需要交换机。未启用拓展时，JVM 无需解析这两个设备的外部类。 */
+    private static final class NetworksItems {
+        static void register(SlimeAEPlugin plugin) {
+            new NetworksExpansionSwitch(
+                            SlimeAEItemGroups.MACHINE,
+                            NETWORKS_EXPANSION_SWITCH,
+                            RecipeType.ENHANCED_CRAFTING_TABLE,
+                            new ItemStack[] {
+                                new ItemStack(Material.IRON_INGOT),
+                                new ItemStack(Material.GLASS),
+                                new ItemStack(Material.IRON_INGOT),
+                                ME_INTERFACE,
+                                io.github.sefiraat.networks.slimefun.NetworkSlimefunItems.NETWORK_CONTROLLER.getItem(),
+                                ME_INTERFACE,
+                                new ItemStack(Material.IRON_INGOT),
+                                new ItemStack(Material.GLASS),
+                                new ItemStack(Material.IRON_INGOT)
+                            })
+                    .register(plugin);
+            new QuantumIOPort(
+                            SlimeAEItemGroups.MACHINE,
+                            QUANTUM_IO_PORT,
+                            RecipeType.ENHANCED_CRAFTING_TABLE,
+                            new ItemStack[] {
+                                null,
+                                null,
+                                null,
+                                ME_DRIVE,
+                                NETWORKS_EXPANSION_SWITCH,
+                                io.github.sefiraat.networks.slimefun.NetworksSlimefunItemStacks.NETWORK_MONITOR,
+                                null,
+                                null,
+                                null
+                            })
+                    .register(plugin);
+        }
+    }
+
     public static void onSetup(SlimeAEPlugin plugin) {
         // Infos
 
@@ -867,22 +904,6 @@ public class SlimeAEItems {
                     LOGIC_PROCESSOR,
                     new ItemStack(Material.IRON_INGOT)
                 })
-                .register(plugin);
-        new QuantumIOPort(
-                        SlimeAEItemGroups.MACHINE,
-                        QUANTUM_IO_PORT,
-                        RecipeType.ENHANCED_CRAFTING_TABLE,
-                        new ItemStack[] {
-                            null,
-                            null,
-                            null,
-                            ME_DRIVE,
-                            NETWORKS_EXPANSION_SWITCH,
-                            io.github.sefiraat.networks.slimefun.NetworksSlimefunItemStacks.NETWORK_MONITOR,
-                            null,
-                            null,
-                            null
-                        })
                 .register(plugin);
         new MolecularAssembler(
                         SlimeAEItemGroups.MACHINE,
@@ -1395,23 +1416,9 @@ public class SlimeAEItems {
                             new ItemStack(Material.LAPIS_LAZULI)
                         })
                 .register(plugin);
-        if (SlimeAEPlugin.getNetworksExpansionIntegration().isLoaded())
-            new NetworksExpansionSwitch(
-                            SlimeAEItemGroups.MACHINE,
-                            NETWORKS_EXPANSION_SWITCH,
-                            RecipeType.ENHANCED_CRAFTING_TABLE,
-                            new ItemStack[] {
-                                new ItemStack(Material.IRON_INGOT),
-                                new ItemStack(Material.GLASS),
-                                new ItemStack(Material.IRON_INGOT),
-                                ME_INTERFACE,
-                                NetworkSlimefunItems.NETWORK_CONTROLLER.getItem(),
-                                ME_INTERFACE,
-                                new ItemStack(Material.IRON_INGOT),
-                                new ItemStack(Material.GLASS),
-                                new ItemStack(Material.IRON_INGOT)
-                            })
-                    .register(plugin);
+        if (SlimeAEPlugin.getNetworksExpansionIntegration().isLoaded()) {
+            NetworksItems.register(plugin);
+        }
         new PatternWorkbench(
                         SlimeAEItemGroups.MACHINE,
                         PATTERN_WORKBENCH,

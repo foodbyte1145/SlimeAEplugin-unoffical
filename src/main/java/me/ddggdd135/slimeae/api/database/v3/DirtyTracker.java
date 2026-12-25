@@ -48,6 +48,7 @@ public class DirtyTracker {
     public List<JournalRow> drainPhase1() {
         flushLock.lock();
         try {
+            if (pendingFlush != null) throw new IllegalStateException("Journal flush already in progress");
             ConcurrentHashMap<UUID, ConcurrentHashMap<Long, DirtyEntry>> dirtyMap =
                     dirtyMapRef.getAndSet(new ConcurrentHashMap<>());
             if (dirtyMap.isEmpty()) return Collections.emptyList();
@@ -79,6 +80,8 @@ public class DirtyTracker {
                 UUID cellUUID = cellEntry.getKey();
                 ConcurrentHashMap<Long, DirtyEntry> cellMap =
                         dirtyMapRef.get().computeIfAbsent(cellUUID, k -> new ConcurrentHashMap<>());
+                // 写入期间的新清盘已取代整个旧快照。没有新清盘时保留清盘后的新值。
+                if (cellMap.containsKey(-1L)) continue;
                 for (var itemEntry : cellEntry.getValue().entrySet()) {
                     cellMap.merge(itemEntry.getKey(), itemEntry.getValue(), DirtyTracker::newerEntry);
                 }
@@ -90,15 +93,18 @@ public class DirtyTracker {
     }
 
     public boolean hasPendingChanges(UUID cellUUID) {
-        return dirtyMapRef.get().containsKey(cellUUID);
+        var inFlight = pendingFlush;
+        return dirtyMapRef.get().containsKey(cellUUID) || (inFlight != null && inFlight.containsKey(cellUUID));
     }
 
     public List<JournalRow> drainCell(UUID cellUUID) {
         flushLock.lock();
         try {
+            if (pendingFlush != null) throw new IllegalStateException("Journal flush already in progress");
             ConcurrentHashMap<Long, DirtyEntry> cellMap = dirtyMapRef.get().remove(cellUUID);
             if (cellMap == null) return Collections.emptyList();
-            return toJournalRows(Map.of(cellUUID, new HashMap<>(cellMap)));
+            pendingFlush = Map.of(cellUUID, new HashMap<>(cellMap));
+            return toJournalRows(pendingFlush);
         } finally {
             flushLock.unlock();
         }
@@ -114,7 +120,14 @@ public class DirtyTracker {
         List<JournalRow> rows = new ArrayList<>();
         for (var cellEntry : data.entrySet()) {
             String cellUuid = cellEntry.getKey().toString();
+            // HashMap 无迭代顺序保证，整盘删除必须在同一批重新写入的所有条目之前。
+            DirtyEntry deleted = cellEntry.getValue().get(-1L);
+            if (deleted != null) {
+                rows.add(new JournalRow(cellUuid, 'D', null, null,
+                        CRC32Utils.computeJournal(cellUuid, 'D', null, null), deleted.timestamp()));
+            }
             for (var itemEntry : cellEntry.getValue().entrySet()) {
+                if (itemEntry.getKey() == -1L) continue;
                 DirtyEntry de = itemEntry.getValue();
                 Long tplId = itemEntry.getKey() == -1L ? null : itemEntry.getKey();
                 Long newAmount = (de.op() == 'D' || de.op() == 'R') ? null : de.newAmount();

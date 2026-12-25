@@ -18,6 +18,7 @@ import me.ddggdd135.slimeae.api.interfaces.IBlockData;
 import me.ddggdd135.slimeae.api.interfaces.IBlockDataAdapter;
 import me.ddggdd135.slimeae.api.interfaces.IDataBlock;
 import me.ddggdd135.slimeae.api.interfaces.IInventoryBlockData;
+import me.ddggdd135.slimeae.api.interfaces.ISettingSlotHolder;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import org.bukkit.block.Block;
@@ -53,6 +54,10 @@ public class MemoryCard extends SlimefunItem {
                     return;
                 }
                 ReadWriteNBT nbt = adapter.serialize(blockData);
+                if (nbt.getKeys().isEmpty()) {
+                    e.getPlayer().sendMessage(ColorService.component("&e方块设置为空，已保留记忆卡原有数据"));
+                    return;
+                }
                 NBT.modify(e.getItem(), x -> {
                     ReadWriteNBT data = x.getOrCreateCompound(DATA_KEY);
                     data.clearNBT();
@@ -70,15 +75,26 @@ public class MemoryCard extends SlimefunItem {
                         return;
                     }
 
+                    // 旧版接口卡误写 me_export_bus 且没有 items，无法恢复时保留目标机器的设置。
+                    if (nbt.getKeys().isEmpty()) {
+                        e.getPlayer().sendMessage(ColorService.component("&e记忆卡内没有可恢复的设置，请重新复制"));
+                        return;
+                    }
                     IBlockData data = adapter.deserialize(nbt);
-
-                    if (!iDataBlock.canApplyData(block.getLocation(), data)) {
+                    String savedKey = x.getString(NAMESPACEDKEY_KEY);
+                    if (!data.getNamespacedKey().asString().equals(savedKey)
+                            || !iDataBlock.canApplyData(block.getLocation(), data)) {
                         e.getPlayer().sendMessage(ColorService.component("&e无法应用数据"));
                         return;
                     }
 
                     if (data instanceof IInventoryBlockData iInventoryBlockData) {
                         ItemStack[] itemStacks = iInventoryBlockData.getItemStacks();
+                        if (iDataBlock instanceof ISettingSlotHolder holder
+                                && itemStacks.length != holder.getSettingSlots().length) {
+                            e.getPlayer().sendMessage(ColorService.component("&e记忆卡设置槽数量不匹配，请重新复制"));
+                            return;
+                        }
                         if (iInventoryBlockData.needItems()) {
                             if (!ItemUtils.contains(
                                     e.getPlayer().getInventory(),
@@ -96,6 +112,7 @@ public class MemoryCard extends SlimefunItem {
                     }
 
                     iDataBlock.applyData(block.getLocation(), data);
+                    ISettingSlotHolder.invalidateCache(block.getLocation());
 
                     e.getPlayer().sendMessage(ColorService.component("&e成功应用了方块设置"));
                 });

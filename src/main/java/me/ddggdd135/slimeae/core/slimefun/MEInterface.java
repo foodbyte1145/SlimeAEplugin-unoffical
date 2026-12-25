@@ -23,7 +23,6 @@ import me.ddggdd135.slimeae.libs.gugulib.api.interfaces.InventoryBlock;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
-import me.ddggdd135.slimeae.api.blockdata.MEExportBusData;
 import me.ddggdd135.slimeae.api.blockdata.MEInterfaceData;
 import me.ddggdd135.slimeae.api.blockdata.MEInterfaceDataAdapter;
 import me.ddggdd135.slimeae.api.interfaces.*;
@@ -64,66 +63,65 @@ public class MEInterface extends TickingBlock
         if (info == null) return;
 
         IStorage networkStorage = info.getStorage();
-        if (!ISettingSlotHolder.cache.containsKey(block.getLocation()))
-            ISettingSlotHolder.updateCache(block, this, StorageCacheUtils.getBlock(block.getLocation()));
+        if (!ISettingSlotHolder.cache.containsKey(block.getLocation())) {
+            ISettingSlotHolder.updateCache(block, this, data);
+        }
         List<Pair<ItemKey, Integer>> settings = ISettingSlotHolder.getCache(block.getLocation());
+        int[] slots = getItemSlots();
+        if (settings == null || settings.size() != slots.length) return;
         boolean mutated = false;
-        for (int i = 0; i < getItemSlots().length; i++) {
-            int slot = getItemSlots()[i];
+        for (int i = 0; i < slots.length; i++) {
+            int slot = slots[i];
 
             Pair<ItemKey, Integer> setting = settings.get(i);
             ItemStack itemStack = blockMenu.getItemInSlot(slot);
 
-            if (setting == null) {
-                if (itemStack != null && !itemStack.getType().isAir()) {
-                    networkStorage.pushItem(itemStack);
+            // 空槽从零补货；错物只有完整退回后才能被新物品替换，比较时保留全部元数据。
+            int amount = matchingAmount(setting == null ? null : setting.getFirstValue().getItemStack(), itemStack);
+            if (amount < 0) {
+                int before = itemStack.getAmount();
+                networkStorage.pushItem(itemStack);
+                mutated |= itemStack.getAmount() != before;
+                if (itemStack.getAmount() > 0) continue;
+                amount = 0;
+            }
+            if (setting == null) continue;
+            ItemKey key = setting.getFirstValue();
+            int target = Math.min(setting.getSecondValue(), key.getItemStack().getMaxStackSize());
+            if (amount == target) continue;
+            if (amount > target) {
+                ItemStack excess = itemStack.asQuantity(amount - target);
+                networkStorage.pushItem(excess);
+                int remaining = target + excess.getAmount();
+                if (amount != remaining) {
+                    itemStack.setAmount(remaining);
                     mutated = true;
                 }
                 continue;
             }
 
-            ItemStack settingItemStack = setting.getFirstValue().getItemStack();
-
-            if (!SlimefunUtils.isItemSimilar(settingItemStack, itemStack, true, false)) {
-                if (itemStack != null && !itemStack.getType().isAir()) {
-                    networkStorage.pushItem(itemStack);
-                    mutated = true;
+            // 先确认实取数量，再替换原槽。库存不足时保留原有物品。
+            ItemStack[] received = networkStorage.takeItem(new ItemRequest(key, target - amount)).toItemStacks();
+            for (ItemStack stack : received) {
+                if (!key.matches(stack) || stack.getAmount() > target - amount) {
+                    networkStorage.pushItem(stack);
+                    if (stack.getAmount() > 0) info.getTempStorage().addItem(new ItemStack[] {stack}, true);
+                    continue;
                 }
-                continue;
-            }
-
-            int amount = 0;
-            if (itemStack != null && !itemStack.getType().isAir()) amount = itemStack.getAmount();
-            if (amount == setting.getSecondValue()) continue;
-            if (amount > setting.getSecondValue()) {
-                ItemStack toPush = itemStack.clone();
-                toPush.setAmount(amount - setting.getSecondValue());
-                networkStorage.pushItem(toPush);
-                itemStack.setAmount(setting.getSecondValue() + toPush.getAmount());
+                amount += stack.getAmount();
+                blockMenu.replaceExistingItem(slot, stack.asQuantity(amount));
                 mutated = true;
-                continue;
-            }
-
-            ItemStack newItemStack = null;
-            if (itemStack != null && !itemStack.getType().isAir()) {
-                newItemStack = itemStack.clone();
-                itemStack.setAmount(0);
-            }
-            ItemStack[] received = networkStorage
-                    .takeItem(new ItemRequest(setting.getFirstValue(), setting.getSecondValue() - amount))
-                    .toItemStacks();
-            if (received.length != 0) {
-                if (newItemStack != null && !newItemStack.getType().isAir()) {
-                    newItemStack.setAmount(amount + received[0].getAmount());
-                    blockMenu.replaceExistingItem(slot, newItemStack);
-                } else blockMenu.replaceExistingItem(slot, received[0]);
-            } else if (newItemStack != null) {
-                itemStack.setAmount(newItemStack.getAmount());
             }
         }
 
         if (mutated) blockMenu.markDirty();
         tickCards(block, item, data);
+    }
+
+    /** 负值表示实槽有异物，需要先退回网络。 */
+    static int matchingAmount(ItemStack template, ItemStack current) {
+        if (current == null || current.getType().isAir() || current.getAmount() <= 0) return 0;
+        return template != null && template.isSimilar(current) ? current.getAmount() : -1;
     }
 
     public MEInterface(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {
@@ -141,12 +139,11 @@ public class MEInterface extends TickingBlock
 
             @Override
             public void onBlockBreak(@Nonnull Block b) {
+                ISettingSlotHolder.cache.remove(b.getLocation());
                 BlockMenu blockMenu = StorageCacheUtils.getMenu(b.getLocation());
-
-                if (blockMenu != null) {
-                    blockMenu.dropItems(b.getLocation(), getItemSlots());
-                    dropCards(blockMenu);
-                }
+                if (blockMenu == null) return;
+                blockMenu.dropItems(b.getLocation(), getItemSlots());
+                dropCards(blockMenu);
 
                 for (int slot : getPatternSlots()) {
                     ItemStack itemStack = blockMenu.getItemInSlot(slot);
@@ -270,8 +267,9 @@ public class MEInterface extends TickingBlock
         return new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 27, 28, 29, 30, 31, 32, 33, 34, 35, 48, 49, 50, 51, 52, 53};
     }
 
-    @Nullable public MEExportBusData getData(@Nonnull Location location) {
-        MEExportBusData data = new MEExportBusData();
+    @Override
+    @Nullable public MEInterfaceData getData(@Nonnull Location location) {
+        MEInterfaceData data = new MEInterfaceData();
         SlimefunBlockData slimefunBlockData = StorageCacheUtils.getBlock(location);
         if (slimefunBlockData == null) return null;
         SlimefunItem slimefunItem = SlimefunItem.getById(slimefunBlockData.getSfId());
@@ -282,7 +280,7 @@ public class MEInterface extends TickingBlock
         ItemStack[] itemStacks = new ItemStack[getSettingSlots().length];
         for (int i = 0; i < getSettingSlots().length; i++) {
             int slot = getSettingSlots()[i];
-            itemStacks[i] = blockMenu.getItemInSlot(slot);
+            itemStacks[i] = ItemUtils.getSettingItem(blockMenu.getInventory(), slot);
         }
         data.setItemStacks(itemStacks);
 
@@ -299,8 +297,12 @@ public class MEInterface extends TickingBlock
 
         for (int i = 0; i < getSettingSlots().length; i++) {
             int slot = getSettingSlots()[i];
-            blockMenu.replaceExistingItem(slot, itemStacks[i]);
+            ItemStack setting = itemStacks[i];
+            ItemUtils.setSettingItem(blockMenu.getInventory(), slot,
+                    setting == null || setting.getType().isAir() ? MenuItems.SETTING : setting);
         }
+        blockMenu.markDirty();
+        ISettingSlotHolder.cache.remove(location);
     }
 
     public boolean hasData(@Nonnull Location location) {
@@ -319,7 +321,8 @@ public class MEInterface extends TickingBlock
         if (!(slimefunItem instanceof MEInterface)) return false;
         BlockMenu blockMenu = slimefunBlockData.getBlockMenu();
         if (blockMenu == null) return false;
-        return blockData instanceof MEInterfaceData;
+        return blockData instanceof MEInterfaceData settings
+                && settings.getItemStacks().length == getSettingSlots().length;
     }
 
     @Nonnull

@@ -115,7 +115,14 @@ public class NetworkUtils {
         return null;
     }
 
+    /** 按补货目标向上取整，避免 amount + output - 1 的 long 溢出。 */
+    static long craftCount(long amount, long output) {
+        if (amount <= 0 || output <= 0) return 0;
+        return 1 + (amount - 1) / output;
+    }
+
     public static void doCraft(@Nonnull NetworkInfo networkInfo, @Nonnull ItemStack itemStack, long amount) {
+        if (amount <= 0) return;
         // 检查是否已有相同的合成任务
         boolean hasExistingTask = false;
         for (AutoCraftingTask task : networkInfo.getAutoCraftingSessions()) {
@@ -135,25 +142,15 @@ public class NetworkUtils {
             CraftingRecipe recipe = networkInfo.getRecipeFor(itemStack);
             PendingCraft pending = recipe == null ? null : new PendingCraft(networkInfo, recipe);
             if (recipe != null && pending != null && !PENDING_CRAFTS.contains(pending)) {
-                // 检查配方输出是否包含目标物品
-                boolean hasMatchingOutput = false;
-                int onceAmount = 1;
-
-                for (ItemStack output : recipe.getOutput()) {
-                    if (SlimefunUtils.isItemSimilar(output, itemStack, true, false)) {
-                        hasMatchingOutput = true;
-                        onceAmount = output.getAmount();
-                        break;
-                    }
-                }
-
-                if (hasMatchingOutput && PENDING_CRAFTS.add(pending)) {
+                long output = recipe.getOutputAmounts().getOrDefault(itemStack, 0L);
+                long count = craftCount(amount, output);
+                if (count > 0 && PENDING_CRAFTS.add(pending)) {
                     try {
                         // 异步计算配方步骤，避免加速卡/触发器高密度触发时卡死主线程
                         AutoCraftingTask.createAsync(
                                 networkInfo,
                                 recipe,
-                                amount / onceAmount,
+                                count,
                                 task -> {
                                     PENDING_CRAFTS.remove(pending);
                                     if (networkInfo.getAutoCraftingSessions().size()
@@ -166,7 +163,8 @@ public class NetworkUtils {
                                 ignored -> PENDING_CRAFTS.remove(pending));
                     } catch (Exception e) {
                         PENDING_CRAFTS.remove(pending);
-                        // 忽略合成失败的情况，等待下一次尝试
+                        SlimeAEPlugin.getInstance().getLogger()
+                                .log(java.util.logging.Level.WARNING, "Failed to schedule automatic craft", e);
                     }
                 }
             }

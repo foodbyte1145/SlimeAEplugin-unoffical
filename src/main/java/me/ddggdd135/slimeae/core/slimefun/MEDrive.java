@@ -58,7 +58,7 @@ public class MEDrive extends SlimefunItem implements IMEStorageObject, Inventory
                         ItemStack itemStack = blockMenu.getItemInSlot(slot);
                         if (MEItemStorageCell.isStorageCell(itemStack)
                                 && MEItemStorageCell.isCurrentServer(itemStack)) {
-                            MEItemStorageCell.updateLore(itemStack);
+                            detachCell(b.getLocation(), itemStack);
                         }
                     }
                     blockMenu.dropItems(b.getLocation(), getMEItemStorageCellSlots());
@@ -86,7 +86,7 @@ public class MEDrive extends SlimefunItem implements IMEStorageObject, Inventory
                             .getBlockDataController()
                             .saveBlockInventorySlot(StorageCacheUtils.getBlock(block.getLocation()), slot);
                 }
-            } else if (MEStorageCellCache.applyOversizeLore(itemStack)) {
+            } else if (MEStorageCellCache.isOversized(itemStack) && MEStorageCellCache.applyOversizeLore(itemStack)) {
                 // 护栏拦截的元件：在 lore 最上行提示修复命令并立即持久化（幂等，仅首次写入）
                 blockMenu.markDirty();
                 Slimefun.getDatabaseManager()
@@ -130,26 +130,8 @@ public class MEDrive extends SlimefunItem implements IMEStorageObject, Inventory
                 if (clickedItem == null || clickedItem.getType().isAir()) return true;
                 if (!MEItemStorageCell.isStorageCell(clickedItem)) return true;
 
-                boolean[] wasCellBefore = new boolean[cellSlots.length];
-                for (int idx = 0; idx < cellSlots.length; idx++) {
-                    ItemStack slotItem = menu.getItemInSlot(cellSlots[idx]);
-                    wasCellBefore[idx] = MEItemStorageCell.isStorageCell(slotItem);
-                }
-
-                Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
-                    for (int idx = 0; idx < cellSlots.length; idx++) {
-                        ItemStack slotItem = menu.getItemInSlot(cellSlots[idx]);
-                        boolean isCellNow = MEItemStorageCell.isStorageCell(slotItem);
-                        if (isCellNow != wasCellBefore[idx]) {
-                            NetworkInfo networkInfo =
-                                    SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-                            if (networkInfo != null) {
-                                networkInfo.setNeedsStorageUpdate(true);
-                            }
-                            return;
-                        }
-                    }
-                });
+                // Shift 存入由原版在事件返回后处理。即使同刻还有一次换盘，也不能沿用旧扫描。
+                refreshAfterClick(block.getLocation());
 
                 return true;
             }
@@ -162,36 +144,35 @@ public class MEDrive extends SlimefunItem implements IMEStorageObject, Inventory
 
         for (int slot : cellSlots) {
             menu.addMenuClickHandler(slot, (player, i, cursor, clickAction) -> {
-                ItemStack itemStack = menu.getItemInSlot(i);
-                boolean wasCell =
-                        MEItemStorageCell.isStorageCell(itemStack) && MEItemStorageCell.isCurrentServer(itemStack);
-
-                if (wasCell) {
-                    MEItemStorageCell.updateLore(itemStack);
-                    NetworkInfo networkInfo = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-                    if (networkInfo == null) return true;
-                    StorageCollection storageCollection = (StorageCollection) networkInfo.getStorage();
-                    MEStorageCellCache result = MEItemStorageCell.getStorageFast(itemStack);
-                    if (result != null) {
-                        storageCollection.removeStorage(result);
-                    }
-                }
-
-                Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
-                    ItemStack newItem = menu.getItemInSlot(i);
-                    boolean isCell =
-                            MEItemStorageCell.isStorageCell(newItem) && MEItemStorageCell.isCurrentServer(newItem);
-                    if (isCell != wasCell) {
-                        NetworkInfo networkInfo = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-                        if (networkInfo != null) {
-                            networkInfo.setNeedsStorageUpdate(true);
-                        }
-                    }
-                });
+                // 在原版处理点击前撤销 A 盘的全部引用。若事件被取消，下一 tick 也会重挂原盘。
+                detachCell(block.getLocation(), menu.getItemInSlot(i));
+                refreshAfterClick(block.getLocation());
 
                 return true;
             });
         }
+    }
+
+    private static void detachCell(Location location, ItemStack stack) {
+        if (!MEItemStorageCell.isStorageCell(stack) || !MEItemStorageCell.isCurrentServer(stack)) return;
+        MEItemStorageCell.updateLore(stack);
+        NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(location);
+        if (info == null) return;
+        // 当场废弃已扫到此槽的半成品，避免它在延迟回调之前重新发布旧盘。
+        info.setNeedsStorageUpdate(true);
+        MEStorageCellCache cell = MEItemStorageCell.getStorageFast(stack);
+        if (cell == null) return;
+        info.getStorage().removeStorage(cell);
+        info.getStorageCells().removeStorage(cell);
+        if (info.getStorageNoNetworks() instanceof StorageCollection local) local.removeStorage(cell);
+    }
+
+    private static void refreshAfterClick(Location location) {
+        lastStoredSnapshot.remove(location);
+        Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
+            NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(location);
+            if (info != null) info.setNeedsStorageUpdate(true);
+        });
     }
 
     @Override

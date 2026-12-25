@@ -62,6 +62,36 @@ public class NetworkInfo implements IDisposable {
     // === F9: 配方缓存 ===
     private volatile Set<CraftingRecipe> cachedRecipes = null;
 
+    /** 主线程一次发布，异步规划在整个递归期间只读取同一代配方及索引。 */
+    public record PlanningSnapshot(
+            long revision, Set<CraftingRecipe> recipes, Map<ItemKey, CraftingRecipe> byOutput,
+            Map<CraftType, Integer> speeds) {
+        public PlanningSnapshot {
+            recipes = Set.copyOf(recipes);
+            byOutput = Map.copyOf(byOutput);
+            speeds = Map.copyOf(speeds);
+        }
+    }
+
+    private volatile PlanningSnapshot planning = new PlanningSnapshot(0, Set.of(), Map.of(), Map.of());
+
+    public void publishPlanningSnapshot() {
+        planning = new PlanningSnapshot(planning.revision() + 1, getRecipes(), outputIndex, virtualCraftingDeviceSpeeds);
+    }
+
+    public PlanningSnapshot getPlanningSnapshot() {
+        return planning;
+    }
+
+    public long getRecipeRevision() {
+        return planning.revision();
+    }
+
+    /** NetworkInfo.equals 按坐标比较，原址重建后仍须核验对象身份。 */
+    public boolean isCurrentNetwork() {
+        return !disposed && SlimeAEPlugin.getNetworkData().locationToNetwork.get(controller) == this;
+    }
+
     private volatile Map<ItemKey, CraftingRecipe> outputIndex = new ConcurrentHashMap<>();
 
     private volatile Map<CraftingRecipe, List<Location>> recipeToHolders = new ConcurrentHashMap<>();
@@ -328,9 +358,7 @@ public class NetworkInfo implements IDisposable {
             task.suspend();
         }
 
-        for (AutoCraftingTask task : tasks) {
-            task.discardSuspended();
-        }
+        // 挂起对象由持久化队列保留至数据库确认，防止网络销毁先释放未落盘的任务。
 
         updateTempStorage();
 
@@ -380,6 +408,8 @@ public class NetworkInfo implements IDisposable {
     }
 
     public void setNeedsStorageUpdate(boolean value) {
+        // 扫描开始后槽位仍可能变化，旧的分帧快照不能发布。
+        if (value) storageRefreshState = null;
         this.needsStorageUpdate = value;
     }
 
@@ -388,6 +418,7 @@ public class NetworkInfo implements IDisposable {
     }
 
     public void setNeedsRecipeUpdate(boolean value) {
+        if (value) recipeRefreshState = null;
         this.needsRecipeUpdate = value;
     }
 

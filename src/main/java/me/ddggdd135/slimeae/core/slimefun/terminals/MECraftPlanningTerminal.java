@@ -17,7 +17,6 @@ import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.api.items.ItemKey;
-import me.ddggdd135.slimeae.api.items.StorageCollection;
 import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.AutoCraftingTask;
@@ -53,10 +52,10 @@ public class MECraftPlanningTerminal extends METerminal {
     }
 
     private static final class CachedRecipeEntries {
-        final String signature;
+        final PageKey signature;
         final List<RecipeEntry> entries;
 
-        CachedRecipeEntries(String signature, List<RecipeEntry> entries) {
+        CachedRecipeEntries(PageKey signature, List<RecipeEntry> entries) {
             this.signature = signature;
             this.entries = entries;
         }
@@ -93,7 +92,7 @@ public class MECraftPlanningTerminal extends METerminal {
         updateFilterButton(blockMenu, filter);
         int sortId = getSortId(block);
 
-        String signature = buildSignature(info, networkStorage, filter, sortId, player);
+        PageKey signature = PageKey.capture(info, filter, sortId, player);
         CachedRecipeEntries cached = RECIPE_ENTRIES_CACHE.get(block.getLocation());
         List<RecipeEntry> recipeEntries;
         if (cached != null && cached.signature.equals(signature)) {
@@ -120,24 +119,6 @@ public class MECraftPlanningTerminal extends METerminal {
         return value != null ? Integer.parseInt(value) : 0;
     }
 
-    /** 廉价签名：存储内容指纹（O(1)）+ 配方/缺设备快照身份 + 过滤/排序/置顶。不含分页。 */
-    private String buildSignature(
-            NetworkInfo info, IStorage networkStorage, String filter, int sortId, Player player) {
-        String storageFingerprint = networkStorage instanceof StorageCollection collection
-                ? collection.getContentFingerprint()
-                : "storage";
-        List<ItemStack> pinned = SlimeAEPlugin.getPinnedManager().getPinnedItems(player);
-        int pinnedHash = 0;
-        if (pinned != null) {
-            for (ItemStack item : pinned) {
-                pinnedHash = pinnedHash * 31 + (item == null ? 0 : item.hashCode());
-            }
-        }
-        return storageFingerprint + "|"
-                + System.identityHashCode(info.getRecipes()) + "|"
-                + System.identityHashCode(info.getRecipesWithoutDevice()) + "|"
-                + filter + "|" + sortId + "|" + pinnedHash;
-    }
 
     private void displayPage(
             BlockMenu menu,

@@ -45,7 +45,7 @@ public class MEStorageCellStorageData {
             });
         }
         uuid = tmp;
-        cache.putIfAbsent(uuid, this);
+        // 仅在完整加载成功后由缓存入口发布，避免冷加载失败留下空库存对象。
     }
 
     public UUID getUuid() {

@@ -3,7 +3,6 @@ package me.ddggdd135.slimeae.core.slimefun.terminals;
 import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
-import io.github.thebusybiscuit.slimefun4.libraries.dough.inventory.InvUtils;
 import io.github.thebusybiscuit.slimefun4.utils.ChatUtils;
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
@@ -14,7 +13,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.IntStream;
 import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
 import me.ddggdd135.slimeae.api.items.CreativeItemMap;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
@@ -25,8 +23,7 @@ import me.ddggdd135.slimeae.api.autocraft.AutoCraftingTask;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
 import me.ddggdd135.slimeae.api.exceptions.NoEnoughMaterialsException;
 import me.ddggdd135.slimeae.api.interfaces.IStorage;
-import me.ddggdd135.slimeae.api.items.ItemRequest;
-import me.ddggdd135.slimeae.api.items.StorageCollection;
+import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
 import me.ddggdd135.slimeae.core.items.SlimeAEItems;
@@ -39,16 +36,14 @@ import org.bukkit.Bukkit;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
 public class MEAllInOneTerminal extends METerminal {
 
     /**
-     * 方案1+2：整页签名缓存。键为终端位置，值为上一次构建好的"过滤+排序+分页"结果。
-     * 只要存储指纹/配方/过滤/排序/分页/置顶六项签名不变，就复用整页数据，
-     * 彻底跳过对每个存储条目 new ItemKey()（asOne→asQuantity→clone→ItemMetaSnapshot）的深拷贝链。
+     * 以终端位置缓存过滤和排序结果。库存、配方、过滤、排序及查看者置顶均未改变时，
+     * 直接截取当前页，避免为全网条目重复构建 ItemKey。
      * 与父类 SortedItemsCache 并列维护，因为本终端额外合成了 craftableKeys。
      */
     private static final Map<org.bukkit.Location, GuiPageCache> GUI_PAGE_CACHE = new ConcurrentHashMap<>();
@@ -85,17 +80,10 @@ public class MEAllInOneTerminal extends METerminal {
         addCacheClearHook(loc -> {
             if (loc == null) {
                 GUI_PAGE_CACHE.clear();
+                MEAllInOneTerminal.DISPLAY_ITEM_CACHE.clear();
+                creativeMergedCache = null;
             } else {
-                // 创造存储元件的内容是全局静态表，取物/关闭/置顶等通用清理不会改变存储内容；
-                // 过滤/排序/置顶/配方变化由 buildSignature 捕获，故保留整页缓存避免重复重建。
-                // 方块已破坏时必须照常清理，防止按 Location 累积缓存。
-                GuiPageCache cached = GUI_PAGE_CACHE.get(loc);
-                if (cached == null
-                        || !cached.creative
-                        || com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils.getBlock(loc)
-                                == null) {
-                    GUI_PAGE_CACHE.remove(loc);
-                }
+                GUI_PAGE_CACHE.remove(loc);
             }
         });
     }
@@ -106,16 +94,14 @@ public class MEAllInOneTerminal extends METerminal {
 
     /** 全量结果缓存（不区分页）：显示项（自带 craftable 标记）+ 结果签名。翻页只切页，不重建。 */
     private static final class GuiPageCache {
-        final String signature;
+        final PageKey signature;
         final List<DisplayEntry> allItems;
         final int pinnedCount;
-        final boolean creative;
 
-        GuiPageCache(String signature, List<DisplayEntry> allItems, int pinnedCount, boolean creative) {
+        GuiPageCache(PageKey signature, List<DisplayEntry> allItems, int pinnedCount) {
             this.signature = signature;
             this.allItems = allItems;
             this.pinnedCount = pinnedCount;
-            this.creative = creative;
         }
     }
 
@@ -149,7 +135,7 @@ public class MEAllInOneTerminal extends METerminal {
                 blockMenu.replaceExistingItem(slot, MenuItems.EMPTY);
                 blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
             }
-            GUI_PAGE_CACHE.remove(block.getLocation());
+            clearSortedItemsCache(block.getLocation());
             return;
         }
 
@@ -167,8 +153,8 @@ public class MEAllInOneTerminal extends METerminal {
         org.bukkit.Location loc = block.getLocation();
         int sortId = getSortId(block);
 
-        // ---- 方案1+翻页修复：签名不含 page，翻页只切页不重建；零 ItemKey 深拷贝 ----
-        String signature = buildSignature(info, (StorageCollection) networkStorage, filter, sortId, player);
+        // 翻页只切片。由配方修订号判定是否重建，避免每次刷新遍历所有配方。
+        PageKey signature = PageKey.capture(info, filter, sortId, player);
 
         GuiPageCache cached = GUI_PAGE_CACHE.get(loc);
         List<DisplayEntry> allItems;
@@ -182,8 +168,7 @@ public class MEAllInOneTerminal extends METerminal {
             RebuiltAll rebuilt = rebuildAll(info, storage, filter, block, player);
             allItems = rebuilt.allItems;
             pinnedCount = rebuilt.pinnedCount;
-            GUI_PAGE_CACHE.put(
-                    loc, new GuiPageCache(signature, allItems, pinnedCount, storage instanceof CreativeItemMap));
+            GUI_PAGE_CACHE.put(loc, new GuiPageCache(signature, allItems, pinnedCount));
         }
 
         renderPage(block, blockMenu, loc, page, allItems, pinnedCount);
@@ -207,49 +192,6 @@ public class MEAllInOneTerminal extends METerminal {
         }
     }
 
-    /**
-     * 廉价签名：存储内容指纹（O(1)，由 StorageCollection 缓存维护）+ 配方数量/输出指纹
-     * + 过滤 + 排序 + 置顶数量。不含分页——翻页只切页不重建。
-     *
-     * <p>存储指纹不再在此处 O(n) 遍历全网条目：StorageCollection 在缓存重建时全量计算、
-     * push/take 时增量维护（adjustCache），外部存储变更经 200ms 缓存重建覆盖。
-     * 这消除了 spark 采样中本方法 self 15.36% 的热点。
-     */
-    private String buildSignature(
-            NetworkInfo info,
-            StorageCollection storage,
-            String filter,
-            int sortId,
-            Player player) {
-        String storageFingerprint = storage.getContentFingerprint();
-
-        int pinnedCount = 0;
-        List<ItemStack> pinned = SlimeAEPlugin.getPinnedManager().getPinnedItems(player);
-        if (pinned != null) pinnedCount = pinned.size();
-
-        // 配方指纹：用输出物品的类型哈希聚合，配方内容变化（非仅数量）也能触发重建
-        int recipeHash = 0;
-        for (CraftingRecipe recipe : info.getRecipes()) {
-            for (ItemStack output : recipe.getOutput()) {
-                if (output == null || output.getType().isAir()) continue;
-                recipeHash = recipeHash * 31 + output.getType().hashCode();
-            }
-        }
-
-        // 缺少装配室的配方也纳入签名：设备变化导致缺/不缺状态切换时能触发列表重建
-        int noDeviceHash = 0;
-        for (CraftingRecipe recipe : info.getRecipesWithoutDevice()) {
-            for (ItemStack output : recipe.getOutput()) {
-                if (output == null || output.getType().isAir()) continue;
-                noDeviceHash = noDeviceHash * 31 + output.getType().hashCode();
-            }
-        }
-
-        return storageFingerprint + "|"
-                + info.getRecipes().size() + "|" + recipeHash + "|"
-                + info.getRecipesWithoutDevice().size() + "|" + noDeviceHash + "|"
-                + filter + "|" + sortId + "|" + pinnedCount;
-    }
 
     /**
      * 方案3：重建全量列表（不分页）。ItemKey 深拷贝仅在签名失效时发生；
@@ -347,8 +289,8 @@ public class MEAllInOneTerminal extends METerminal {
      * 把头颅 setItemMeta → applyToItem → ownerProfile.update() 的 Mojang 查询从
      * "每次重建都触发"降为"每个物品仅首次触发"，从根本上消除 429 批量限流。
      */
-    private static final Map<Long, ItemStack> DISPLAY_ITEM_CACHE = new ConcurrentHashMap<>();
-    private static final int DISPLAY_ITEM_CACHE_MAX = 20000;
+    private record DisplayKey(ItemStack item, long amount, boolean pinned, boolean craftable, String missingDevice) {}
+    private static final Map<DisplayKey, ItemStack> DISPLAY_ITEM_CACHE = BoundedCache.create(20_000);
 
     private void renderPage(
             Block block,
@@ -411,12 +353,7 @@ public class MEAllInOneTerminal extends METerminal {
     /** 带内容缓存的显示项获取：命中返回模板 clone，未命中才走 clone+setItemMeta 全流程。 */
     private ItemStack cachedDisplayItem(
             ItemStack itemStack, long amount, boolean isPinned, boolean craftable, String missingDevice) {
-        long key = 0;
-        key = key * 31 + itemStack.hashCode();
-        key = key * 31 + amount;
-        key = key * 31 + (isPinned ? 3 : 7);
-        key = key * 31 + (craftable ? 11 : 13);
-        key = key * 31 + (missingDevice == null ? 17 : missingDevice.hashCode());
+        DisplayKey key = new DisplayKey(itemStack, amount, isPinned, craftable, missingDevice);
         ItemStack template = DISPLAY_ITEM_CACHE.get(key);
         if (template == null) {
             template = ItemUtils.createDisplayItem(itemStack, amount, true, isPinned, craftable);
@@ -430,7 +367,6 @@ public class MEAllInOneTerminal extends METerminal {
                     template.setItemMeta(meta);
                 }
             }
-            if (DISPLAY_ITEM_CACHE.size() >= DISPLAY_ITEM_CACHE_MAX) DISPLAY_ITEM_CACHE.clear();
             DISPLAY_ITEM_CACHE.put(key, template);
         }
         // clone 不触发 applyToItem/setItemMeta，不会重复发起头颅 profile 查询
@@ -483,34 +419,13 @@ public class MEAllInOneTerminal extends METerminal {
 
                 if (!hasStock) return false;
 
-                IStorage networkStorage = info.getStorage();
-                Inventory playerInventory = player.getInventory();
                 ItemStack itemStack = menu.getItemInSlot(i);
                 if (itemStack != null
                         && !itemStack.getType().isAir()
                         && !SlimefunUtils.isItemSimilar(itemStack, MenuItems.EMPTY, true, false)) {
                     ItemStack template = display.asQuantity(display.getMaxStackSize());
 
-                    if (clickAction.isShiftClicked()
-                            && InvUtils.fits(
-                                    playerInventory,
-                                    template,
-                                    IntStream.range(0, 36).toArray())) {
-                        playerInventory.addItem(networkStorage
-                                .takeItem(new ItemRequest(new ItemKey(template), template.getMaxStackSize()))
-                                .toItemStacks());
-                    } else if (cursor.getType().isAir()
-                            || (SlimefunUtils.isItemSimilar(template, cursor, true, false)
-                                    && cursor.getAmount() + 1 <= cursor.getMaxStackSize())) {
-                        ItemStack[] gotten = networkStorage
-                                .takeItem(new ItemRequest(new ItemKey(template), 1))
-                                .toItemStacks();
-                        if (gotten.length != 0) {
-                            ItemStack newCursor = gotten[0];
-                            newCursor.add(cursor.getAmount());
-                            player.setItemOnCursor(newCursor);
-                        }
-                    }
+                    TerminalTransfer.withdraw(info, player, cursor, template, clickAction.isShiftClicked());
                 }
                 clearSortedItemsCache(block.getLocation());
                 return false;

@@ -129,6 +129,7 @@ public class MESecurityTerminal extends METerminal {
 
             @Override
             public void onBlockBreak(@Nonnull Block b) {
+                clearSortedItemsCache(b.getLocation());
                 BlockMenu blockMenu = StorageCacheUtils.getMenu(b.getLocation());
 
                 if (blockMenu != null) {

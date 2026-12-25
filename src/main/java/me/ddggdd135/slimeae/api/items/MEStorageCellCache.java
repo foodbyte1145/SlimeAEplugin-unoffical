@@ -22,13 +22,18 @@ import me.ddggdd135.slimeae.api.interfaces.IStorage;
 import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.ddggdd135.slimeae.utils.ShulkerBoxUtils;
+import org.bukkit.Bukkit;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
 public class MEStorageCellCache implements IStorage {
     private static final Map<UUID, MEStorageCellCache> cache = new ConcurrentHashMap<>();
     private static final Set<UUID> warnedCells = ConcurrentHashMap.newKeySet();
+    private static final Map<UUID, Long> failedLoads = new ConcurrentHashMap<>();
+    private static final Map<UUID, List<Runnable>> readyCallbacks = new ConcurrentHashMap<>();
+    private static final long LOAD_RETRY_BACKOFF_MS = 1000L;
     private static volatile MEStorageCellCache creativeInstance;
+    private static volatile boolean readinessTaskStarted;
     /** 超出 CUSTOM 模板上限时显示在元件 lore 最上行的修复提示。 */
     public static final String OVERSIZE_LORE =
             "&c该元件存储数据过大，请联系管理手持该元件运行/ae clean customdata以修复！";
@@ -105,9 +110,105 @@ public class MEStorageCellCache implements IStorage {
             }
         }
 
-        MEStorageCellCache created = new MEStorageCellCache(itemStack);
+        // 库存与过滤必须全部加载成功，才允许发布缓存并参与网络快照。
+        me.ddggdd135.slimeae.api.MEStorageCellStorageData storageData =
+                me.ddggdd135.slimeae.api.MEStorageCellStorageData.getMEStorageCellStorageData(itemStack);
+        if (storageData == null) return null;
+        me.ddggdd135.slimeae.api.MEStorageCellFilterData filterData =
+                me.ddggdd135.slimeae.api.MEStorageCellFilterData.getMEStorageCellFilterData(itemStack);
+        if (filterData == null || !storageData.getUuid().equals(filterData.getUuid())) return null;
+
+        MEStorageCellCache created = new MEStorageCellCache(storageData, filterData);
         MEStorageCellCache canonical = cache.get(created.getUuid());
         return canonical != null ? canonical : created;
+    }
+
+    /**
+     * 冷加载探针：返回 false 表示当前不能发布该元件的网络快照，调用方应在后续 tick 复核。
+     * 对瞬时失败施加短暂退避，避免每 tick 重复查询数据库，同时保留自动重试能力。
+     */
+    public static boolean preload(@Nonnull ItemStack itemStack) {
+        if (cache.containsKey(uuidOf(itemStack))) {
+            fireReadyCallbacks(uuidOf(itemStack));
+            return true;
+        }
+        UUID uuid = uuidOf(itemStack);
+        if (uuid == null) return getMEStorageCellCache(itemStack) != null;
+        Long failedAt = failedLoads.get(uuid);
+        if (failedAt != null && System.currentTimeMillis() - failedAt < LOAD_RETRY_BACKOFF_MS) return false;
+        try {
+            MEStorageCellCache loaded = getMEStorageCellCache(itemStack);
+            if (loaded == null) {
+                failedLoads.put(uuid, System.currentTimeMillis());
+                return false;
+            }
+            failedLoads.remove(uuid);
+            fireReadyCallbacks(uuid);
+            return true;
+        } catch (RuntimeException e) {
+            failedLoads.put(uuid, System.currentTimeMillis());
+            SlimeAEPlugin.getInstance()
+                    .getLogger()
+                    .log(java.util.logging.Level.WARNING, "Cold load failed for cell " + uuid + ", will retry", e);
+            return false;
+        }
+    }
+
+    /** 冷加载成功后在主线程回调；元件不再可用或插件停用时自动清理。 */
+    public static void whenReady(@Nullable UUID uuid, @Nonnull Runnable callback) {
+        if (uuid == null) return;
+        if (cache.containsKey(uuid)) {
+            callback.run();
+            return;
+        }
+        readyCallbacks.computeIfAbsent(uuid, k -> new ArrayList<>()).add(callback);
+        ensureReadinessTask();
+    }
+
+    private static void fireReadyCallbacks(@Nullable UUID uuid) {
+        if (uuid == null) return;
+        List<Runnable> callbacks = readyCallbacks.remove(uuid);
+        if (callbacks == null) return;
+        for (Runnable callback : callbacks) {
+            try {
+                callback.run();
+            } catch (RuntimeException e) {
+                SlimeAEPlugin.getInstance()
+                        .getLogger()
+                        .log(java.util.logging.Level.WARNING, "Storage ready callback failed", e);
+            }
+        }
+    }
+
+    private static void ensureReadinessTask() {
+        if (readinessTaskStarted) return;
+        synchronized (MEStorageCellCache.class) {
+            if (readinessTaskStarted) return;
+            readinessTaskStarted = true;
+            Bukkit.getScheduler()
+                    .runTaskTimer(
+                            SlimeAEPlugin.getInstance(),
+                            () -> {
+                                if (readyCallbacks.isEmpty()) return;
+                                for (UUID uuid : List.copyOf(readyCallbacks.keySet())) {
+                                    if (cache.containsKey(uuid)) fireReadyCallbacks(uuid);
+                                }
+                            },
+                            20L,
+                            20L);
+        }
+    }
+
+    private static UUID uuidOf(@Nonnull ItemStack itemStack) {
+        return NBT.get(itemStack, x -> x.hasTag(MEItemStorageCell.UUID_KEY, NBTType.NBTTagIntArray)
+                ? x.getUUID(MEItemStorageCell.UUID_KEY)
+                : null);
+    }
+
+    /** 该元件是否因 CUSTOM 模板超限被加载护栏拦截。 */
+    public static boolean isOversized(@Nonnull ItemStack itemStack) {
+        UUID uuid = uuidOf(itemStack);
+        return uuid != null && warnedCells.contains(uuid);
     }
 
     @Nullable public static MEStorageCellCache getMEStorageCellCache(@Nonnull UUID uuid) {
@@ -118,6 +219,7 @@ public class MEStorageCellCache implements IStorage {
     public static void clearCache(@Nonnull UUID uuid) {
         cache.remove(uuid);
         warnedCells.remove(uuid);
+        failedLoads.remove(uuid);
     }
 
     /** 在元件 lore 最上行添加"数据过大"提示（幂等）；返回 true 表示本次实际修改了 lore。 */

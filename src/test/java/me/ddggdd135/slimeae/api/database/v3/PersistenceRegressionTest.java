@@ -1,0 +1,205 @@
+package me.ddggdd135.slimeae.api.database.v3;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import me.ddggdd135.slimeae.libs.gugulib.GuguLibSupport;
+import org.bukkit.configuration.MemoryConfiguration;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** 对应审查报告 1.23 的存档一致性回归：T1、D1、D2、D6。 */
+class PersistenceRegressionTest {
+
+    private static final class InMemoryDb implements ConnectionManager, AutoCloseable {
+        private final String url = "jdbc:sqlite:file:ae_test_" + UUID.randomUUID() + "?mode=memory&cache=shared";
+        private final Connection anchor;
+
+        InMemoryDb() throws SQLException {
+            anchor = DriverManager.getConnection(url);
+            new SchemaManager(this).initSchema();
+            try (Statement s = anchor.createStatement()) {
+                s.executeUpdate("INSERT INTO ae_v3_item_templates(tpl_id,item_id,item_data_hash,crc32,created_at)"
+                        + " VALUES (1,'STONE',0,0,1)");
+            }
+        }
+
+        @Override public Connection getWriteConnection() throws SQLException {
+            Connection c = DriverManager.getConnection(url);
+            try (Statement s = c.createStatement()) {
+                s.execute("PRAGMA foreign_keys=ON");
+            }
+            return c;
+        }
+
+        @Override public Connection getReadConnection() throws SQLException { return getWriteConnection(); }
+        @Override public boolean isMysql() { return false; }
+        @Override public void shutdown() {}
+
+        @Override public void close() throws SQLException { anchor.close(); }
+
+        long scalar(String sql) throws SQLException {
+            try (Statement s = anchor.createStatement(); ResultSet r = s.executeQuery(sql)) {
+                assertTrue(r.next(), "missing query result");
+                return r.getLong(1);
+            }
+        }
+
+        long amount() throws SQLException {
+            return scalar("SELECT COALESCE(SUM(amount),0) FROM ae_v3_cell_items WHERE tpl_id=1");
+        }
+
+        void checkpoint(SqliteWriteStrategy lock, int expectedRows) throws SQLException {
+            assertEquals(expectedRows, scalar("SELECT COUNT(*) FROM ae_v3_journal WHERE applied=0"));
+            new CheckpointTask(this, lock, new DDLProvider(false), new StorageConfig(new MemoryConfiguration()))
+                    .doCheckpoint();
+            assertEquals(0, scalar("SELECT COUNT(*) FROM ae_v3_journal WHERE applied=0"));
+        }
+    }
+
+    /** T1：A 已摘取 10 但尚未入库时，B 记录 3 并完成保存；旧值不能后写覆盖新值。 */
+    @Test
+    void concurrentFlushesAreSerialized() throws Exception {
+        try (InMemoryDb db = new InMemoryDb()) {
+            GatedTracker tracker = new GatedTracker();
+            SqliteWriteStrategy lock = new SqliteWriteStrategy();
+            JournalWriter writer = new JournalWriter(lock, tracker, db);
+            UUID cell = UUID.randomUUID();
+            tracker.record(cell, 1L, 10, 'P', 1);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                Future<?> slow = executor.submit(writer::flush);
+                assertTrue(tracker.drained.await(10, TimeUnit.SECONDS));
+                tracker.record(cell, 1L, 3, 'P', 2);
+                Future<?> fast = executor.submit(writer::flush);
+                tracker.resume.countDown();
+                slow.get(10, TimeUnit.SECONDS);
+                fast.get(10, TimeUnit.SECONDS);
+            } finally {
+                tracker.resume.countDown();
+                executor.shutdownNow();
+            }
+            db.checkpoint(lock, 2);
+            assertEquals(3L, db.amount());
+        }
+    }
+
+    private static final class GatedTracker extends DirtyTracker {
+        private final AtomicBoolean first = new AtomicBoolean(true);
+        final CountDownLatch drained = new CountDownLatch(1);
+        final CountDownLatch resume = new CountDownLatch(1);
+
+        @Override public List<JournalRow> drainPhase1() {
+            List<JournalRow> rows = super.drainPhase1();
+            if (first.getAndSet(false)) {
+                drained.countDown();
+                try {
+                    assertTrue(resume.await(10, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+            }
+            return rows;
+        }
+    }
+
+    /** D2：整盘删除与随后的重新写入在同一批 checkpoint 中不能把新值删掉。 */
+    @Test
+    void deleteThenPutInSameCheckpointKeepsNewAmount() throws Exception {
+        for (boolean split : new boolean[] {true, false}) {
+            try (InMemoryDb db = new InMemoryDb()) {
+                DirtyTracker tracker = new DirtyTracker();
+                SqliteWriteStrategy lock = new SqliteWriteStrategy();
+                JournalWriter writer = new JournalWriter(lock, tracker, db);
+                UUID cell = UUID.randomUUID();
+                tracker.record(cell, 1L, 10, 'P', 1);
+                writer.flush();
+                if (split) db.checkpoint(lock, 1);
+                tracker.recordDeleteCell(cell);
+                writer.flush();
+                if (split) db.checkpoint(lock, 1);
+                tracker.record(cell, 1L, 3, 'P', 2);
+                writer.flush();
+                db.checkpoint(lock, split ? 1 : 3);
+                assertEquals(3L, db.amount(), "split=" + split);
+            }
+        }
+    }
+
+    /** D6：坏日志不得截断启动回放分页。 */
+    @Test
+    void corruptFirstJournalRowDoesNotTruncateReplay() throws Exception {
+        try (InMemoryDb db = new InMemoryDb()) {
+            String cell = UUID.randomUUID().toString();
+            String sql = "INSERT INTO ae_v3_journal(cell_uuid,op,tpl_id,new_amount,crc32,timestamp)"
+                    + " VALUES(?,'P',1,?,?,?)";
+            try (PreparedStatement s = db.anchor.prepareStatement(sql)) {
+                for (long i = 1; i <= 501; i++) {
+                    s.setString(1, cell);
+                    s.setLong(2, i);
+                    int crc = CRC32Utils.computeJournal(cell, 'P', 1L, i);
+                    s.setInt(3, i == 1 ? crc + 1 : crc);
+                    s.setLong(4, i);
+                    s.addBatch();
+                }
+                s.executeBatch();
+            }
+            SqliteWriteStrategy lock = new SqliteWriteStrategy();
+            new CheckpointTask(db, lock, new DDLProvider(false), new StorageConfig(new MemoryConfiguration()))
+                    .replayPendingJournal();
+            assertEquals(501L, db.amount());
+            assertEquals(0, db.scalar("SELECT COUNT(*) FROM ae_v3_journal WHERE applied=0"));
+        }
+    }
+
+    /** D1：首次创建与后续读取必须派生同一 UUID，且新旧标识都能通过校验。 */
+    @Test
+    void firstBootAndReloadShareDerivedServerIdentity(@TempDir Path tempDir) throws Exception {
+        Path file = tempDir.resolve("server-uuid");
+        GuguLibSupport.loadServerIdentity(file);
+        UUID first = GuguLibSupport.getServerUUID();
+        byte[] seed = Files.readAllBytes(file);
+        assertEquals(UUID.nameUUIDFromBytes(seed), first);
+        assertEquals(16, seed.length);
+        GuguLibSupport.loadServerIdentity(file);
+        assertEquals(first, GuguLibSupport.getServerUUID());
+
+        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(seed);
+        UUID legacy = new UUID(buffer.getLong(), buffer.getLong());
+        assertEquals(legacy, GuguLibSupport.getLegacyServerUUID());
+        assertTrue(GuguLibSupport.isServerUUID(legacy));
+        assertTrue(GuguLibSupport.isServerUUID(first));
+
+        try (InMemoryDb db = new InMemoryDb()) {
+            try (PreparedStatement s = db.anchor.prepareStatement(
+                    "INSERT INTO ae_v3_cell_meta(cell_uuid,server_uuid,size,updated_at,created_at)"
+                            + " VALUES(?,?,64,1,1)")) {
+                s.setString(1, UUID.randomUUID().toString());
+                s.setString(2, legacy.toString());
+                s.executeUpdate();
+            }
+            DirtyTracker changes = new DirtyTracker();
+            changes.record(UUID.randomUUID(), 1L, 4, 'P', 1);
+            JournalWriter writer = new JournalWriter(new SqliteWriteStrategy(), changes, db);
+            assertEquals(1, writer.flushRows(null));
+            assertEquals(1, db.scalar("SELECT COUNT(*) FROM ae_v3_journal"));
+        }
+    }
+}

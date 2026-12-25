@@ -44,6 +44,10 @@ public interface ISettingSlotHolder {
         return cache.get(location);
     }
 
+    static void invalidateCache(@Nonnull Location location) {
+        cache.remove(location);
+    }
+
     default void initSettingSlots(@Nonnull BlockMenu menu) {
         for (int slot : getSettingSlots()) {
             if (menu.getItemInSlot(slot) == null

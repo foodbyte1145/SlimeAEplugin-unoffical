@@ -50,8 +50,7 @@ public class CheckpointTask implements Runnable {
         while (more) {
             try {
                 if (!writeStrategy.acquireCheckpoint(5, TimeUnit.SECONDS)) {
-                    logger.warning("Checkpoint acquire lock timeout, skipping");
-                    return;
+                    throw new IllegalStateException("Checkpoint acquire lock timeout");
                 }
                 try {
                     int processed = doCheckpointBatch(maxJournalId);
@@ -61,7 +60,7 @@ public class CheckpointTask implements Runnable {
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return;
+                throw new IllegalStateException("Checkpoint interrupted", e);
             }
             Thread.yield();
         }
@@ -75,11 +74,9 @@ public class CheckpointTask implements Runnable {
         try (Connection conn = connMgr.getWriteConnection()) {
             conn.setAutoCommit(false);
             try {
-                List<JournalEntry> entries = loadPendingJournal(conn, maxJournalId);
-                if (entries.isEmpty()) {
-                    conn.commit();
-                    return 0;
-                }
+                // 分页依据实际扫描数。校验失败的记录也占一个名额，不能提前结束启动回放。
+                JournalPage page = loadPendingJournal(conn, maxJournalId);
+                List<JournalEntry> entries = page.entries();
 
                 Map<String, Map<Long, JournalEntry>> grouped = groupByCell(entries);
                 Set<String> updatedCells = new HashSet<>();
@@ -100,14 +97,13 @@ public class CheckpointTask implements Runnable {
                 }
 
                 conn.commit();
-                return entries.size();
+                return page.scanned();
             } catch (SQLException e) {
                 conn.rollback();
                 throw e;
             }
         } catch (SQLException e) {
-            logger.log(Level.WARNING, "Checkpoint batch error: " + e.getMessage(), e);
-            return 0;
+            throw new IllegalStateException("Checkpoint batch failed", e);
         }
     }
 
@@ -149,8 +145,10 @@ public class CheckpointTask implements Runnable {
                     ps.setString(1, cellUuid);
                     ps.executeUpdate();
                 }
-                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM ae_v3_cell_meta WHERE cell_uuid = ?")) {
+                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM ae_v3_cell_meta WHERE cell_uuid = ? AND updated_at < ?")) {
+                    // 清盘后重新设置的过滤器由独立保存队列落盘，不能被延迟回放的 D 清掉。
                     ps.setString(1, cellUuid);
+                    ps.setLong(2, je.timestamp);
                     ps.executeUpdate();
                 }
                 break;
@@ -214,7 +212,9 @@ public class CheckpointTask implements Runnable {
         return sb.toString();
     }
 
-    private List<JournalEntry> loadPendingJournal(Connection conn, long maxJournalId) throws SQLException {
+    private record JournalPage(List<JournalEntry> entries, int scanned) {}
+
+    private JournalPage loadPendingJournal(Connection conn, long maxJournalId) throws SQLException {
         String sql = "SELECT journal_id, cell_uuid, op, tpl_id, new_amount, crc32, timestamp "
                 + "FROM ae_v3_journal WHERE applied = 0 AND journal_id <= ? ORDER BY journal_id LIMIT ?";
         List<JournalEntry> entries = new ArrayList<>();
@@ -252,10 +252,10 @@ public class CheckpointTask implements Runnable {
         if (!corruptedIds.isEmpty()) {
             markCorruptedApplied(conn, corruptedIds);
         }
-        return entries;
+        return new JournalPage(entries, entries.size() + corruptedIds.size());
     }
 
-    private void markCorruptedApplied(Connection conn, List<Long> journalIds) {
+    private void markCorruptedApplied(Connection conn, List<Long> journalIds) throws SQLException {
         try (PreparedStatement ps =
                 conn.prepareStatement("UPDATE ae_v3_journal SET applied = 1 WHERE journal_id = ?")) {
             for (long id : journalIds) {
@@ -264,8 +264,7 @@ public class CheckpointTask implements Runnable {
             }
             ps.executeBatch();
             logger.info("Marked " + journalIds.size() + " corrupted journal entries as applied");
-        } catch (SQLException e) {
-            logger.warning("Failed to mark corrupted entries as applied: " + e.getMessage());
+
         }
     }
 
@@ -273,6 +272,8 @@ public class CheckpointTask implements Runnable {
         Map<String, Map<Long, JournalEntry>> grouped = new LinkedHashMap<>();
         for (JournalEntry je : entries) {
             grouped.computeIfAbsent(je.cellUuid, k -> new LinkedHashMap<>());
+            // 删除是整盘顺序边界，之前各模板占据的插入位置也必须丢弃。
+            if (je.op == 'D') grouped.get(je.cellUuid).clear();
             long key = je.op == 'D' ? -1L : (je.tplId != null ? je.tplId : -1L);
             JournalEntry existing = grouped.get(je.cellUuid).get(key);
             if (existing == null || je.journalId > existing.journalId) {
@@ -302,7 +303,7 @@ public class CheckpointTask implements Runnable {
                 return rs.wasNull() ? -1 : val;
             }
         } catch (SQLException e) {
-            logger.warning("Query max journal_id failed: " + e.getMessage());
+            throw new IllegalStateException("Query max journal_id failed", e);
         }
         return -1;
     }
@@ -367,8 +368,7 @@ public class CheckpointTask implements Runnable {
         while (more) {
             try {
                 if (!writeStrategy.acquireCheckpoint(10, TimeUnit.SECONDS)) {
-                    logger.warning("Replay acquire lock timeout");
-                    return;
+                    throw new IllegalStateException("Replay acquire lock timeout");
                 }
                 try {
                     int processed = doCheckpointBatch(maxId);
@@ -381,7 +381,7 @@ public class CheckpointTask implements Runnable {
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return;
+                throw new IllegalStateException("Checkpoint interrupted", e);
             }
         }
     }

@@ -85,6 +85,20 @@ public class MEItemStorageCell extends SlimefunItem implements NotPlaceable {
         } else return meItemStorageCell.getSize();
     }
 
+    /** 返回 false 时驱动器应在后续 tick 复核同一槽位，期间不要发布残缺的网络快照。 */
+    public static boolean preloadStorage(@Nonnull ItemStack itemStack) {
+        return isCreativeCellItem(itemStack) || !isStorageCell(itemStack) || !isCurrentServer(itemStack)
+                || MEStorageCellCache.preload(itemStack);
+    }
+
+    /** 冷加载完成后在主线程执行回调（用于刷新工作台等等待中的界面）。 */
+    public static void whenStorageReady(@Nonnull ItemStack itemStack, @Nonnull Runnable callback) {
+        UUID uuid = NBT.get(itemStack, x -> x.hasTag(UUID_KEY, NBTType.NBTTagIntArray)
+                ? x.getUUID(UUID_KEY)
+                : null);
+        MEStorageCellCache.whenReady(uuid, callback);
+    }
+
     @Nullable public static MEStorageCellCache getStorageFast(@Nonnull ItemStack itemStack) {
         if (isCreativeCellItem(itemStack)) return MEStorageCellCache.getCreativeInstance();
         if (!isStorageCell(itemStack)) return null;
@@ -150,6 +164,6 @@ public class MEItemStorageCell extends SlimefunItem implements NotPlaceable {
     }
 
     public static boolean isCurrentServer(@Nonnull ItemStack itemStack) {
-        return getServerUUID(itemStack).equals(GuguLibSupport.getServerUUID());
+        return GuguLibSupport.isServerUUID(getServerUUID(itemStack));
     }
 }

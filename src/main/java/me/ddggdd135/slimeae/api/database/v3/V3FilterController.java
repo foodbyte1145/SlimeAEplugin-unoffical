@@ -59,6 +59,7 @@ public class V3FilterController {
             }
         } catch (SQLException e) {
             logger.log(Level.WARNING, "Load filter data error: " + e.getMessage(), e);
+            throw new IllegalStateException("Failed to load filter data for " + cellUuid, e);
         }
 
         filterData.updateItemTypes();

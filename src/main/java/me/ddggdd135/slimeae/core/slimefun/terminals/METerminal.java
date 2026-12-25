@@ -10,27 +10,23 @@ import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.core.handlers.BlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.implementation.handlers.SimpleBlockBreakHandler;
-import io.github.thebusybiscuit.slimefun4.libraries.dough.inventory.InvUtils;
 import io.github.thebusybiscuit.slimefun4.utils.ChatUtils;
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.text.Collator;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.IntStream;
 import javax.annotation.Nonnull;
 import javax.annotation.OverridingMethodsMustInvokeSuper;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.libs.gugulib.api.abstracts.TickingBlock;
 import me.ddggdd135.slimeae.libs.gugulib.api.interfaces.InventoryBlock;
-import me.ddggdd135.slimeae.api.items.ItemKey;
+import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
 import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.interfaces.IItemFilterFindableWithGuide;
 import me.ddggdd135.slimeae.api.interfaces.IMEObject;
-import me.ddggdd135.slimeae.api.interfaces.IStorage;
 import me.ddggdd135.slimeae.api.items.CreativeItemMap;
-import me.ddggdd135.slimeae.api.items.ItemRequest;
 import me.ddggdd135.slimeae.api.items.StorageCollection;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
@@ -50,7 +46,6 @@ import org.bukkit.block.Block;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -80,8 +75,22 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
     // === F8: 每个槽位的上一次显示状态缓存（子类 MEAllInOneTerminal 复用同一套 diff 机制） ===
     static final Map<Location, DisplaySlotCache> displaySlotCacheMap = new ConcurrentHashMap<>();
 
-    private static final Map<ItemStack, String> sortKeyCache = new ConcurrentHashMap<>();
-    private static final int SORT_KEY_CACHE_MAX = 20000;
+    private static final Map<ItemStack, String> sortKeyCache = BoundedCache.create(20_000);
+
+    /** 置顶顺序也参与比较。缓存只保留玩家标识，不持有在线玩家对象。 */
+    protected record ViewerState(UUID playerId, List<ItemStack> pinned) {
+        static ViewerState capture(Player player, String filter) {
+            List<ItemStack> pinned = filter.isEmpty() ? SlimeAEPlugin.getPinnedManager().getPinnedItems(player) : null;
+            return new ViewerState(player.getUniqueId(), pinned == null ? List.of() : List.copyOf(pinned));
+        }
+    }
+
+    protected record PageKey(String storage, long recipeRevision, String filter, int sort, ViewerState viewer) {
+        static PageKey capture(NetworkInfo info, String filter, int sort, Player player) {
+            return new PageKey(info.getStorage().getContentFingerprint(), info.getRecipeRevision(),
+                    filter, sort, ViewerState.capture(player, filter));
+        }
+    }
 
     public int[] getBorderSlots() {
         return new int[] {17, 26};
@@ -224,6 +233,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
         if (info == null) {
             // 清空显示槽
+            clearSortedItemsCache(block.getLocation());
             for (int slot : getDisplaySlots()) {
                 blockMenu.replaceExistingItem(slot, MenuItems.EMPTY);
                 blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
@@ -231,21 +241,9 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
             return;
         }
 
-        IStorage networkStorage = info.getStorage();
+        StorageCollection networkStorage = info.getStorage();
         Location loc = block.getLocation();
-        String storageSignature;
-        if (networkStorage instanceof StorageCollection storageCollection) {
-            storageSignature = storageCollection.getContentFingerprint();
-        } else {
-            ItemHashMap<Long> storageSnapshot = networkStorage.getStorageUnsafe();
-            long totalAmount = 0;
-            int keyHash = 0;
-            for (Map.Entry<ItemStack, Long> entry : storageSnapshot.entrySet()) {
-                totalAmount += entry.getValue();
-                keyHash = keyHash * 31 + entry.getKey().getType().hashCode();
-            }
-            storageSignature = storageSnapshot.size() + "|" + totalAmount + "|" + keyHash;
-        }
+        String storageSignature = networkStorage.getContentFingerprint();
         ItemHashMap<Long> storage = networkStorage.getStorageUnsafe();
 
         List<?> viewers = blockMenu.getInventory().getViewers();
@@ -260,12 +258,13 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
 
         // F7: 检查排序结果缓存（使用 StorageCollection 的 O(1) 内容指纹做脏检测，
         // 避免每 tick 对整网存储做全量遍历）
+        ViewerState viewer = ViewerState.capture(player, filter);
         SortedItemsCache cachedResult = sortedItemsCacheMap.get(loc);
         List<Map.Entry<ItemStack, Long>> items;
         int pinnedCount = 0;
 
         if (cachedResult != null
-                && cachedResult.isValid(filter, sortId, storageSignature, storage instanceof CreativeItemMap)) {
+                && cachedResult.isValid(filter, sortId, storageSignature, storage instanceof CreativeItemMap, viewer)) {
             // F5+F7: 缓存命中，数据未变化，复用上次的过滤+排序结果
             items = cachedResult.items;
             pinnedCount = cachedResult.pinnedCount;
@@ -289,11 +288,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
             else items.sort(getSort(block));
 
             if (filter.isEmpty()) {
-                PinnedManager pinnedManager = SlimeAEPlugin.getPinnedManager();
-                List<ItemStack> pinnedItems = pinnedManager.getPinnedItems(player);
-                if (pinnedItems == null) pinnedItems = new ArrayList<>();
-
-                for (ItemStack pinned : pinnedItems) {
+                for (ItemStack pinned : viewer.pinned()) {
                     if (!storage.containsKey(pinned)) continue;
                     items.add(0, new AbstractMap.SimpleEntry<>(pinned, storage.get(pinned)));
                     pinnedCount++;
@@ -307,6 +302,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
                             filter,
                             sortId,
                             storageSignature,
+                            viewer,
                             storage instanceof CreativeItemMap,
                             items,
                             pinnedCount));
@@ -382,8 +378,6 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
                     ClickAction clickAction) {
                 NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
                 if (info == null) return false;
-                IStorage networkStorage = info.getStorage();
-                Inventory playerInventory = player.getInventory();
                 ItemStack itemStack = menu.getItemInSlot(i);
                 if (itemStack != null
                         && !itemStack.getType().isAir()
@@ -401,26 +395,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
                         return false;
                     }
 
-                    if (clickAction.isShiftClicked()
-                            && InvUtils.fits(
-                                    playerInventory,
-                                    template,
-                                    IntStream.range(0, 36).toArray())) {
-                        playerInventory.addItem(networkStorage
-                                .takeItem(new ItemRequest(new ItemKey(template), template.getMaxStackSize()))
-                                .toItemStacks());
-                    } else if (!clickAction.isShiftClicked() && cursor.getType().isAir()
-                            || (SlimefunUtils.isItemSimilar(template, cursor, true, false)
-                                    && cursor.getAmount() + 1 <= cursor.getMaxStackSize())) {
-                        ItemStack[] gotten = networkStorage
-                                .takeItem(new ItemRequest(new ItemKey(template), 1))
-                                .toItemStacks();
-                        if (gotten.length != 0) {
-                            ItemStack newCursor = gotten[0];
-                            newCursor.add(cursor.getAmount());
-                            player.setItemOnCursor(newCursor);
-                        }
-                    }
+                    TerminalTransfer.withdraw(info, player, cursor, template, clickAction.isShiftClicked());
                 }
                 // 性能优化：不再在每次点击后立即调用 updateGui，
                 // 让 tick 循环自然刷新 GUI，避免快速点击导致的 TPS 骤降
@@ -461,6 +436,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
     @Override
     @OverridingMethodsMustInvokeSuper
     public void newInstance(@Nonnull BlockMenu menu, @Nonnull Block block) {
+        menu.addMenuCloseHandler(player -> clearSortedItemsCache(block.getLocation()));
         menu.addMenuOpeningHandler(player -> {
             NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
             if (info != null) {
@@ -635,9 +611,10 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
      */
     protected List<SlimefunItem> getCachedFilterItems(Player player, String filter, boolean isPinyinSearch) {
         long now = System.currentTimeMillis();
-        Long cachedTime = searchCacheTime.get(filter);
+        String cacheKey = player.getUniqueId() + "|" + isPinyinSearch + "|" + filter;
+        Long cachedTime = searchCacheTime.get(cacheKey);
         if (cachedTime != null && (now - cachedTime) < SEARCH_CACHE_TTL) {
-            List<SlimefunItem> cached = searchCache.get(filter);
+            List<SlimefunItem> cached = searchCache.get(cacheKey);
             if (cached != null) return cached;
         }
 
@@ -649,8 +626,8 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
             clearSearchCache();
         }
 
-        searchCache.put(filter, result);
-        searchCacheTime.put(filter, now);
+        searchCache.put(cacheKey, result);
+        searchCacheTime.put(cacheKey, now);
         return result;
     }
 
@@ -688,7 +665,8 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         displaySlotCacheMap.clear();
         lastFilterDisplayMap.clear();
         for (java.util.function.Consumer<Location> hook : CACHE_CLEAR_HOOKS) hook.accept(null);
-        if (sortKeyCache.size() > SORT_KEY_CACHE_MAX) sortKeyCache.clear();
+        sortKeyCache.clear();
+        clearSearchCache();
     }
 
     /**
@@ -700,6 +678,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         final String filter;
         final int sortId;
         final String storageSignature;
+        final ViewerState viewer;
         final boolean isCreative;
         final List<Map.Entry<ItemStack, Long>> items;
         final int pinnedCount;
@@ -710,21 +689,23 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
                 String filter,
                 int sortId,
                 String storageSignature,
+                ViewerState viewer,
                 boolean isCreative,
                 List<Map.Entry<ItemStack, Long>> items,
                 int pinnedCount) {
             this.filter = filter;
             this.sortId = sortId;
             this.storageSignature = storageSignature;
+            this.viewer = viewer;
             this.isCreative = isCreative;
             this.items = items;
             this.pinnedCount = pinnedCount;
             this.createTime = System.currentTimeMillis();
         }
 
-        boolean isValid(String filter, int sortId, String storageSignature, boolean isCreative) {
+        boolean isValid(String filter, int sortId, String storageSignature, boolean isCreative, ViewerState viewer) {
             if (System.currentTimeMillis() - createTime > CACHE_TTL) return false;
-            return this.filter.equals(filter)
+            return this.viewer.equals(viewer) && this.filter.equals(filter)
                     && this.sortId == sortId
                     && this.storageSignature.equals(storageSignature)
                     && this.isCreative == isCreative;
@@ -771,8 +752,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
                     && state.isPinned == isPinned
                     && state.craftable == craftable
                     && java.util.Objects.equals(state.missingDevice, missingDevice)
-                    && state.itemType == itemStack.getType()
-                    && state.itemHash == itemStack.hashCode();
+                    && (state.item == itemStack || state.item.isSimilar(itemStack));
         }
 
         void update(int slot, @Nonnull ItemStack itemStack, long amount, boolean isPinned) {
@@ -784,39 +764,31 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         }
 
         void update(int slot, @Nonnull ItemStack itemStack, long amount, boolean isPinned, boolean craftable, String missingDevice) {
-            slotStates.put(
-                    slot, new SlotState(itemStack.getType(), itemStack.hashCode(), amount, isPinned, craftable, missingDevice));
+            slotStates.put(slot, new SlotState(itemStack, amount, isPinned, craftable, missingDevice));
         }
 
         private static class SlotState {
-            static final SlotState EMPTY = new SlotState(null, 0, 0, false);
+            static final SlotState EMPTY = new SlotState(null, 0, false, false, null);
 
-            final org.bukkit.Material itemType;
-            final int itemHash;
+            final ItemStack item;
             final long amount;
             final boolean isPinned;
             final boolean craftable;
             final String missingDevice;
             final boolean isEmpty;
 
-            SlotState(org.bukkit.Material itemType, int itemHash, long amount, boolean isPinned) {
-                this(itemType, itemHash, amount, isPinned, false, null);
-            }
-
             SlotState(
-                    org.bukkit.Material itemType,
-                    int itemHash,
+                    ItemStack item,
                     long amount,
                     boolean isPinned,
                     boolean craftable,
                     String missingDevice) {
-                this.itemType = itemType;
-                this.itemHash = itemHash;
+                this.item = item;
                 this.amount = amount;
                 this.isPinned = isPinned;
                 this.craftable = craftable;
                 this.missingDevice = missingDevice;
-                this.isEmpty = (itemType == null);
+                this.isEmpty = (item == null);
             }
         }
     }

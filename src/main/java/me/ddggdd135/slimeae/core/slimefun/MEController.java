@@ -20,7 +20,7 @@ import org.bukkit.block.Block;
 import org.bukkit.inventory.ItemStack;
 
 public class MEController extends TickingBlock implements IMEController {
-    private Map<Location, Integer> ticks = new ConcurrentHashMap<>();
+    private final Map<Location, Integer> ticks = new ConcurrentHashMap<>();
 
     @Override
     public boolean isSynchronized() {
@@ -65,6 +65,7 @@ public class MEController extends TickingBlock implements IMEController {
         addItemHandler(new SimpleBlockBreakHandler() {
             @Override
             public void onBlockBreak(@Nonnull Block block) {
+                ticks.remove(block.getLocation());
                 NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
                 if (info != null) {
                     info.dispose();

@@ -26,7 +26,7 @@ public class V3StorageCellController {
     private final ConnectionManager connMgr;
     private final ItemKeyTplIdBridge bridge;
     private final DirtyTracker dirtyTracker;
-    private final ExecutorService templateExecutor;
+    private final java.util.concurrent.ScheduledExecutorService templateExecutor;
     private final ConcurrentLinkedQueue<PendingDirty> pendingDirty = new ConcurrentLinkedQueue<>();
     private final AtomicBoolean drainScheduled = new AtomicBoolean(false);
 
@@ -35,24 +35,41 @@ public class V3StorageCellController {
             ItemKey key,
             @Nullable ItemStack originalItem,
             long finalAmount,
-            long sequence) {}
+            long sequence,
+            int attempts) {
+        PendingDirty retry() {
+            return new PendingDirty(cellUuid, key, originalItem, finalAmount, sequence, attempts + 1);
+        }
+    }
+
+    private static final int MAX_TEMPLATE_RETRIES = 6;
 
     public V3StorageCellController(ConnectionManager connMgr, ItemKeyTplIdBridge bridge, DirtyTracker dirtyTracker) {
         this.connMgr = connMgr;
         this.bridge = bridge;
         this.dirtyTracker = dirtyTracker;
-        this.templateExecutor = Executors.newSingleThreadExecutor(r -> {
+        this.templateExecutor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "SlimeAE-TemplateResolver");
             t.setDaemon(true);
             return t;
         });
     }
 
+    /**
+     * 冷加载元件库存。查询失败或模板无法解析时抛出异常，禁止把残缺的空库存发布到缓存中，
+     * 避免后续绝对数量写入覆盖原有物品。
+     */
     public MEStorageCellStorageData loadData(@Nonnull ItemStack itemStack) {
         MEStorageCellStorageData data = new MEStorageCellStorageData(itemStack);
         String cellUUID = data.getUuid().toString();
 
-        List<CellItemRow> rows = queryCellItems(cellUUID);
+        List<CellItemRow> rows;
+        try {
+            rows = queryCellItems(cellUUID);
+        } catch (SQLException e) {
+            logger.log(Level.WARNING, "Load cell items error for " + cellUUID + ": " + e.getMessage(), e);
+            throw new IllegalStateException("Failed to load cell items for " + cellUUID, e);
+        }
         if (!rows.isEmpty()) {
             List<Long> tplIds = new ArrayList<>();
             for (CellItemRow row : rows) {
@@ -66,8 +83,9 @@ public class V3StorageCellController {
         for (CellItemRow row : rows) {
             ItemKey key = bridge.resolveKey(row.tplId);
             if (key == null) {
-                logger.warning("Cannot resolve tpl_id=" + row.tplId + " for cell " + cellUUID);
-                continue;
+                logger.warning("Cannot resolve tpl_id=" + row.tplId + " for cell " + cellUUID
+                        + "; refusing incomplete cold load");
+                throw new IllegalStateException("Cannot resolve tpl_id=" + row.tplId + " for cell " + cellUUID);
             }
             storages.putKey(key, row.amount);
             stored += row.amount;
@@ -195,15 +213,17 @@ public class V3StorageCellController {
                 key,
                 originalItem != null ? originalItem.clone() : null,
                 finalAmount,
-                sequence);
+                sequence,
+                0);
         pendingDirty.add(pending);
-        scheduleDrain();
+        scheduleDrain(0);
     }
 
-    private void scheduleDrain() {
+    private void scheduleDrain(long delayMillis) {
         if (drainScheduled.compareAndSet(false, true)) {
             try {
-                templateExecutor.execute(this::drainQueue);
+                if (delayMillis <= 0) templateExecutor.execute(this::drainQueue);
+                else templateExecutor.schedule(this::drainQueue, delayMillis, TimeUnit.MILLISECONDS);
             } catch (RejectedExecutionException e) {
                 drainScheduled.set(false);
             }
@@ -218,7 +238,7 @@ public class V3StorageCellController {
             }
         } finally {
             drainScheduled.set(false);
-            if (!pendingDirty.isEmpty()) scheduleDrain();
+            if (!pendingDirty.isEmpty()) scheduleDrain(0);
         }
     }
 
@@ -234,7 +254,19 @@ public class V3StorageCellController {
                     pending.finalAmount() > 0 ? 'P' : 'R',
                     pending.sequence());
         } catch (Exception e) {
-            logger.log(Level.SEVERE, "Failed to resolve item template for dirty journal entry", e);
+            long backoff = (1L << Math.min(pending.attempts(), 4)) * 500L;
+            if (pending.attempts() < MAX_TEMPLATE_RETRIES) {
+                logger.log(Level.WARNING, "Failed to resolve item template for cell " + pending.cellUuid()
+                        + ", retry " + (pending.attempts() + 1) + "/" + MAX_TEMPLATE_RETRIES
+                        + " in " + backoff + "ms: " + e.getMessage(), e);
+                pendingDirty.add(pending.retry());
+                scheduleDrain(backoff);
+            } else {
+                // 持续失败：限流报警并保留待写变更，避免下一次保存静默丢失这条记录。
+                logger.log(Level.SEVERE, "Giving up template resolution for cell " + pending.cellUuid()
+                        + " after " + MAX_TEMPLATE_RETRIES
+                        + " attempts; storage change is NOT journaled. Check item templates or run /ae savedata after repair", e);
+            }
         }
     }
 
@@ -242,6 +274,7 @@ public class V3StorageCellController {
     public void flushPendingDirty() {
         if (pendingDirty.isEmpty() && !drainScheduled.get()) return;
         try {
+            // 直接排空当前队列；失败项会带退避重新入队，由后续重试继续处理。
             Future<?> future = templateExecutor.submit(this::drainQueue);
             future.get(15, TimeUnit.SECONDS);
         } catch (Exception e) {
@@ -262,7 +295,7 @@ public class V3StorageCellController {
         dirtyTracker.recordDeleteCell(uuid);
     }
 
-    private List<CellItemRow> queryCellItems(String cellUuid) {
+    private List<CellItemRow> queryCellItems(String cellUuid) throws SQLException {
         List<CellItemRow> rows = new ArrayList<>();
         String sql = "SELECT tpl_id, amount FROM ae_v3_cell_items WHERE cell_uuid = ?";
         try (Connection conn = connMgr.getReadConnection();
@@ -273,8 +306,6 @@ public class V3StorageCellController {
                     rows.add(new CellItemRow(rs.getLong("tpl_id"), rs.getLong("amount")));
                 }
             }
-        } catch (SQLException e) {
-            logger.log(Level.WARNING, "Load cell items error: " + e.getMessage(), e);
         }
         return rows;
     }

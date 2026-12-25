@@ -54,6 +54,10 @@ public class MEStorageCellStorageData {
         return uuid;
     }
 
+    public void setUuid(@Nonnull UUID uuid) {
+        this.uuid = uuid;
+    }
+
     public long getSize() {
         return size;
     }

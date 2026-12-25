@@ -67,7 +67,18 @@ public class V3FilterController {
 
     public MEStorageCellFilterData loadData(@Nonnull ItemStack itemStack) {
         MEStorageCellFilterData filterData = new MEStorageCellFilterData(itemStack);
-        String cellUuid = filterData.getUuid().toString();
+        return loadDataByUuid(filterData.getUuid(), filterData);
+    }
+
+    /** 仅按 UUID 读取过滤配置，不触碰 ItemStack NBT，可供后台线程调用。 */
+    @Nonnull public MEStorageCellFilterData loadDataByUuid(@Nonnull UUID uuid) {
+        MEStorageCellFilterData filterData = new MEStorageCellFilterData();
+        filterData.setUuid(uuid);
+        return loadDataByUuid(uuid, filterData);
+    }
+
+    @Nonnull private MEStorageCellFilterData loadDataByUuid(@Nonnull UUID uuid, @Nonnull MEStorageCellFilterData filterData) {
+        String cellUuid = uuid.toString();
 
         String sql = "SELECT filter_json FROM ae_v3_cell_meta WHERE cell_uuid = ?";
         try (Connection conn = connMgr.getReadConnection();

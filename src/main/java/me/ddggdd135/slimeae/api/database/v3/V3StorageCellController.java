@@ -65,7 +65,20 @@ public class V3StorageCellController {
      */
     public MEStorageCellStorageData loadData(@Nonnull ItemStack itemStack) {
         MEStorageCellStorageData data = new MEStorageCellStorageData(itemStack);
-        String cellUUID = data.getUuid().toString();
+        return loadDataByUuid(data.getUuid(), data);
+    }
+
+    /** 仅按 UUID 查询并反序列化模板，不触碰 ItemStack NBT，可供后台线程调用。 */
+    @Nonnull public MEStorageCellStorageData loadDataByUuid(@Nonnull UUID uuid, long size) {
+        MEStorageCellStorageData data = new MEStorageCellStorageData();
+        data.setUuid(uuid);
+        data.setSize(size);
+        data.setStorages(new ItemHashMap<>());
+        return loadDataByUuid(uuid, data);
+    }
+
+    @Nonnull private MEStorageCellStorageData loadDataByUuid(@Nonnull UUID uuid, @Nonnull MEStorageCellStorageData data) {
+        String cellUUID = uuid.toString();
 
         List<CellItemRow> rows;
         try {

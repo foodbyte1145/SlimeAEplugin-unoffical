@@ -35,6 +35,7 @@ public class MEStorageCellCache implements IStorage {
     private static final Set<UUID> warnedCells = ConcurrentHashMap.newKeySet();
     private static final Set<UUID> loadingCells = ConcurrentHashMap.newKeySet();
     private static final Map<UUID, Long> failedLoads = new ConcurrentHashMap<>();
+    private static final Map<UUID, Integer> asyncFailures = new ConcurrentHashMap<>();
     private static final Map<UUID, List<Runnable>> readyCallbacks = new ConcurrentHashMap<>();
     private static final long LOAD_RETRY_BACKOFF_MS = 1000L;
     private static volatile MEStorageCellCache creativeInstance;
@@ -160,32 +161,62 @@ public class MEStorageCellCache implements IStorage {
     }
 
     /**
-     * 后台冷加载：主线程仅读取 UUID 并克隆物品，模板计数/库存与过滤查询全部在异步线程完成，
-     * 成功后回到主线程触发 onReady。返回 false 表示尚未就绪，调用方应保留刷新标记等待回调。
+     * 后台冷加载：主线程负责全部 ItemStack/NBT 读取，异步线程只按 UUID 做数据库查询与模板反序列化，
+     * 完成后回主线程发布缓存并触发 onReady。返回 false 表示尚未就绪，调用方应保留刷新标记等待回调。
      */
-    public static boolean preloadAsync(@Nonnull ItemStack itemStack, @Nonnull Runnable onReady) {
+    public static boolean preloadAsync(
+            @Nonnull ItemStack itemStack, @Nonnull java.util.function.Supplier<ItemStack> mainThreadSupplier,
+            @Nonnull Runnable onReady) {
+        // 创造元件与普通终端同步预载规则保持一致，不能进入数据库冷加载流程。
+        if (MEItemStorageCell.isCreativeCellItem(itemStack)
+                || !MEItemStorageCell.isStorageCell(itemStack)
+                || !MEItemStorageCell.isCurrentServer(itemStack)) return true;
         UUID uuid = uuidOf(itemStack);
         if (uuid == null) return getMEStorageCellCache(itemStack) != null;
-        if (cache.containsKey(uuid)) return true;
+        if (cache.containsKey(uuid)) {
+            asyncFailures.remove(uuid);
+            return true;
+        }
         Long failedAt = failedLoads.get(uuid);
         if (failedAt != null && System.currentTimeMillis() - failedAt < LOAD_RETRY_BACKOFF_MS) return false;
         if (!loadingCells.add(uuid)) return false;
         whenReady(uuid, onReady);
-        ItemStack snapshot = itemStack.clone();
+        long size = MEItemStorageCell.getSize(itemStack);
         try {
             Bukkit.getScheduler().runTaskAsynchronously(SlimeAEPlugin.getInstance(), () -> {
                 try {
-                    MEStorageCellCache loaded = getMEStorageCellCache(snapshot);
+                    var storageController = SlimeAEPlugin.getStorageCellStorageDataController();
+                    var filterController = SlimeAEPlugin.getStorageCellFilterDataController();
+                    int maxCustom = NetworkInfo.getStorageMaxCustomTemplatesPerCell();
+                    if (maxCustom > 0 && storageController.countCustomTemplates(uuid.toString()) > maxCustom) {
+                        Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
+                            loadingCells.remove(uuid);
+                            warnedCells.add(uuid);
+                            failedLoads.put(uuid, System.currentTimeMillis());
+                            SlimeAEPlugin.getInstance()
+                                    .getLogger()
+                                    .warning("[SlimeAE] 存储元件 " + uuid + " 含超过上限 " + maxCustom
+                                            + " 种 CUSTOM 模板，后台冷加载已跳过；请手持元件运行 /ae clean customdata");
+                        });
+                        return;
+                    }
+                    me.ddggdd135.slimeae.api.MEStorageCellStorageData storageData =
+                            storageController.loadDataByUuid(uuid, size);
+                    me.ddggdd135.slimeae.api.MEStorageCellFilterData filterData =
+                            filterController.loadDataByUuid(uuid);
                     Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
                         loadingCells.remove(uuid);
-                        if (loaded != null) {
-                            failedLoads.remove(uuid);
-                            fireReadyCallbacks(uuid);
-                        } else {
+                        if (!uuid.equals(storageData.getUuid()) || !uuid.equals(filterData.getUuid())) {
                             failedLoads.put(uuid, System.currentTimeMillis());
+                            return;
                         }
+                        if (!cache.containsKey(uuid)) new MEStorageCellCache(storageData, filterData);
+                        failedLoads.remove(uuid);
+                        asyncFailures.remove(uuid);
+                        fireReadyCallbacks(uuid);
                     });
                 } catch (Throwable e) {
+                    int failures = asyncFailures.merge(uuid, 1, Integer::sum);
                     Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
                         loadingCells.remove(uuid);
                         failedLoads.put(uuid, System.currentTimeMillis());
@@ -193,6 +224,14 @@ public class MEStorageCellCache implements IStorage {
                                 .getLogger()
                                 .log(java.util.logging.Level.WARNING,
                                         "Async cold load failed for cell " + uuid + ", will retry", e);
+                        // 连续两次后台失败时回退主线程同步加载，避免特定线程环境导致元件永久不可用。
+                        if (failures >= 2) {
+                            asyncFailures.remove(uuid);
+                            failedLoads.remove(uuid);
+                            ItemStack fresh = mainThreadSupplier.get();
+                            if (fresh != null) preload(fresh);
+                            fireReadyCallbacks(uuid);
+                        }
                     });
                 }
             });
@@ -270,8 +309,9 @@ public class MEStorageCellCache implements IStorage {
     public static boolean isProtected(@Nonnull UUID uuid) {
         if (activeCells.contains(uuid)) return true;
         var db = SlimeAEPlugin.getV3DatabaseManager();
-        if (db != null && db.getDirtyTracker().hasPendingChanges(uuid)) return true;
-        var filterController = SlimeAEPlugin.getStorageCellFilterDataController();
+        if (db == null) return false;
+        if (db.getDirtyTracker() != null && db.getDirtyTracker().hasPendingChanges(uuid)) return true;
+        var filterController = db.getFilterController();
         return filterController != null && filterController.hasPendingChanges(uuid);
     }
 
@@ -287,6 +327,7 @@ public class MEStorageCellCache implements IStorage {
         warnedCells.remove(uuid);
         loadingCells.remove(uuid);
         failedLoads.remove(uuid);
+        asyncFailures.remove(uuid);
     }
 
     /** 在元件 lore 最上行添加"数据过大"提示（幂等）；返回 true 表示本次实际修改了 lore。 */

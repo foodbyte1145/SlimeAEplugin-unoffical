@@ -75,6 +75,10 @@ public class MEStorageCellFilterData {
         return uuid;
     }
 
+    public void setUuid(@Nonnull UUID uuid) {
+        this.uuid = uuid;
+    }
+
     public boolean isReversed() {
         return isReversed;
     }

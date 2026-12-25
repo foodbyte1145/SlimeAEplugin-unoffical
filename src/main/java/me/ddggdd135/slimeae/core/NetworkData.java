@@ -266,17 +266,19 @@ public class NetworkData {
                     state.slotIndex = 0;
                     continue;
                 }
-                int[] slots = state.currentSlots;
-                while (state.slotIndex < slots.length) {
-                    ItemStack itemStack = blockMenu.getItemInSlot(slots[state.slotIndex++]);
-                    if (MEItemStorageCell.isStorageCell(itemStack)
-                            && MEItemStorageCell.isCurrentServer(itemStack)) {
-                        if (!MEStorageCellCache.preloadAsync(itemStack,
-                                () -> { if (!info.isDisposed()) info.setNeedsStorageUpdate(true); })) {
-                            // 冷加载在后台线程进行或失败退避中，禁止发布残缺快照。
-                            info.setNeedsStorageUpdate(true);
-                            return false;
-                        }
+                    int[] slots = state.currentSlots;
+                    while (state.slotIndex < slots.length) {
+                        int slot = state.slotIndex++;
+                        ItemStack itemStack = blockMenu.getItemInSlot(slots[slot]);
+                        if (MEItemStorageCell.isStorageCell(itemStack)
+                                && MEItemStorageCell.isCurrentServer(itemStack)) {
+                            if (!MEStorageCellCache.preloadAsync(itemStack,
+                                    () -> blockMenu.getItemInSlot(slots[slot]),
+                                    () -> { if (!info.isDisposed()) info.setNeedsStorageUpdate(true); })) {
+                                // 冷加载在后台线程进行或失败退避中，禁止发布残缺快照。
+                                info.setNeedsStorageUpdate(true);
+                                return false;
+                            }
                         MEStorageCellCache result = MEItemStorageCell.getStorageFast(itemStack);
                         if (result == null) {
                             info.setNeedsStorageUpdate(true);

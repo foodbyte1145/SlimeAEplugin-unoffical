@@ -3,20 +3,23 @@ package me.ddggdd135.slimeae.api.database.v3;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import java.nio.charset.StandardCharsets;
 import java.sql.*;
+import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
 import me.ddggdd135.slimeae.utils.SerializeUtils;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
 
 public class ItemTemplateRegistry {
     private static final Logger logger = Logger.getLogger("SlimeAE-Templates");
-    private final ConcurrentHashMap<String, Long> compositeKeyToTplId = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, ItemTemplate> tplIdToTemplate = new ConcurrentHashMap<>();
+    /** 与桥接层一致的 2 万条上限；淘汰后仍可从数据库按 key/tplId 重查。 */
+    private static final int TEMPLATE_CACHE_LIMIT = 20_000;
+    private final Map<String, Long> compositeKeyToTplId = BoundedCache.create(TEMPLATE_CACHE_LIMIT);
+    private final Map<Long, ItemTemplate> tplIdToTemplate = BoundedCache.create(TEMPLATE_CACHE_LIMIT);
     private final ConnectionManager connMgr;
     private final DDLProvider ddl;
 

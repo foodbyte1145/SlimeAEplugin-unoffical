@@ -95,6 +95,10 @@ public class V3FilterController {
         scheduleSave();
     }
 
+    public boolean hasPendingChanges(@Nonnull UUID uuid) {
+        return pendingSaves.containsKey(uuid);
+    }
+
     private void scheduleSave() {
         scheduleSave(0);
     }

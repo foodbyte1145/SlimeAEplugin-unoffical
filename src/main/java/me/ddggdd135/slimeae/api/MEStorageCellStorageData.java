@@ -16,7 +16,9 @@ import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
 import org.bukkit.inventory.ItemStack;
 
 public class MEStorageCellStorageData {
-    private static final Map<UUID, MEStorageCellStorageData> cache = new ConcurrentHashMap<>();
+    private static final Map<UUID, MEStorageCellStorageData> cache =
+            me.ddggdd135.slimeae.core.slimefun.BoundedCache.create(
+                    16384, me.ddggdd135.slimeae.api.items.MEStorageCellCache::isProtected);
     private volatile UUID uuid;
     private volatile ItemHashMap<Long> storages;
     private volatile long stored;

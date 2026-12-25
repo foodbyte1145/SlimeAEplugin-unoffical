@@ -5,7 +5,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.*;
-import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -27,8 +27,12 @@ public class V3StorageCellController {
     private final ItemKeyTplIdBridge bridge;
     private final DirtyTracker dirtyTracker;
     private final java.util.concurrent.ScheduledExecutorService templateExecutor;
-    private final ConcurrentLinkedQueue<PendingDirty> pendingDirty = new ConcurrentLinkedQueue<>();
+    /** 按 (元件, 物品键) 合并：高频改写同一物品时只保留最新序列号，避免队列无界增长。 */
+    private final Map<PendingDirtyKey, PendingDirty> pendingDirty = new ConcurrentHashMap<>();
     private final AtomicBoolean drainScheduled = new AtomicBoolean(false);
+    private volatile long retryAfterNanos = 0L;
+
+    private record PendingDirtyKey(UUID cellUuid, ItemKey key) {}
 
     private record PendingDirty(
             UUID cellUuid,
@@ -215,7 +219,8 @@ public class V3StorageCellController {
                 finalAmount,
                 sequence,
                 0);
-        pendingDirty.add(pending);
+        PendingDirtyKey id = new PendingDirtyKey(cellUuid, key);
+        pendingDirty.merge(id, pending, (current, next) -> next.sequence() >= current.sequence() ? next : current);
         scheduleDrain(0);
     }
 
@@ -231,14 +236,20 @@ public class V3StorageCellController {
     }
 
     private void drainQueue() {
+        retryAfterNanos = 0L;
         try {
-            PendingDirty pending;
-            while ((pending = pendingDirty.poll()) != null) {
-                resolvePending(pending);
+            for (Map.Entry<PendingDirtyKey, PendingDirty> entry : pendingDirty.entrySet()) {
+                PendingDirty pending = entry.getValue();
+                if (pendingDirty.remove(entry.getKey(), pending)) {
+                    resolvePending(pending);
+                }
             }
         } finally {
             drainScheduled.set(false);
-            if (!pendingDirty.isEmpty()) scheduleDrain(0);
+            if (!pendingDirty.isEmpty()) {
+                long delay = Math.max(0L, (retryAfterNanos - System.nanoTime()) / 1_000_000L);
+                scheduleDrain(delay);
+            }
         }
     }
 
@@ -259,7 +270,10 @@ public class V3StorageCellController {
                 logger.log(Level.WARNING, "Failed to resolve item template for cell " + pending.cellUuid()
                         + ", retry " + (pending.attempts() + 1) + "/" + MAX_TEMPLATE_RETRIES
                         + " in " + backoff + "ms: " + e.getMessage(), e);
-                pendingDirty.add(pending.retry());
+                PendingDirty retry = pending.retry();
+                pendingDirty.merge(new PendingDirtyKey(pending.cellUuid(), pending.key()), retry,
+                        (current, next) -> next.sequence() >= current.sequence() ? next : current);
+                retryAfterNanos = Math.max(retryAfterNanos, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(backoff));
                 scheduleDrain(backoff);
             } else {
                 // 持续失败：限流报警并保留待写变更，避免下一次保存静默丢失这条记录。
@@ -295,7 +309,7 @@ public class V3StorageCellController {
 
     public void delete(@Nonnull UUID uuid) {
         // 丢弃排队中的旧模板变更，防止删盘后被延迟写回。
-        pendingDirty.removeIf(pending -> pending.cellUuid().equals(uuid));
+        pendingDirty.keySet().removeIf(id -> id.cellUuid().equals(uuid));
         dirtyTracker.recordDeleteCell(uuid);
     }
 

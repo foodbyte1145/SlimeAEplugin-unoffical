@@ -27,7 +27,11 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
 public class MEStorageCellCache implements IStorage {
-    private static final Map<UUID, MEStorageCellCache> cache = new ConcurrentHashMap<>();
+    private static final int CACHE_LIMIT = 16384;
+    /** 当前已发布到网络快照中的元件，不允许被内存上限淘汰。 */
+    private static final Set<UUID> activeCells = ConcurrentHashMap.newKeySet();
+    private static final Map<UUID, MEStorageCellCache> cache =
+            me.ddggdd135.slimeae.core.slimefun.BoundedCache.create(CACHE_LIMIT, MEStorageCellCache::isProtected);
     private static final Set<UUID> warnedCells = ConcurrentHashMap.newKeySet();
     private static final Map<UUID, Long> failedLoads = new ConcurrentHashMap<>();
     private static final Map<UUID, List<Runnable>> readyCallbacks = new ConcurrentHashMap<>();
@@ -213,6 +217,21 @@ public class MEStorageCellCache implements IStorage {
 
     @Nullable public static MEStorageCellCache getMEStorageCellCache(@Nonnull UUID uuid) {
         return cache.getOrDefault(uuid, null);
+    }
+
+    /** 活跃或尚有未落盘变更的元件必须保留在缓存中，避免重载成旧值。 */
+    public static boolean isProtected(@Nonnull UUID uuid) {
+        if (activeCells.contains(uuid)) return true;
+        var db = SlimeAEPlugin.getV3DatabaseManager();
+        if (db != null && db.getDirtyTracker().hasPendingChanges(uuid)) return true;
+        var filterController = SlimeAEPlugin.getStorageCellFilterDataController();
+        return filterController != null && filterController.hasPendingChanges(uuid);
+    }
+
+    /** 网络发布新存储快照时同步活跃元件集合，供缓存淘汰器保护。 */
+    public static void replaceActiveCells(@Nonnull Collection<UUID> uuids) {
+        activeCells.clear();
+        activeCells.addAll(uuids);
     }
 
     /** 清除指定元件的内存缓存与告警记录，供管理命令清理数据后即时恢复。 */

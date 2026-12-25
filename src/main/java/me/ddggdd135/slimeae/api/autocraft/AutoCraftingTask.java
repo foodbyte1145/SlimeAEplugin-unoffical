@@ -61,6 +61,9 @@ public class AutoCraftingTask implements IDisposable {
     /** 限制后台配方计算并发，防止大量自动触发同时打满 CPU 拖低 TPS。 */
     private static final Semaphore ASYNC_PLAN_PERMITS = new Semaphore(
             Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors() / 2)));
+    /** 主线程复制整网库存前先申请名额：限制排队中的规划数，避免等待者各自持有整网库存副本。 */
+    private static final int MAX_PENDING_PLANS = 64;
+    private static final Semaphore PLAN_ADMISSION = new Semaphore(MAX_PENDING_PLANS);
 
     private record ComputationResult(
             List<CraftStep> steps,
@@ -118,19 +121,39 @@ public class AutoCraftingTask implements IDisposable {
             @Nonnull Consumer<AutoCraftingTask> onSuccess,
             @Nonnull Consumer<Throwable> onFailure,
             int attempt) {
+        if (!PLAN_ADMISSION.tryAcquire()) {
+            onFailure.accept(new IllegalStateException("合成规划队列已满，请稍后重试"));
+            return;
+        }
+        java.util.concurrent.atomic.AtomicBoolean released = new java.util.concurrent.atomic.AtomicBoolean(false);
+        Runnable releaseSlot = () -> {
+            if (released.compareAndSet(false, true)) PLAN_ADMISSION.release();
+        };
         if (info.isDisposed() || !SlimeAEPlugin.getNetworkData().AllNetworkData.contains(info)) {
+            releaseSlot.run();
             onFailure.accept(new IllegalStateException("网络状态已变化"));
             return;
         }
-        ItemHashMap<Long> snapshot = captureSnapshot(info);
-        String fingerprint = info.getStorage().getContentFingerprint();
+        ItemHashMap<Long> snapshot;
+        String fingerprint;
+        try {
+            snapshot = captureSnapshot(info);
+            fingerprint = info.getStorage().getContentFingerprint();
+        } catch (Throwable t) {
+            releaseSlot.run();
+            onFailure.accept(t);
+            return;
+        }
         try {
             Bukkit.getScheduler().runTaskAsynchronously(SlimeAEPlugin.getInstance(), () -> {
                 try {
                     ASYNC_PLAN_PERMITS.acquire();
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> onFailure.accept(e));
+                    Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
+                        releaseSlot.run();
+                        onFailure.accept(e);
+                    });
                     return;
                 }
                 ComputationResult computed;
@@ -138,42 +161,54 @@ public class AutoCraftingTask implements IDisposable {
                     computed = computeRecipeSteps(info, recipe, count, snapshot);
                 } catch (Throwable t) {
                     ASYNC_PLAN_PERMITS.release();
-                    Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> onFailure.accept(t));
+                    Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
+                        releaseSlot.run();
+                        onFailure.accept(t);
+                    });
                     return;
                 }
                 ASYNC_PLAN_PERMITS.release();
                 Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
-                    if (info.isDisposed() || !SlimeAEPlugin.getNetworkData().AllNetworkData.contains(info)) {
-                        onFailure.accept(new IllegalStateException("网络状态已变化"));
-                        return;
-                    }
-                    // 计算期间网络存储可能变化；指纹不一致时最多重算一次，避免基于旧快照规划
-                    info.getStorage().invalidateStorageCache();
-                    if (!fingerprint.equals(info.getStorage().getContentFingerprint()) && attempt < 1) {
-                        createAsync(info, recipe, count, onSuccess, onFailure, attempt + 1);
-                        return;
-                    }
-                    AutoCraftingTask created = null;
                     try {
-                        created = new AutoCraftingTask(info, recipe, count, computed);
-                        onSuccess.accept(created);
-                    } catch (Throwable t) {
-                        // 回调异常时归还预扣原料，避免未注册的任务把物品带走
-                        if (created != null) created.dispose();
-                        onFailure.accept(t);
+                        if (info.isDisposed() || !SlimeAEPlugin.getNetworkData().AllNetworkData.contains(info)) {
+                            onFailure.accept(new IllegalStateException("网络状态已变化"));
+                            return;
+                        }
+                        // 计算期间网络存储可能变化；指纹不一致时最多重算一次，避免基于旧快照规划
+                        info.getStorage().invalidateStorageCache();
+                        if (!fingerprint.equals(info.getStorage().getContentFingerprint()) && attempt < 1) {
+                            releaseSlot.run();
+                            createAsync(info, recipe, count, onSuccess, onFailure, attempt + 1);
+                            return;
+                        }
+                        AutoCraftingTask created = null;
+                        try {
+                            created = new AutoCraftingTask(info, recipe, count, computed);
+                            onSuccess.accept(created);
+                        } catch (Throwable t) {
+                            // 回调异常时归还预扣原料，避免未注册的任务把物品带走
+                            if (created != null) created.dispose();
+                            onFailure.accept(t);
+                        }
+                    } finally {
+                        releaseSlot.run();
                     }
                 });
             });
         } catch (IllegalStateException e) {
             // 关服阶段调度器已停止，退回同步执行以保留原有行为
-            AutoCraftingTask created = null;
             try {
-                created = new AutoCraftingTask(
-                        info, recipe, count, computeRecipeSteps(info, recipe, count, snapshot));
-                onSuccess.accept(created);
-            } catch (Throwable t) {
-                if (created != null) created.dispose();
-                onFailure.accept(t);
+                AutoCraftingTask created = null;
+                try {
+                    created = new AutoCraftingTask(
+                            info, recipe, count, computeRecipeSteps(info, recipe, count, snapshot));
+                    onSuccess.accept(created);
+                } catch (Throwable t) {
+                    if (created != null) created.dispose();
+                    onFailure.accept(t);
+                }
+            } finally {
+                releaseSlot.run();
             }
         }
     }

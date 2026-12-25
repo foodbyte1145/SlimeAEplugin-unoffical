@@ -307,11 +307,14 @@ public class NetworkData {
         // 因此必须从展开后的集合中筛选元件；直接在循环里判断 storage instanceof 会漏掉这些元件，
         // 导致 getStorageCells() 恒为空（量子 IO 端口、ME 清理器均依赖它）。
         StorageCollection storageCells = new StorageCollection();
+        java.util.List<UUID> activeUuids = new java.util.ArrayList<>();
         for (IStorage storage : storageNoNetworks.getStorages()) {
-            if (storage instanceof MEStorageCellCache) {
-                storageCells.addStorage(storage);
+            if (storage instanceof MEStorageCellCache cell) {
+                storageCells.addStorage(cell);
+                if (cell.getUuid() != null) activeUuids.add(cell.getUuid());
             }
         }
+        MEStorageCellCache.replaceActiveCells(activeUuids);
         // 主线程预热聚合缓存：NetworksExpansion 的异步事件线程只读该缓存构建 barrel 视图，
         // 避免跨线程触发 rebuildStorageCacheLocked 与底层 ItemStack 操作。
         storageNoNetworks.getStorageUnsafe();

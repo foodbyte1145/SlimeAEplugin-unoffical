@@ -45,8 +45,9 @@ public class CraftTaskPersistence {
     }
 
     private boolean submitWrite(Callable<Boolean> write) {
+        // 主线程最长等待 5 秒，低于 Paper 10 秒 watchdog；超时返回 false 由调用方保留内存任务。
         try {
-            return writeExecutor.submit(write).get(15, TimeUnit.SECONDS);
+            return writeExecutor.submit(write).get(5, TimeUnit.SECONDS);
         } catch (RejectedExecutionException e) {
             try {
                 return write.call();
@@ -227,18 +228,35 @@ public class CraftTaskPersistence {
 
     /** 普通定期备份：与挂起写入共用单线程顺序队列和单调递增版本号，旧备份不能覆盖挂起状态。 */
     public void save(AutoCraftingTask task) {
+        // 快照同样在调用线程捕获，保证后台写线程永不等待 task 监视器。
+        TaskSnapshot snap;
+        try {
+            snap = TaskSnapshot.capture(task);
+        } catch (Exception e) {
+            logger.log(Level.WARNING, "Failed to capture craft task " + task.getTaskId(), e);
+            return;
+        }
         writeExecutor.execute(() -> {
             try {
-                writeTask(TaskSnapshot.capture(task), false, persistenceVersion.incrementAndGet());
+                writeTask(snap, false, persistenceVersion.incrementAndGet());
             } catch (Exception e) {
-                logger.log(Level.WARNING, "Failed to capture craft task " + task.getTaskId(), e);
+                logger.log(Level.WARNING, "Failed to save craft task " + task.getTaskId(), e);
             }
         });
     }
 
     /** 挂起必须得到数据库确认；失败时返回 false，调用方保留内存任务。 */
     public boolean saveSuspended(AutoCraftingTask task) {
-        return submitWrite(() -> writeTask(TaskSnapshot.capture(task), true, persistenceVersion.incrementAndGet()));
+        // 调用方（suspend）已持有 task 监视器：快照必须在调用线程捕获，
+        // 否则后台写线程执行 TaskSnapshot.capture 的 synchronized(task) 会与主线程 future.get() 死锁。
+        TaskSnapshot snap;
+        try {
+            snap = TaskSnapshot.capture(task);
+        } catch (Exception e) {
+            logger.log(Level.WARNING, "Failed to capture suspended craft task " + task.getTaskId(), e);
+            return false;
+        }
+        return submitWrite(() -> writeTask(snap, true, persistenceVersion.incrementAndGet()));
     }
 
     private boolean writeTask(TaskSnapshot snap, boolean suspended, long version) {

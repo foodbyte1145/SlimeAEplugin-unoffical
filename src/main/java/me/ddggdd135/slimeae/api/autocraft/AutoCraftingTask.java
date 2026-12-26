@@ -877,10 +877,10 @@ public class AutoCraftingTask implements IDisposable {
         if (pass == null) {
             int parallelism = 1;
             if (!stepDependencies.isEmpty() && NetworkInfo.isParallelEnabled()) {
-                int processorCount = info.getParallelProcessorCount();
-                parallelism = processorCount == Integer.MAX_VALUE
-                        ? Integer.MAX_VALUE
-                        : Math.min(processorCount + 1, NetworkInfo.getMaxParallelism());
+                parallelism = resolveParallelism(
+                        info.getParallelProcessorCount(),
+                        NetworkInfo.getMaxParallelism(),
+                        info.hasInfiniteParallelProcessor());
             }
             List<CraftStep> ready = getReadySteps(parallelism);
             if (ready.isEmpty()) {
@@ -934,6 +934,18 @@ public class AutoCraftingTask implements IDisposable {
 
         if (!menu.getInventory().getViewers().isEmpty()) refreshGUI(54);
         return true;
+    }
+
+    /**
+     * 与普通并行处理器使用同一条“处理器数量 + 1”的调度路径。无限元件只把配置上限替换为 int 可表示的最大并行度；
+     * 普通处理器计数不承载哨兵值，配置上限仍对普通处理器生效。
+     */
+    static int resolveParallelism(int processorCount, int maxParallelism, boolean infiniteParallelProcessor) {
+        if (infiniteParallelProcessor) {
+            return Integer.MAX_VALUE;
+        }
+        long requested = (long) Math.max(0, processorCount) + 1L;
+        return (int) Math.min(requested, Math.max(1, maxParallelism));
     }
 
     private List<CraftStep> getReadySteps(int maxParallelism) {

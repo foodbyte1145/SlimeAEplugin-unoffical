@@ -460,10 +460,11 @@ public class NetworkData {
                         if (obj instanceof ParallelDriver driver) {
                             SlimefunBlockData bd = StorageCacheUtils.getBlock(location);
                             if (bd != null && SlimefunItem.getById(bd.getSfId()) instanceof ParallelDriver) {
-                                state.totalParallelProcessors = (int) Math.min(
-                                        Integer.MAX_VALUE,
-                                        (long) state.totalParallelProcessors
-                                                + driver.getProcessorCount(location.getBlock()));
+                                Block block = location.getBlock();
+                                if (driver.hasInfiniteParallelProcessor(block)) {
+                                    state.infiniteParallelProcessor = true;
+                                }
+                                state.totalParallelProcessors += driver.getProcessorCount(block);
                             }
                         }
                         break;
@@ -583,6 +584,7 @@ public class NetworkData {
         info.replaceRecipeMap(state.newRecipeMap);
         info.replaceVirtualCraftingDeviceSpeeds(state.newSpeeds);
         info.setParallelProcessorCount(state.totalParallelProcessors);
+        info.setInfiniteParallelProcessor(state.infiniteParallelProcessor);
 
         Set<CraftingRecipe> recipesWithoutDevice = new HashSet<>(state.allHolderRecipes);
         recipesWithoutDevice.removeAll(newCachedRecipes);

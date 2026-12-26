@@ -96,14 +96,27 @@ public class ParallelDriver extends SlimefunItem implements IMEObject, Inventory
             ItemStack item = menu.getItemInSlot(slot);
             if (item != null && !item.getType().isAir()) {
                 String sfId = me.ddggdd135.slimeae.utils.ItemUtils.getSlimefunId(item);
-                if ("INFINITE_PARALLEL_PROCESSOR".equals(sfId)) {
-                    return Integer.MAX_VALUE;
-                }
                 if ("PARALLEL_PROCESSOR".equals(sfId)) {
                     count += item.getAmount();
                 }
             }
         }
         return count;
+    }
+
+    /** 无限并行元件只解除并行上限，不参与普通并行处理器的数量累加。 */
+    public boolean hasInfiniteParallelProcessor(@Nonnull Block block) {
+        BlockMenu menu = StorageCacheUtils.getMenu(block.getLocation());
+        if (menu == null) return false;
+        for (int slot : getProcessorSlots()) {
+            ItemStack item = menu.getItemInSlot(slot);
+            if (item != null
+                    && !item.getType().isAir()
+                    && "INFINITE_PARALLEL_PROCESSOR"
+                            .equals(me.ddggdd135.slimeae.utils.ItemUtils.getSlimefunId(item))) {
+                return true;
+            }
+        }
+        return false;
     }
 }

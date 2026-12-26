@@ -6,6 +6,16 @@ import org.junit.jupiter.api.Test;
 
 class NetworkMetricsTest {
     @Test
+    void indexMetricsCountInputRowsAndUseTheEffectiveDeadline() {
+        NetworkMetrics metrics = new NetworkMetrics();
+        metrics.recipeIndexBatch(0, 100, 126, 110);
+        metrics.recipeIndexBatch(3, 200, 215, 220);
+        metrics.recipeIndexBatch(2, 300, 320, 315);
+        assertTrue(metrics.report().contains("&e配方索引处理输入 5，单批最大超出 16 ns"));
+        assertEquals("&f配方索引预热 n=3 P50=20 P95=26 超限=2", metrics.recipeIndex.summary());
+    }
+
+    @Test
     void nearestRankUsesRecentSamplesButCountsEveryDeadlineMiss() {
         NetworkMetrics.Timing timing = new NetworkMetrics.Timing("phase");
         assertEquals("&fphase n=0", timing.summary());

@@ -10,7 +10,8 @@ import io.github.thebusybiscuit.slimefun4.implementation.items.altar.AncientAlta
 import io.github.thebusybiscuit.slimefun4.libraries.dough.items.ItemStackSnapshot;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
+import java.util.logging.Level;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
@@ -24,6 +25,7 @@ import me.ddggdd135.slimeae.api.wrappers.CraftCraftingBlockRecipe;
 import me.ddggdd135.slimeae.core.items.SlimeAEItems;
 import me.ddggdd135.slimeae.core.recipes.SlimefunAERecipeTypes;
 import me.ddggdd135.slimeae.integrations.*;
+import me.ddggdd135.slimeae.tasks.NetworkMetrics;
 import me.mrCookieSlime.Slimefun.Objects.SlimefunItem.abstractItems.AContainer;
 import me.mrCookieSlime.Slimefun.Objects.SlimefunItem.abstractItems.MachineRecipe;
 import org.bukkit.Bukkit;
@@ -35,10 +37,8 @@ public class RecipeUtils {
     public static final Map<RecipeType, SlimefunItem> CRAFTING_TABLE_TYPES = new HashMap<>();
     public static final Map<RecipeType, SlimefunItem> LARGE_TYPES = new HashMap<>();
 
-    /** 配方输入列表缓存：getInputs 原本每次调用都要遍历全服 Slimefun 注册表。 */
-    private static final Map<RecipeType, List<ItemStack[]>> INPUT_CACHE = new ConcurrentHashMap<>();
-    /** 完整候选索引（输入+输出+类型）：反查时只做 matchesAll，不再重复调用 getOutputs 扫机器配方。 */
-    private static final Map<RecipeType, List<CraftingRecipe>> RECIPE_INDEX = new ConcurrentHashMap<>();
+    private static boolean warmupEnabled;
+    private static volatile RecipeIndex<RecipeType, ItemStack[], CraftingRecipe> index = newIndex();
 
     private static boolean initialized = false;
 
@@ -331,14 +331,15 @@ public class RecipeUtils {
 
     @Nullable public static CraftingRecipe getRecipe(
             @Nonnull ItemStack[] input, @Nonnull ItemStack[] output, Map<RecipeType, SlimefunItem> supported) {
+        var generation = index;
+        ItemStack[] original = input; // 原版回退分支会把 input 补齐为九格。
+        Predicate<ItemStack[]> possible = raw -> fastMaterialMatches(original, raw);
+        Predicate<CraftingRecipe> matches = candidate -> ItemUtils.matchesAll(original, candidate.getInput(), true)
+                && ItemUtils.matchesAll(output, candidate.getOutput(), true);
         for (Map.Entry<RecipeType, SlimefunItem> entry : supported.entrySet()) {
             if (entry.getValue() == null) continue;
-            // 使用预构建索引：输入列表与输出均只构建一次，此后每次反查只做 matchesAll
-            for (CraftingRecipe candidate : getRecipeIndex(entry.getKey())) {
-                if (!ItemUtils.matchesAll(input, candidate.getInput(), true)) continue;
-                if (!ItemUtils.matchesAll(output, candidate.getOutput(), true)) continue;
-                return candidate;
-            }
+            CraftingRecipe candidate = generation.find(entry.getKey(), possible, matches);
+            if (candidate != null) return candidate;
         }
 
         // 校验输入中是否包含粘液物品，粘液物品不应该用原版配方合成
@@ -431,12 +432,7 @@ public class RecipeUtils {
     }
 
     public static List<ItemStack[]> getInputs(RecipeType recipeType) {
-        List<ItemStack[]> cached = INPUT_CACHE.get(recipeType);
-        if (cached != null) return cached;
-        List<ItemStack[]> built = buildInputs(recipeType);
-        List<ItemStack[]> immutable = Collections.unmodifiableList(new ArrayList<>(built));
-        INPUT_CACHE.put(recipeType, immutable);
-        return immutable;
+        return index.inputs(recipeType);
     }
 
     private static List<ItemStack[]> buildInputs(RecipeType recipeType) {
@@ -498,23 +494,56 @@ public class RecipeUtils {
      * 反查时只做 matchesAll，不再为每条候选重扫机器配方列表。
      */
     @Nonnull public static List<CraftingRecipe> getRecipeIndex(@Nonnull RecipeType recipeType) {
-        List<CraftingRecipe> cached = RECIPE_INDEX.get(recipeType);
-        if (cached != null) return cached;
-        List<CraftingRecipe> built = new ArrayList<>();
-        for (ItemStack[] input : getInputs(recipeType)) {
-            ItemStack[] output = getOutputs(recipeType, input);
-            if (output.length == 0) continue;
-            built.add(new CraftingRecipe(getCraftType(recipeType), input, output));
-        }
-        List<CraftingRecipe> immutable = Collections.unmodifiableList(built);
-        RECIPE_INDEX.put(recipeType, immutable);
-        return immutable;
+        return index.full(recipeType);
+    }
+
+    private static RecipeIndex<RecipeType, ItemStack[], CraftingRecipe> newIndex() {
+        List<RecipeType> types = warmupEnabled
+                ? SUPPORTED_RECIPE_TYPES.entrySet().stream()
+                        .filter(entry -> entry.getValue() != null)
+                        .map(Map.Entry::getKey)
+                        .toList()
+                : List.of();
+        return new RecipeIndex<>(types, RecipeUtils::buildInputs, RecipeUtils::buildCandidate, System::nanoTime);
+    }
+
+    @Nullable private static CraftingRecipe buildCandidate(RecipeType type, ItemStack[] input) {
+        // 多方块机器按原始输入数组的身份查找输出，不可改用查询方的数组或副本。
+        ItemStack[] output = getOutputs(type, input);
+        return output.length == 0 ? null : new CraftingRecipe(getCraftType(type), input, output);
     }
 
     /** 附属/配方注册完成后调用，清掉可能过早固化的输入与候选索引。 */
     public static void invalidateRecipeIndex() {
-        INPUT_CACHE.clear();
-        RECIPE_INDEX.clear();
+        index = newIndex();
+    }
+
+    public static void resetRecipeIndex(boolean ready) {
+        warmupEnabled = ready;
+        invalidateRecipeIndex();
+    }
+
+    public static boolean isRecipeIndexPending() {
+        return index.pending();
+    }
+
+    public static boolean recipeIndexNeedsTurn() {
+        return index.needsTurn();
+    }
+
+    /** 预热与主线程网络刷新共用截止时间，恢复任务的独立预算不变。 */
+    public static void advanceRecipeIndex(long deadline, @Nullable NetworkMetrics metrics) {
+        var generation = index;
+        RecipeIndex.Batch batch = generation.advance(deadline, (type, error) ->
+                SlimeAEPlugin.getInstance().getLogger().log(Level.WARNING,
+                        "配方索引预热失败，查询时将重试 " + type.getKey(), error));
+        if (batch == null || generation != index) return;
+        if (metrics != null) metrics.recipeIndexBatch(batch.inputs(), batch.start(), batch.end(), batch.deadline());
+        if (SlimeAEPlugin.isDebug()) {
+            SlimeAEPlugin.getInstance().getLogger().info("配方索引批次 " + batch.number() + "，输入 " + batch.inputs()
+                    + "，用时 " + (batch.end() - batch.start()) + " ns，超出 " + batch.overrun() + " ns");
+        }
+        if (!generation.pending()) SlimeAEPlugin.getInstance().getLogger().info(generation.summary());
     }
 
     public static ItemStack[] getOutputs(RecipeType recipeType, ItemStack[] inputs) {
@@ -713,7 +742,6 @@ public class RecipeUtils {
     }
 
     public static void registerType(CraftType craftType, RecipeType recipeType, SlimefunItem machine) {
-        invalidateRecipeIndex();
         SUPPORTED_RECIPE_TYPES.put(recipeType, machine);
         CraftTypeRegistry.register(craftType, recipeType, machine);
         if (craftType.isSmall()) {
@@ -721,5 +749,6 @@ public class RecipeUtils {
         } else if (craftType.isLarge()) {
             LARGE_TYPES.put(recipeType, machine);
         }
+        invalidateRecipeIndex();
     }
 }

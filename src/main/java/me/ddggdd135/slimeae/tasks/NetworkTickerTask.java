@@ -23,6 +23,7 @@ import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.core.NetworkData;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.integrations.networks.QuantumStorage;
+import me.ddggdd135.slimeae.utils.RecipeUtils;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 
@@ -72,10 +73,15 @@ public class NetworkTickerTask extends NetworkTickLoop {
 
         // 刷新与续跑共用一个入口，每个服务器 tick 每个网络最多刷新一次。
         if (stats != null) stats.queueSize(refresh.size());
-        if (!refresh.isEmpty()) {
+        boolean warmup = RecipeUtils.isRecipeIndexPending();
+        if (!refresh.isEmpty() || warmup) {
             long deadline = deadline(SHARED_REFRESH_BUDGET_NANOS);
             long before = stats == null ? 0 : System.nanoTime();
+            // 通常只用剩余时间。连续 20 帧没能推进时让预热先跑一批，避免大网络一直占满预算。
+            boolean warmFirst = warmup && RecipeUtils.recipeIndexNeedsTurn();
+            if (warmFirst) RecipeUtils.advanceRecipeIndex(deadline, stats);
             refreshNetworks(data, deadline, stats);
+            if (warmup && !warmFirst) RecipeUtils.advanceRecipeIndex(deadline, stats);
             if (stats != null) stats.refresh.finish(before, deadline);
         }
         CraftTaskPersistence persistence = SlimeAEPlugin.getCraftTaskPersistence();

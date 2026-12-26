@@ -166,9 +166,9 @@ public class Pattern extends SlimefunItem {
 
     /** 服务器完全加载后调用：此后允许标记废弃，并触发全网重新收集配方，补上延后期漏掉的样板。 */
     public static void markResolutionReady() {
-        recipeResolutionReady = true;
         // 附属配方此时已注册完整，清掉可能过早固化的输入/候选索引
-        RecipeUtils.invalidateRecipeIndex();
+        RecipeUtils.resetRecipeIndex(true);
+        recipeResolutionReady = true;
         try {
             SlimeAEPlugin plugin = SlimeAEPlugin.getInstance();
             if (plugin != null) {
@@ -183,6 +183,7 @@ public class Pattern extends SlimefunItem {
     /** 新会话开始或卸载时丢弃旧注册表对象及解析失败记录。 */
     public static void resetResolutionReady() {
         recipeResolutionReady = false;
+        RecipeUtils.resetRecipeIndex(false);
         cache.clear();
     }
 

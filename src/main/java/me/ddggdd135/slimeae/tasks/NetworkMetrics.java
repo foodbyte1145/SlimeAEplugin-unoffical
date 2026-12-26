@@ -17,6 +17,8 @@ public final class NetworkMetrics {
     final Timing topology = new Timing("拓扑重建");
     final Timing storage = new Timing("存储刷新");
     final Timing recipe = new Timing("配方刷新");
+    final Timing recipeIndex = new Timing("配方索引预热");
+    private long indexInputs, maxIndexOverrun;
     final Timing restore = new Timing("恢复应用");
     private final Map<NetworkInfo, Long> enqueued = new IdentityHashMap<>();
     private long starts, networkTotal, queueTotal, maxWait;
@@ -24,6 +26,12 @@ public final class NetworkMetrics {
     long emptyRestores, applied;
     private long displayChecks, displayWrites;
     private long controllerRounds, controllerNodes, updatedNodes;
+
+    public void recipeIndexBatch(int inputs, long start, long end, long deadline) {
+        recipeIndex.record(start, end, deadline);
+        indexInputs += inputs;
+        maxIndexOverrun = Math.max(maxIndexOverrun, end - deadline);
+    }
 
     public void controllerUpdated(int nodes, int updates) {
         controllerRounds++;
@@ -69,8 +77,9 @@ public final class NetworkMetrics {
                 + "，最长出队等待 " + maxWait + " 维护帧，恢复空轮 " + emptyRestores + "，已应用 " + applied);
         lines.add("&e装配室菜单检查 " + displayChecks + "，显示刷新 " + displayWrites);
         lines.add("&e控制器更新 " + controllerRounds + " 轮，累计节点 " + controllerNodes + "，实际回调 " + updatedNodes);
+        lines.add("&e配方索引处理输入 " + indexInputs + "，单批最大超出 " + maxIndexOverrun + " ns");
         lines.add("&e最近各 " + WINDOW + " 次分位数（纳秒），次数和超限累计");
-        for (Timing section : List.of(maintain, verify, enqueue, refresh, topology, storage, recipe, restore)) {
+        for (Timing section : List.of(maintain, verify, enqueue, refresh, topology, storage, recipe, recipeIndex, restore)) {
             lines.add(section.summary());
         }
         return lines;

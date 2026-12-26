@@ -43,6 +43,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitTask;
 
 /**
  * SlimeAE插件的主类
@@ -50,6 +51,7 @@ import org.bukkit.plugin.java.JavaPlugin;
  */
 public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
     private static SlimeAEPlugin instance;
+    private BukkitTask recipeReadyTask;
     private NetworkData networkData;
     private InfinityIntegration infinityIntegration;
     private FluffyMachinesIntegration fluffyMachinesIntegration;
@@ -165,9 +167,10 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
         Bukkit.getPluginManager().registerEvents(new Listener() {
             @EventHandler
             public void onServerLoad(ServerLoadEvent event) {
+                if (recipeReadyTask != null) recipeReadyTask.cancel();
                 Pattern.resetResolutionReady();
                 long delay = Math.max(0L, getConfig().getLong("recipe-resolve-delay-ticks", 200L));
-                Bukkit.getScheduler()
+                recipeReadyTask = Bukkit.getScheduler()
                         .runTaskLater(SlimeAEPlugin.this, Pattern::markResolutionReady, delay);
             }
         }, this);
@@ -207,6 +210,8 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
 
     @Override
     public void onDisable() {
+        if (recipeReadyTask != null) recipeReadyTask.cancel();
+        Pattern.resetResolutionReady();
         AssemblerDisplay.clear();
         ICardHolder.cache.clear();
         if (metrics != null) metrics.shutdown();

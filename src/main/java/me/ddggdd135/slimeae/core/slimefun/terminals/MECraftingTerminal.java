@@ -1,9 +1,7 @@
 package me.ddggdd135.slimeae.core.slimefun.terminals;
 
-import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
-import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.core.handlers.BlockBreakHandler;
@@ -152,17 +150,8 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
     }
 
     @Override
-    @OverridingMethodsMustInvokeSuper
-    protected void tick(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
-        me.ddggdd135.slimeae.utils.ItemUtils.runOnMainThread(block, () -> tickOnMainThread(block, item, data));
-    }
-
-    @Override
-    protected void tickOnMainThread(
-            @Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
-        super.tickOnMainThread(block, item, data);
-        BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
-        if (blockMenu == null) return;
+    protected void tickMenu(Block block, BlockMenu blockMenu) {
+        super.tickMenu(block, blockMenu);
         if (blockMenu.hasViewer()) updateCraftingGui(blockMenu);
     }
 

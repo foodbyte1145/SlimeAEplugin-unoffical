@@ -23,39 +23,39 @@ import org.bukkit.inventory.ItemStack;
 
 public class QuantumStorage implements IStorage {
     private QuantumCache quantumCache;
-    private BlockMenu blockMenu;
-    private boolean isReadOnly;
+    private final boolean isReadOnly;
     private final Location location;
     private final SlimefunBlockData originalBlockData;
 
     /** 上次同步到 Slimefun blockData 的量子缓存状态，避免每 tick 无条件写盘调度。 */
-    private boolean syncedOnce = false;
-    private long lastSyncedAmount = Long.MIN_VALUE;
-    private boolean lastSyncedVoidExcess = false;
-    private long lastSyncedCustomMax = Long.MIN_VALUE;
+    private final QuantumSyncState syncState = new QuantumSyncState();
 
     public QuantumStorage(@Nonnull Block block) {
         this(block, false);
     }
 
     public QuantumStorage(@Nonnull Block block, boolean isReadOnly) {
+        this(block, isReadOnly, StorageCacheUtils.getBlock(block.getLocation()));
+    }
+
+    public QuantumStorage(@Nonnull Block block, boolean isReadOnly, SlimefunBlockData blockData) {
         if (!(SlimeAEPlugin.getNetworksIntegration().isLoaded()
                 || SlimeAEPlugin.getNetworksExpansionIntegration().isLoaded()))
             throw new RuntimeException("Networks is not loaded");
 
         this.location = block.getLocation();
-        SlimefunBlockData blockData = StorageCacheUtils.getBlock(block.getLocation());
         this.originalBlockData = blockData;
         if (blockData != null && SlimefunItem.getById(blockData.getSfId()) instanceof NetworkQuantumStorage) {
-            blockMenu = blockData.getBlockMenu();
-            quantumCache = NetworkQuantumStorage.getCaches().get(block.getLocation());
+            quantumCache = NetworkQuantumStorage.getCaches().get(location);
         }
 
         this.isReadOnly = isReadOnly;
     }
 
     private boolean isBlockValid() {
-        return originalBlockData != null && StorageCacheUtils.getBlock(location) == originalBlockData;
+        return originalBlockData != null && !originalBlockData.isPendingRemove()
+                && location.isChunkLoaded() && StorageCacheUtils.getBlock(location) == originalBlockData
+                && NetworkQuantumStorage.getCaches().get(location) == quantumCache;
     }
 
     @Override
@@ -162,21 +162,18 @@ public class QuantumStorage implements IStorage {
 
     /** 仅当 amount / voidExcess / customMaxAmount 变化时写回 Slimefun blockData。 */
     public void sync() {
-        if (quantumCache == null || blockMenu == null || !isBlockValid()) return;
+        if (quantumCache == null || originalBlockData.isPendingRemove()) return;
+        BlockMenu blockMenu = originalBlockData.getBlockMenu();
+        if (blockMenu == null || blockMenu.locked() || NetworkQuantumStorage.getCaches().get(location) != quantumCache) return;
         long amount = quantumCache.getAmountLong();
         boolean voidExcess = quantumCache.isVoidExcess();
         long customMax =
                 quantumCache.supportsCustomMaxAmount() ? quantumCache.getLimitLong() : Long.MIN_VALUE;
-        if (syncedOnce
-                && lastSyncedAmount == amount
-                && lastSyncedVoidExcess == voidExcess
-                && lastSyncedCustomMax == customMax) {
-            return;
-        }
-        NetworkQuantumStorage.syncBlock(blockMenu.getLocation(), quantumCache);
-        lastSyncedAmount = amount;
-        lastSyncedVoidExcess = voidExcess;
-        lastSyncedCustomMax = customMax;
-        syncedOnce = true;
+        boolean changed = syncState.changed(amount, voidExcess, customMax);
+        int tick = org.bukkit.Bukkit.getCurrentTick();
+        if (!changed && !syncState.recheckDue(tick)) return;
+        if (!isBlockValid() || originalBlockData.getBlockMenu() != blockMenu) return;
+        if (changed) NetworkQuantumStorage.syncBlock(location, quantumCache);
+        syncState.confirm(tick, amount, voidExcess, customMax);
     }
 }

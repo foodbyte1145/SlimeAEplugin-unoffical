@@ -23,6 +23,7 @@ import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.core.NetworkData;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.integrations.networks.QuantumStorage;
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 
 public class NetworkTickerTask extends NetworkTickLoop {
@@ -142,6 +143,8 @@ public class NetworkTickerTask extends NetworkTickLoop {
         private Iterator<Location> nodes;
         private List<AutoCraftingTask> tasks;
         private int taskIndex;
+        private SlimefunBlockData checkedController;
+        private int checkedTick;
 
         NetworkWork(NetworkInfo info) {
             this.info = info;
@@ -155,12 +158,20 @@ public class NetworkTickerTask extends NetworkTickLoop {
                 info.markControllerAvailable();
                 return true;
             }
-            SlimefunBlockData block = StorageCacheUtils.getBlock(controller);
-            if (block == null || !(SlimefunItem.getById(block.getSfId()) instanceof IMEController)) {
-                if (info.markControllerUnavailable() >= MAX_TRANSIENT_CONTROLLER_MISSES) info.dispose();
-                return true;
+            // 只复用当前工作在本服务器 tick 的成功校验。跨帧、换网和拓扑变化都重新查。
+            int serverTick = Bukkit.getCurrentTick();
+            if (checkedController == null || checkedTick != serverTick || checkedController.isPendingRemove()
+                    || info.needsChildrenUpdate()) {
+                SlimefunBlockData block = StorageCacheUtils.getBlock(controller);
+                if (block == null || block.isPendingRemove()
+                        || !(SlimefunItem.getById(block.getSfId()) instanceof IMEController)) {
+                    if (info.markControllerUnavailable() >= MAX_TRANSIENT_CONTROLLER_MISSES) info.dispose();
+                    return true;
+                }
+                checkedController = block;
+                checkedTick = serverTick;
+                info.markControllerAvailable();
             }
-            info.markControllerAvailable();
             if (info.needsChildrenUpdate()) return true;
             if (temporary == null) {
                 if (tick % 160 == 0 && !info.isRestoreAttempted()) {

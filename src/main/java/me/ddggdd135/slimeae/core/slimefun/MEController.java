@@ -35,19 +35,20 @@ public class MEController extends TickingBlock implements IMEController {
     protected void tickOnMainThread(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
         // 该方块可能已被多控制器合并逻辑拆除（数据 removeBlock + 置空）；残留 tick 不得重新注册，
         // 否则被拆控制器会复活并与 root 互相拆除。
-        if (StorageCacheUtils.getBlock(block.getLocation()) == null) return;
+        Location loc = block.getLocation();
+        if (!loc.isChunkLoaded() || data.isPendingRemove() || StorageCacheUtils.getBlock(loc) != data) return;
 
-        SlimeAEPlugin.getNetworkData().AllControllers.put(block.getLocation(), (IMEController) item);
-        SlimeAEPlugin.getNetworkData().AllNetworkBlocks.put(block.getLocation(), (IMEObject) item);
+        SlimeAEPlugin.getNetworkData().AllControllers.put(loc, (IMEController) item);
+        SlimeAEPlugin.getNetworkData().AllNetworkBlocks.put(loc, (IMEObject) item);
 
-        int tick = ticks.getOrDefault(block.getLocation(), 0);
+        int tick = ticks.getOrDefault(loc, 0);
         tick++;
-        ticks.put(block.getLocation(), tick);
+        ticks.put(loc, tick);
         if (tick % 4 != 0) return;
 
-        NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
+        NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(loc);
         if (info == null) {
-            info = SlimeAEPlugin.getNetworkData().refreshNetwork(block.getLocation());
+            info = SlimeAEPlugin.getNetworkData().refreshNetwork(loc);
         }
 
         if (info == null) return;

@@ -389,7 +389,7 @@ public class ItemUtils {
             if (SlimeAEPlugin.getNetworksIntegration().isLoaded()
                     || SlimeAEPlugin.getNetworksExpansionIntegration().isLoaded()) {
                 if (slimefunItem instanceof NetworkQuantumStorage) {
-                    return new QuantumStorage(block);
+                    return new QuantumStorage(block, false, slimefunBlockData);
                 }
             }
             if (SlimeAEPlugin.getNetworksExpansionIntegration().isLoaded()) {

@@ -1,6 +1,5 @@
 package me.ddggdd135.slimeae.core.slimefun.terminals;
 
-import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
@@ -10,7 +9,6 @@ import io.github.thebusybiscuit.slimefun4.core.handlers.BlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.implementation.handlers.SimpleBlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import javax.annotation.Nonnull;
-import javax.annotation.OverridingMethodsMustInvokeSuper;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
@@ -86,17 +84,13 @@ public class MESecurityTerminal extends METerminal {
     }
 
     @Override
-    @OverridingMethodsMustInvokeSuper
-    protected void tick(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
-        me.ddggdd135.slimeae.utils.ItemUtils.runOnMainThread(block, () -> tickOnMainThread(block, item, data));
+    protected boolean hasPendingInput(BlockMenu menu) {
+        return super.hasPendingInput(menu) || hasItem(menu.getItemInSlot(getTerminalInputSlot()));
     }
 
     @Override
-    protected void tickOnMainThread(
-            @Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
-        super.tickOnMainThread(block, item, data);
-        BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
-        if (blockMenu == null) return;
+    protected void tickMenu(Block block, BlockMenu blockMenu) {
+        super.tickMenu(block, blockMenu);
         ItemStack out = blockMenu.getItemInSlot(getTerminalOutputSlot());
         if (out != null && !out.getType().isAir()) return;
         ItemStack in = blockMenu.getItemInSlot(getTerminalInputSlot());
@@ -110,7 +104,7 @@ public class MESecurityTerminal extends METerminal {
             SlimefunItem sfItem = (SlimefunItem)
                     SlimeAEPlugin.getNetworkData().AllNetworkBlocks.get(location);
 
-            if (sfItem.getClass() != METerminal.class) continue;
+            if (sfItem == null || sfItem.getClass() != METerminal.class) continue;
             WirelessTerminal.bindTo(location.getBlock(), in);
             blockMenu.replaceExistingItem(getTerminalOutputSlot(), in);
             blockMenu.replaceExistingItem(getTerminalInputSlot(), null);

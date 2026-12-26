@@ -32,9 +32,17 @@ class ViewerIndexTest {
         views.open("new", menu);
         assertFalse(views.needsLookup("old", true));
         views.open("other", new Object());
-        views.unload("other"::equals);
+        views.unload("other"::equals, value -> value == menu);
         assertTrue(views.isActive("new", menu));
         views.remove("new");
+        assertTrue(views.isEmpty());
+        views.open("remote", menu);
+        views.unload("remote"::equals, value -> true);
+        assertFalse(views.isActive("remote", menu));
+        assertTrue(views.needsLookup("remote", true));
+        views.open("remote", menu);
+        assertFalse(views.needsLookup("unrelated", true));
+        views.close(menu, false);
         assertTrue(views.isEmpty());
         views.locate(menu);
         views.recheck(value -> false, (loc, value) -> fail());

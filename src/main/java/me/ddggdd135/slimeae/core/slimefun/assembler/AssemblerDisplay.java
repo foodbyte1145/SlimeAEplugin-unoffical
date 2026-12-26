@@ -111,7 +111,8 @@ public final class AssemblerDisplay implements Listener {
         if (!hasViewers()) return;
         int x = event.getChunk().getX(), z = event.getChunk().getZ();
         VIEWERS.unload(loc -> loc.getWorld() == event.getWorld()
-                && (loc.getBlockX() >> 4) == x && (loc.getBlockZ() >> 4) == z);
+                && (loc.getBlockX() >> 4) == x && (loc.getBlockZ() >> 4) == z,
+                inv -> !inv.getViewers().isEmpty());
     }
 
     static void remove(Location location) {

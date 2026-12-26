@@ -46,8 +46,9 @@ final class ViewerIndex<K, V> {
         active.remove(location);
     }
 
-    void unload(Predicate<K> inChunk) {
-        active.keySet().removeIf(inChunk);
+    void unload(Predicate<K> inChunk, Predicate<V> viewed) {
+        // 部分远程菜单跨卸载保持打开，移除旧位置后仍可按库存身份找回。
+        recheck(viewed, (location, inventory) -> !inChunk.test(location));
     }
 
     void recheck(Predicate<V> viewed, BiPredicate<K, V> current) {

@@ -13,6 +13,13 @@ import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.Test;
 
 class TerminalTransferTest {
+    @Test
+    void idleSlotSkipsOnlyMissingOrAirInputs() {
+        assertFalse(METerminal.hasItem(null));
+        assertFalse(METerminal.hasItem(new ItemStack(Material.AIR)));
+        assertTrue(METerminal.hasItem(new PaperStack(1, 7)));
+    }
+
     // 用 tag 模拟仅元数据不同的两叠纸，无需在单元测试里启动 Bukkit。
     private static final class PaperStack extends ItemStack {
         private final int tag;

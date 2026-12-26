@@ -153,14 +153,36 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
     }
 
     protected void tickOnMainThread(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
-        BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
-        if (blockMenu == null) return;
+        Location loc = data.getLocation();
+        if (data.isPendingRemove() || !loc.isChunkLoaded() || !getId().equals(data.getSfId())) return;
+        if (!data.isDataLoaded()) {
+            if (StorageCacheUtils.getBlock(loc) == data) StorageCacheUtils.requestLoad(data);
+            return;
+        }
+        BlockMenu blockMenu = data.getBlockMenu();
+        if (blockMenu == null || blockMenu.locked()) return;
+        if (!blockMenu.hasViewer() && !hasPendingInput(blockMenu)) return;
+        // 异步 ticker 提交后可能发生移动、拆除或同址重建。只有实际工作才查询当前身份。
+        if (!loc.equals(block.getLocation()) || StorageCacheUtils.getBlock(loc) != data
+                || data.getBlockMenu() != blockMenu) return;
+        tickMenu(block, blockMenu);
+    }
+
+    protected boolean hasPendingInput(BlockMenu menu) {
+        return hasItem(menu.getItemInSlot(getInputSlot()));
+    }
+
+    protected static boolean hasItem(ItemStack item) {
+        return item != null && !item.getType().isAir();
+    }
+
+    protected void tickMenu(Block block, BlockMenu blockMenu) {
         if (blockMenu.hasViewer()) updateGui(block);
-        NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-        if (info == null) return;
         if (pushInputToNetwork()) {
             ItemStack itemStack = blockMenu.getItemInSlot(getInputSlot());
-            if (itemStack != null && !itemStack.getType().isAir()) {
+            if (hasItem(itemStack)) {
+                NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
+                if (info == null) return;
                 info.getStorage().pushItem(itemStack);
                 blockMenu.markDirty();
             }

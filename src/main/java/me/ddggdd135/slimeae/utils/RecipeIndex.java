@@ -49,7 +49,7 @@ final class RecipeIndex<K, I, R> {
         return existing == null ? loaded : existing;
     }
 
-    /** 保留公开的同步整表请求；正常样板反查使用 find，不强制完成预热。 */
+    /** 保留公开的同步整表请求；正常样板反查使用 find，不强制完成预加载。 */
     List<R> full(K type) {
         List<R> existing = complete.get(type);
         if (existing != null) return existing;
@@ -151,9 +151,9 @@ final class RecipeIndex<K, I, R> {
     }
 
     String summary() {
-        return "配方索引预热结束，耗时 " + (clock.getAsLong() - started) / 1_000_000 + " ms，主线程累计 "
+        return "配方索引预加载结束，耗时 " + (clock.getAsLong() - started) / 1_000_000 + " ms，主线程累计 "
                 + workNanos / 1_000_000.0 + " ms，批次 " + batches + "，处理输入 " + processed
-                + "，预热候选 " + built + "，失败类型 " + failures + "，最慢批次 " + maxBatch
+                + "，预加载候选 " + built + "，失败类型 " + failures + "，最慢批次 " + maxBatch
                 + " ns，超限 " + overruns + " 次，最大超出 " + maxOverrun + " ns";
     }
 }

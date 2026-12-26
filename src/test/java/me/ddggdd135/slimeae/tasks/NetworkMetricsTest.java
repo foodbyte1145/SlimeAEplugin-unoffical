@@ -12,7 +12,7 @@ class NetworkMetricsTest {
         metrics.recipeIndexBatch(3, 200, 215, 220);
         metrics.recipeIndexBatch(2, 300, 320, 315);
         assertTrue(metrics.report().contains("&e配方索引处理输入 5，单批最大超出 16 ns"));
-        assertEquals("&f配方索引预热 n=3 P50=20 P95=26 超限=2", metrics.recipeIndex.summary());
+        assertEquals("&f配方索引预加载 n=3 P50=20 P95=26 超限=2", metrics.recipeIndex.summary());
     }
 
     @Test

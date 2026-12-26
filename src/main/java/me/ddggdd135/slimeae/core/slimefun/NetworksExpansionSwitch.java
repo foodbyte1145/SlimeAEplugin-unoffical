@@ -94,7 +94,7 @@ public class NetworksExpansionSwitch extends NetworkObject implements IMEStorage
     }
 
     /**
-     * 异步事件线程只读已预热缓存，禁止触发全量重建；并用上限保护避免异常数据每 tick 生成数万 wrapper。
+     * 异步事件线程只读已预加载缓存，禁止触发全量重建；并用上限保护避免异常数据每 tick 生成数万 wrapper。
      *
      * @return null 表示缓存未命中且已排定主线程刷新，调用方必须保留现有 barrel，禁止清空。
      */

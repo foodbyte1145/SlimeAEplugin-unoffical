@@ -373,7 +373,7 @@ public class NetworkData {
         }
 
         if (deadline != Long.MAX_VALUE && System.nanoTime() >= deadline - PUBLISH_RESERVE_NANOS) return false;
-        // 帧预算内不在此一次性预热聚合缓存：大菜单（如 MEUnit）的全量扫描留到首次读取或
+        // 帧预算内不在此一次性预加载聚合缓存：大菜单（如 MEUnit）的全量扫描留到首次读取或
         // Networks 主线程刷新回调按需构建，避免发布阶段突破单帧预算。
         publishStorageSnapshot(info, state, deadline == Long.MAX_VALUE);
         info.setStorageRefreshState(null);
@@ -398,7 +398,7 @@ public class NetworkData {
         }
         MEStorageCellCache.replaceActiveCells(activeUuids);
         if (warmCache) {
-            // 同步兼容入口（无帧预算）才主动预热；帧预算内由首次读取或 Networks 主线程回调按需构建。
+            // 同步兼容入口（无帧预算）才主动加载；帧预算内由首次读取或 Networks 主线程回调按需构建。
             storageNoNetworks.getStorageUnsafe();
         }
         info.setStorageNoNetworks(storageNoNetworks);

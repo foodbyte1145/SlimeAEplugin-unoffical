@@ -60,6 +60,10 @@ public class SlimeAEItems {
 
     public static final SlimefunItemStack DEBUGGER5 = new SlimefunItemStack(
             "AE_DEBUGGER5", "d705af60ebed5dd454fbef2db4b6cd91d43759a0bccb0a46483ed410f1a5da60", "&b测试者 芝士蛋糕(ZhiShicake)");
+
+    public static final SlimefunItemStack DEBUGGER6 = new SlimefunItemStack(
+            "AE_DEBUGGER6", "baf574f78dd9e2b53e9234d47ded217bae5b487e5c19f74b111b6b3f6b044e7b", "&e吉祥物 糖然大王(Tang_ran)");
+
     // CABLE
     public static final SlimefunItemStack ME_GLASS_CABLE = new SlimefunItemStack(
             "ME_GLASS_CABLE",
@@ -144,7 +148,7 @@ public class SlimeAEItems {
     public static final SlimefunItemStack ADVANCED_MOLECULAR_ASSEMBLER_2 = new SlimefunItemStack(
             "ADVANCED_MOLECULAR_ASSEMBLER_2",
             new AdvancedCustomItemStack(
-                    Version.getCurrent().isEqualOrHigher(Version.v1_17_R1) ? Material.TINTED_GLASS : Material.GLASS,
+                    Material.BLUE_STAINED_GLASS,
                     "&c高级分子装配室 - Ⅱ",
                     "",
                     "<#3366ff>套<#3377fd>娃<#3388fb>分<#3399f9>子<#33aaf7>装<#33bbf5>配<#33ccf3>室"));
@@ -165,7 +169,7 @@ public class SlimeAEItems {
     public static final SlimefunItemStack ADVANCED_LARGE_MOLECULAR_ASSEMBLER_2 = new SlimefunItemStack(
             "ADVANCED_LARGE_MOLECULAR_ASSEMBLER_2",
             new AdvancedCustomItemStack(
-                    Version.getCurrent().isEqualOrHigher(Version.v1_17_R1) ? Material.TINTED_GLASS : Material.GLASS,
+                    Material.PURPLE_STAINED_GLASS,
                     "&c高级大型分子装配室 - Ⅱ",
                     "",
                     "<#3366ff>套<#3373fe>娃<#3380fc>大<#338cfa>型<#3399f9>分<#33a6f8>子<#33b2f6>装<#33bff4>配<#33ccf3>室"));
@@ -190,7 +194,7 @@ public class SlimeAEItems {
     public static final SlimefunItemStack ADVANCED_VANILLA_MOLECULAR_ASSEMBLER_2 = new SlimefunItemStack(
             "ADVANCED_VANILLA_MOLECULAR_ASSEMBLER_2",
             new AdvancedCustomItemStack(
-                    Version.getCurrent().isEqualOrHigher(Version.v1_17_R1) ? Material.TINTED_GLASS : Material.GLASS,
+                    Material.GREEN_STAINED_GLASS,
                     "&c高级原版分子装配室 - Ⅱ",
                     "",
                     "<#3366ff>套<#3373fe>娃<#3380fc>原<#338cfa>版<#3399f9>分<#33a6f8>子<#33b2f6>装<#33bff4>配<#33ccf3>室"));
@@ -502,7 +506,9 @@ public class SlimeAEItems {
             "GENESIS_COMPUTATION_UNIT",
             new AdvancedCustomItemStack(
                     VersionCompat.material("TEST_BLOCK", "BARRIER"),
-                    "<#4063b5>创<#4074ab>世<#4085a1>计<#409596>算<#40a68c>单<#40b782>元"));
+                    "<#4063b5>创<#4074ab>世<#4085a1>计<#409596>算<#40a68c>单<#40b782>元",
+                    "",
+                    "<#4063b5>为<#406bb0>网<#4072ac>络<#407aa7>提<#4082a2>供<#40899e>无<#409199>穷<#409895>无<#40a090>尽<#40a88b>的<#40af87>算<#40b782>力"));
     public static final SlimefunItemStack WIRELESS_RECEIVER =
             new SlimefunItemStack("WIRELESS_RECEIVER", new AdvancedCustomItemStack(Material.REDSTONE_TORCH, "&d无线接收器"));
     public static final SlimefunItemStack ME_STORAGE_HOUSING = new SlimefunItemStack(
@@ -806,15 +812,54 @@ public class SlimeAEItems {
 
     public static void onSetup(SlimeAEPlugin plugin) {
         // Infos
+        
+        new SlimefunItem(
+            SlimeAEItemGroups.INFO,
+            DEBUGGER3,
+            RecipeType.ENHANCED_CRAFTING_TABLE,
+            new ItemStack[] {
+                new ItemStack(Material.FEATHER), new ItemStack(Material.FEATHER), new ItemStack(Material.FEATHER),
+                new ItemStack(Material.FEATHER), new ItemStack(Material.EGG), new ItemStack(Material.FEATHER),
+                new ItemStack(Material.FEATHER), new ItemStack(Material.FEATHER), new ItemStack(Material.FEATHER),
+            })
+            .register(plugin);
+        new SlimefunItem(
+            SlimeAEItemGroups.INFO,
+            DEBUGGER4,
+            RecipeType.ENHANCED_CRAFTING_TABLE,
+            new ItemStack[] {
+                new ItemStack(Material.PINK_WOOL), new ItemStack(Material.PINK_WOOL), new ItemStack(Material.PINK_WOOL),
+                new ItemStack(Material.PINK_WOOL), new ItemStack(Material.GOLDEN_APPLE), new ItemStack(Material.PINK_WOOL),
+                new ItemStack(Material.PINK_WOOL), new ItemStack(Material.PINK_WOOL), new ItemStack(Material.PINK_WOOL),
+            })
+            .register(plugin);
+        new SlimefunItem(
+            SlimeAEItemGroups.INFO,
+            DEBUGGER5,
+            RecipeType.ENHANCED_CRAFTING_TABLE,
+            new ItemStack[] {
+                new ItemStack(Material.SWEET_BERRIES), new ItemStack(Material.SWEET_BERRIES), new ItemStack(Material.SWEET_BERRIES),
+                new ItemStack(Material.SWEET_BERRIES), new ItemStack(Material.CAKE), new ItemStack(Material.SWEET_BERRIES),
+                new ItemStack(Material.SWEET_BERRIES), new ItemStack(Material.SWEET_BERRIES), new ItemStack(Material.SWEET_BERRIES),
+            })
+            .register(plugin);
+        new SlimefunItem(
+            SlimeAEItemGroups.INFO,
+            DEBUGGER6,
+            RecipeType.ENHANCED_CRAFTING_TABLE,
+            new ItemStack[] {
+                new ItemStack(Material.MELON_SLICE), new ItemStack(Material.MELON_SLICE), new ItemStack(Material.MELON_SLICE),
+                new ItemStack(Material.MELON_SLICE), new ItemStack(Material.SUGAR), new ItemStack(Material.MELON_SLICE),
+                new ItemStack(Material.MELON_SLICE), new ItemStack(Material.MELON_SLICE), new ItemStack(Material.MELON_SLICE),
+            })
+            .register(plugin);
+        
 
         new SlimefunItem(SlimeAEItemGroups.INFO, INFO, RecipeType.NULL, new ItemStack[0]).register(plugin);
         new SlimefunItem(SlimeAEItemGroups.INFO, CONTRIBUTOR1, RecipeType.NULL, new ItemStack[0]).register(plugin);
         new SlimefunItem(SlimeAEItemGroups.INFO, CONTRIBUTOR2, RecipeType.NULL, new ItemStack[0]).register(plugin);
         new SlimefunItem(SlimeAEItemGroups.INFO, DEBUGGER1, RecipeType.NULL, new ItemStack[0]).register(plugin);
         new SlimefunItem(SlimeAEItemGroups.INFO, DEBUGGER2, RecipeType.NULL, new ItemStack[0]).register(plugin);
-        new SlimefunItem(SlimeAEItemGroups.INFO, DEBUGGER3, RecipeType.NULL, new ItemStack[0]).register(plugin);
-        new SlimefunItem(SlimeAEItemGroups.INFO, DEBUGGER4, RecipeType.NULL, new ItemStack[0]).register(plugin);
-        new SlimefunItem(SlimeAEItemGroups.INFO, DEBUGGER5, RecipeType.NULL, new ItemStack[0]).register(plugin);
         // Cables
 
         ItemUtils.setRecipeOutput(

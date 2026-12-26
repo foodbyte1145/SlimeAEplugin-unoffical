@@ -77,7 +77,7 @@ public class NetworkTickerTask extends NetworkTickLoop {
         if (!refresh.isEmpty() || warmup) {
             long deadline = deadline(SHARED_REFRESH_BUDGET_NANOS);
             long before = stats == null ? 0 : System.nanoTime();
-            // 通常只用剩余时间。连续 20 帧没能推进时让预热先跑一批，避免大网络一直占满预算。
+            // 通常只用剩余时间。连续 20 帧没能推进时让预加载先跑一批，避免大网络一直占满预算。
             boolean warmFirst = warmup && RecipeUtils.recipeIndexNeedsTurn();
             if (warmFirst) RecipeUtils.advanceRecipeIndex(deadline, stats);
             refreshNetworks(data, deadline, stats);

@@ -531,12 +531,12 @@ public class RecipeUtils {
         return index.needsTurn();
     }
 
-    /** 预热与主线程网络刷新共用截止时间，恢复任务的独立预算不变。 */
+    /** 预加载与主线程网络刷新共用截止时间，恢复任务的独立预算不变。 */
     public static void advanceRecipeIndex(long deadline, @Nullable NetworkMetrics metrics) {
         var generation = index;
         RecipeIndex.Batch batch = generation.advance(deadline, (type, error) ->
                 SlimeAEPlugin.getInstance().getLogger().log(Level.WARNING,
-                        "配方索引预热失败，查询时将重试 " + type.getKey(), error));
+                        "配方索引预加载失败，查询时将重试 " + type.getKey(), error));
         if (batch == null || generation != index) return;
         if (metrics != null) metrics.recipeIndexBatch(batch.inputs(), batch.start(), batch.end(), batch.deadline());
         if (SlimeAEPlugin.isDebug()) {

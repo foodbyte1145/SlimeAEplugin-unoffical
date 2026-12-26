@@ -17,7 +17,7 @@ public final class NetworkMetrics {
     final Timing topology = new Timing("拓扑重建");
     final Timing storage = new Timing("存储刷新");
     final Timing recipe = new Timing("配方刷新");
-    final Timing recipeIndex = new Timing("配方索引预热");
+    final Timing recipeIndex = new Timing("配方索引预加载");
     private long indexInputs, maxIndexOverrun;
     final Timing restore = new Timing("恢复应用");
     private final Map<NetworkInfo, Long> enqueued = new IdentityHashMap<>();

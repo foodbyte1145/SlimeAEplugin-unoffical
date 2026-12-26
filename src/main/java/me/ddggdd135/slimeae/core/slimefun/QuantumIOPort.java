@@ -423,7 +423,7 @@ public class QuantumIOPort extends TickingBlock implements IMEObject, InventoryB
             return;
         }
         if (stored == null || stored.getType().isAir()) {
-            cache.setItemStack(entry.itemKey.getItemStack().clone());
+            cache.setItemStack(QuantumUtils.toPlainItemStack(entry.itemKey.getItemStack()));
         }
         QuantumCacheUtils.setAmount(cache, current + filled);
         QuantumUtils.setQuantumCache(working, cache);

@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import javax.annotation.Nonnull;
+import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
 import org.bukkit.Registry;
@@ -50,5 +51,18 @@ public final class VersionCompat {
         }
         ENCHANTMENTS.put(key, enchantment);
         return enchantment;
+    }
+
+    /** 按候选枚举名依次查找材质，供高版本新增方块（如 TEST_BLOCK）在低版本回退使用。 */
+    @Nonnull
+    public static Material material(@Nonnull String... candidates) {
+        for (String name : candidates) {
+            try {
+                return Material.valueOf(name);
+            } catch (IllegalArgumentException ignored) {
+                // 当前版本不存在该材质，尝试下一个候选
+            }
+        }
+        throw new IllegalStateException("No compatible Material found: " + Arrays.toString(candidates));
     }
 }

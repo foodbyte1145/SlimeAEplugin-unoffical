@@ -1182,14 +1182,16 @@ public class AutoCraftingTask implements IDisposable {
         int used = info.getVirtualCraftingDeviceUsed().getOrDefault(craftType, 0);
         int available = totalSpeed - used;
         if (available > 0) {
-            long neededSpeed = Math.min(step.getVirtualRunning() * 4L, maxDevices * 4L);
-            int speed = totalSpeed;
-            if (speed > maxDevices * 4) speed = maxDevices * 4;
-            if (speed > neededSpeed) speed = (int) neededSpeed;
-            if (speed > available) speed = available;
-
-            step.addVirtualProcess(speed);
-            info.getVirtualCraftingDeviceUsed().put(craftType, used + speed);
+            // 使用 long 计算并饱和到 int，避免创世计算单元(Integer.MAX_VALUE)与绕过设备预算时溢出
+            long neededSpeed =
+                    Math.min(Math.max(0, step.getVirtualRunning()) * 4L, (long) maxDevices * 4L);
+            long speed = Math.min(Math.min((long) totalSpeed, neededSpeed), (long) available);
+            if (speed > 0) {
+                int granted = (int) Math.min(speed, Integer.MAX_VALUE);
+                step.addVirtualProcess(granted);
+                info.getVirtualCraftingDeviceUsed()
+                        .put(craftType, (int) Math.min((long) used + granted, Integer.MAX_VALUE));
+            }
         }
 
         int result = Math.min(step.getVirtualProcess() / 4, step.getVirtualRunning());

@@ -151,6 +151,7 @@ public class NetworkInfo implements IDisposable {
 
     private volatile int parallelProcessorCount = 0;
     private volatile boolean infiniteParallelProcessor = false;
+    private volatile boolean genesisComputationUnit = false;
 
     /**
      * 配方重建分帧状态。非 null 表示存在尚未完成的分帧重建。
@@ -218,6 +219,7 @@ public class NetworkInfo implements IDisposable {
         public final Map<CraftType, Integer> newSpeeds = new HashMap<>();
         public int totalParallelProcessors = 0;
         public boolean infiniteParallelProcessor = false;
+        public boolean genesisComputationUnit = false;
 
         public RecipeRefreshState(Collection<Location> children) {
             this.children = new ArrayList<>(children);
@@ -497,6 +499,14 @@ public class NetworkInfo implements IDisposable {
 
     public void setInfiniteParallelProcessor(boolean value) {
         this.infiniteParallelProcessor = value;
+    }
+
+    public boolean hasGenesisComputationUnit() {
+        return genesisComputationUnit;
+    }
+
+    public void setGenesisComputationUnit(boolean value) {
+        this.genesisComputationUnit = value;
     }
 
     public void clearDirtyFlags() {

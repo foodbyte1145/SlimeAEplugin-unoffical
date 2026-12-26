@@ -17,6 +17,7 @@ import me.ddggdd135.slimeae.api.enums.NetworkNodeType;
 import me.ddggdd135.slimeae.api.interfaces.*;
 import me.ddggdd135.slimeae.api.items.StorageCollection;
 import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
+import me.ddggdd135.slimeae.core.slimefun.GenesisComputationUnit;
 import me.ddggdd135.slimeae.core.slimefun.MEDrive;
 import me.ddggdd135.slimeae.core.slimefun.MEInterface;
 import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
@@ -452,10 +453,16 @@ public class NetworkData {
                                 if (si instanceof IMEVirtualCraftDevice device) {
                                     int speed = device.getSpeed(location.getBlock());
                                     for (CraftType type : device.getSupportedCraftTypes()) {
-                                        state.newSpeeds.merge(type, speed, Integer::sum);
+                                        state.newSpeeds.merge(
+                                                type,
+                                                speed,
+                                                (a, b) -> (int) Math.min((long) a + b, Integer.MAX_VALUE));
                                     }
                                 }
                             }
+                        }
+                        if (obj instanceof GenesisComputationUnit) {
+                            state.genesisComputationUnit = true;
                         }
                         if (obj instanceof ParallelDriver driver) {
                             SlimefunBlockData bd = StorageCacheUtils.getBlock(location);
@@ -468,6 +475,9 @@ public class NetworkData {
                             }
                         }
                         break;
+                    }
+                    if (state.genesisComputationUnit) {
+                        state.newSpeeds.replaceAll((type, speed) -> GenesisComputationUnit.UNLIMITED_SPEED);
                     }
                     state.phase = NetworkInfo.RecipeRefreshState.Phase.FINALIZE;
                 }
@@ -585,6 +595,7 @@ public class NetworkData {
         info.replaceVirtualCraftingDeviceSpeeds(state.newSpeeds);
         info.setParallelProcessorCount(state.totalParallelProcessors);
         info.setInfiniteParallelProcessor(state.infiniteParallelProcessor);
+        info.setGenesisComputationUnit(state.genesisComputationUnit);
 
         Set<CraftingRecipe> recipesWithoutDevice = new HashSet<>(state.allHolderRecipes);
         recipesWithoutDevice.removeAll(newCachedRecipes);

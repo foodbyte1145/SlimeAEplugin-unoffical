@@ -151,7 +151,12 @@ public class NetworkTickerTask extends NetworkTickLoop {
                 if (state != TaskState.DISPOSED && state != TaskState.SUSPENDED
                         && info.getAutoCraftingSessions().contains(task)) {
                     if (!task.hasNext()) task.complete();
-                    else if (!task.moveNextUntil(NetworkInfo.getMaxDevicesPerTick(), deadline)) return false;
+                    else if (!task.moveNextUntil(
+                                    info.hasGenesisComputationUnit()
+                                            ? Integer.MAX_VALUE
+                                            : NetworkInfo.getMaxDevicesPerTick(),
+                                    deadline))
+                        return false;
                 }
                 taskIndex++;
                 if (info.isDisposed()) return true;

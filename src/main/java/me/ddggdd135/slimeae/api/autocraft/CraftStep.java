@@ -81,7 +81,7 @@ public class CraftStep {
     }
 
     public void addVirtualProcess(int value) {
-        this.virtualProcess += value;
+        this.virtualProcess = (int) Math.min((long) this.virtualProcess + Math.max(0, value), Integer.MAX_VALUE);
     }
 
     public boolean isIdle() {

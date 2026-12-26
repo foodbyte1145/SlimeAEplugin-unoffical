@@ -22,6 +22,7 @@ import me.ddggdd135.slimeae.core.slimefun.cards.*;
 import me.ddggdd135.slimeae.core.slimefun.terminals.*;
 import me.ddggdd135.slimeae.core.slimefun.tools.*;
 import me.ddggdd135.slimeae.utils.ItemUtils;
+import me.ddggdd135.slimeae.utils.VersionCompat;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
@@ -497,6 +498,11 @@ public class SlimeAEItems {
             "INFINITE_PARALLEL_PROCESSOR", new AdvancedCustomItemStack(Material.TROPICAL_FISH, "<#FFD700>无限并行元件"));
     public static final SlimefunItemStack PARALLEL_DRIVER = new SlimefunItemStack(
             "PARALLEL_DRIVER", new AdvancedCustomItemStack(Material.RESPAWN_ANCHOR, "<#FFD700>并行驱动器"));
+    public static final SlimefunItemStack GENESIS_COMPUTATION_UNIT = new SlimefunItemStack(
+            "GENESIS_COMPUTATION_UNIT",
+            new AdvancedCustomItemStack(
+                    VersionCompat.material("TEST_BLOCK", "BARRIER"),
+                    "<#4063b5>创<#4074ab>世<#4085a1>计<#409596>算<#40a68c>单<#40b782>元"));
     public static final SlimefunItemStack WIRELESS_RECEIVER =
             new SlimefunItemStack("WIRELESS_RECEIVER", new AdvancedCustomItemStack(Material.REDSTONE_TORCH, "&d无线接收器"));
     public static final SlimefunItemStack ME_STORAGE_HOUSING = new SlimefunItemStack(
@@ -2341,6 +2347,22 @@ public class SlimeAEItems {
                     null,
                     new ItemStack(Material.IRON_INGOT)
                 })
+                .register(plugin);
+        new GenesisComputationUnit(
+                        SlimeAEItemGroups.MACHINE,
+                        GENESIS_COMPUTATION_UNIT,
+                        RecipeType.NULL,
+                        new ItemStack[] {
+                            null,
+                            null,
+                            null,
+                            new AdvancedCustomItemStack(Material.BARRIER, "&c&l调试物品"),
+                            null,
+                            null,
+                            null,
+                            null,
+                            null
+                        })
                 .register(plugin);
     }
 }

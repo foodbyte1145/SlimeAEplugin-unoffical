@@ -31,6 +31,15 @@ public class NetworkTickerTask extends NetworkTickLoop {
     private final Deque<NetworkInfo> refresh = new ArrayDeque<>();
     private final Set<NetworkInfo> queued = Collections.newSetFromMap(new IdentityHashMap<>());
     public final Object2IntOpenHashMap<Location> errorTimes = new Object2IntOpenHashMap<>();
+    private NetworkMetrics metrics;
+
+    public NetworkMetrics getMetrics() {
+        return metrics;
+    }
+
+    public void setMeasuring(boolean enabled) {
+        metrics = enabled ? new NetworkMetrics() : null;
+    }
 
     public NetworkTickerTask() {
         super(AETaskType.NETWORK_TICKER, 4_000_000L);
@@ -38,35 +47,67 @@ public class NetworkTickerTask extends NetworkTickLoop {
 
     @Override
     protected void maintain(boolean starting) {
+        NetworkMetrics stats = metrics;
+        long start = stats == null ? 0 : System.nanoTime();
         NetworkData data = SlimeAEPlugin.getNetworkData();
+        if (stats != null) stats.begin(starting, data.AllNetworkData.size());
         if (starting) {
             if (tick % 2000 == 0) errorTimes.clear();
+            long before = stats == null ? 0 : System.nanoTime();
             data.verifyTopology(tick);
+            if (stats != null) {
+                stats.verify.finish(before, before + SHARED_REFRESH_BUDGET_NANOS);
+                before = System.nanoTime();
+            }
             for (NetworkInfo info : data.AllNetworkData) {
                 queueRefresh(info);
             }
+            if (stats != null) stats.enqueue.finish(before, before + SHARED_REFRESH_BUDGET_NANOS);
         }
 
         // 刷新与续跑共用一个入口，每个服务器 tick 每个网络最多刷新一次。
-        if (!refresh.isEmpty()) refreshNetworks(data, deadline(SHARED_REFRESH_BUDGET_NANOS));
+        if (stats != null) stats.queueSize(refresh.size());
+        if (!refresh.isEmpty()) {
+            long deadline = deadline(SHARED_REFRESH_BUDGET_NANOS);
+            long before = stats == null ? 0 : System.nanoTime();
+            refreshNetworks(data, deadline, stats);
+            if (stats != null) stats.refresh.finish(before, deadline);
+        }
         CraftTaskPersistence persistence = SlimeAEPlugin.getCraftTaskPersistence();
-        if (persistence != null) persistence.advanceRestores(System.nanoTime() + 1_000_000L);
+        if (persistence != null) {
+            long applied = stats == null ? 0 : persistence.appliedRestores();
+            if (stats != null && !persistence.hasPendingRestores()) stats.emptyRestores++;
+            long before = System.nanoTime();
+            persistence.advanceRestores(before + 1_000_000L);
+            if (stats != null) {
+                stats.restore.finish(before, before + 1_000_000L);
+                stats.applied += persistence.appliedRestores() - applied;
+            }
+        }
+        // 维护、巡检和入队原本没有硬截止时间，仅用 8 ms 作观测阈值。
+        if (stats != null) stats.maintain.finish(start, start + SHARED_REFRESH_BUDGET_NANOS);
     }
 
-    private void refreshNetworks(NetworkData data, long deadline) {
+    private void refreshNetworks(NetworkData data, long deadline, NetworkMetrics stats) {
         for (int remaining = refresh.size(); remaining > 0 && System.nanoTime() < deadline; remaining--) {
             NetworkInfo info = refresh.removeFirst();
             queued.remove(info);
+            if (stats != null) stats.dequeued(info);
             if (!info.isCurrentNetwork() || !info.getController().isChunkLoaded()) continue;
             try {
-                if (data.tickTopologyUntil(info, deadline)) {
-                    if (info.needsStorageUpdate() && System.nanoTime() < deadline
-                            && data.tickStorageRefreshUntil(info, deadline)) {
-                        info.setNeedsStorageUpdate(false);
+                long before = stats == null ? 0 : System.nanoTime();
+                boolean ready = data.tickTopologyUntil(info, deadline);
+                if (stats != null) stats.topology.finish(before, deadline);
+                if (ready) {
+                    if (info.needsStorageUpdate() && System.nanoTime() < deadline) {
+                        if (stats != null) before = System.nanoTime();
+                        if (data.tickStorageRefreshUntil(info, deadline)) info.setNeedsStorageUpdate(false);
+                        if (stats != null) stats.storage.finish(before, deadline);
                     }
-                    if (info.needsRecipeUpdate() && System.nanoTime() < deadline
-                            && data.tickRecipeRefreshUntil(info, deadline)) {
-                        info.setNeedsRecipeUpdate(false);
+                    if (info.needsRecipeUpdate() && System.nanoTime() < deadline) {
+                        if (stats != null) before = System.nanoTime();
+                        if (data.tickRecipeRefreshUntil(info, deadline)) info.setNeedsRecipeUpdate(false);
+                        if (stats != null) stats.recipe.finish(before, deadline);
                     }
                 }
                 queueRefresh(info);
@@ -81,6 +122,7 @@ public class NetworkTickerTask extends NetworkTickLoop {
         if (!info.isDisposed() && (info.needsChildrenUpdate() || info.isTopologyCheckPending()
                 || info.needsStorageUpdate() || info.needsRecipeUpdate()) && queued.add(info)) {
             refresh.addLast(info);
+            if (metrics != null) metrics.enqueued(info);
         }
     }
 

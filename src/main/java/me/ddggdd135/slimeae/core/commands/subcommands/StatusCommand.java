@@ -10,6 +10,7 @@ import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.SubCommand;
 import me.ddggdd135.slimeae.api.database.v3.V3DatabaseManager;
+import me.ddggdd135.slimeae.tasks.NetworkTickerTask;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 
@@ -29,7 +30,7 @@ public class StatusCommand extends SubCommand {
     @Override
     @Nonnull
     public String getUsage() {
-        return "/ae status";
+        return "/ae status [perf [start|stop]]";
     }
 
     @Override
@@ -38,6 +39,23 @@ public class StatusCommand extends SubCommand {
         if (!sender.hasPermission("slimeae.admin")) {
             sender.sendMessage(ColorService.component("&c你没有权限使用这个命令"));
             return false;
+        }
+        if (args.length >= 2 && args[1].equalsIgnoreCase("perf")) {
+            NetworkTickerTask ticker = SlimeAEPlugin.getNetworkTicker();
+            if (args.length == 3 && args[2].equalsIgnoreCase("start")) {
+                ticker.setMeasuring(true);
+                sender.sendMessage(ColorService.component("&a已开始新一轮网络计时"));
+            } else if (args.length == 2 || (args.length == 3 && args[2].equalsIgnoreCase("stop"))) {
+                if (ticker.getMetrics() == null) {
+                    sender.sendMessage(ColorService.component("&e请先执行 /ae status perf start"));
+                } else {
+                    ticker.getMetrics().report().forEach(line -> sender.sendMessage(ColorService.component(line)));
+                    if (args.length == 3) ticker.setMeasuring(false);
+                }
+            } else {
+                sender.sendMessage(ColorService.component(getUsage()));
+            }
+            return true;
         }
         V3DatabaseManager mgr = SlimeAEPlugin.getV3DatabaseManager();
         sender.sendMessage(ColorService.component("&6========== SlimeAE 存储状态 =========="));
@@ -87,6 +105,8 @@ public class StatusCommand extends SubCommand {
     @Override
     @Nullable public List<String> onTabComplete(
             @Nonnull CommandSender sender, @Nonnull Command command, @Nonnull String s, @Nonnull String[] args) {
+        if (args.length == 2) return List.of("perf");
+        if (args.length == 3 && args[1].equalsIgnoreCase("perf")) return List.of("start", "stop");
         return List.of();
     }
 }

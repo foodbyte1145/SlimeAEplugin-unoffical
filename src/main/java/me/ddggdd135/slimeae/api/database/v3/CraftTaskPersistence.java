@@ -391,6 +391,7 @@ public class CraftTaskPersistence {
 
     void deleteSuspended(UUID taskId, long version) {
         enqueueDelete(taskId, version);
+        appliedRestores++;
     }
 
     private void enqueueDelete(UUID taskId, @Nullable Long version) {
@@ -419,6 +420,16 @@ public class CraftTaskPersistence {
     private final Set<NetworkInfo> pending = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Deque<NetworkInfo> waiting = new ArrayDeque<>();
     private final Deque<RestoreRead> reads = new ArrayDeque<>();
+    private long appliedRestores;
+
+    public boolean hasPendingRestores() {
+        return !pending.isEmpty();
+    }
+
+    /** 主线程已完成恢复、去重或退款的记录数，不代表后台删除已提交。 */
+    public long appliedRestores() {
+        return appliedRestores;
+    }
 
     private record RestoreRead(NetworkInfo info, CompletableFuture<Deque<TaskRecord>> result) {}
 

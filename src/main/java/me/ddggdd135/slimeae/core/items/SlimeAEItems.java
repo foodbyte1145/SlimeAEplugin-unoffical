@@ -493,6 +493,8 @@ public class SlimeAEItems {
                     .addFlags(ItemFlag.values()));
     public static final SlimefunItemStack PARALLEL_PROCESSOR = new SlimefunItemStack(
             "PARALLEL_PROCESSOR", new AdvancedCustomItemStack(Material.ECHO_SHARD, "<#FFD700>并行处理器"));
+    public static final SlimefunItemStack INFINITE_PARALLEL_PROCESSOR = new SlimefunItemStack(
+            "INFINITE_PARALLEL_PROCESSOR", new AdvancedCustomItemStack(Material.TROPICAL_FISH, "<#FFD700>无限并行元件"));
     public static final SlimefunItemStack PARALLEL_DRIVER = new SlimefunItemStack(
             "PARALLEL_DRIVER", new AdvancedCustomItemStack(Material.RESPAWN_ANCHOR, "<#FFD700>并行驱动器"));
     public static final SlimefunItemStack WIRELESS_RECEIVER =
@@ -932,6 +934,22 @@ public class SlimeAEItems {
                             ME_ITEM_STORAGE_CELL_256M,
                             ENGINEERING_PROCESSOR,
                             ME_ITEM_STORAGE_CELL_256M
+                        })
+                .register(plugin);
+        new SlimefunItem(
+                        SlimeAEItemGroups.MATERIAL,
+                        INFINITE_PARALLEL_PROCESSOR,
+                        RecipeType.ENHANCED_CRAFTING_TABLE,
+                        new ItemStack[] {
+                            PARALLEL_PROCESSOR,
+                            null,
+                            PARALLEL_PROCESSOR,
+                            null,
+                            ME_ITEM_STORAGE_COMPONENT_INFINITY,
+                            null,
+                            PARALLEL_PROCESSOR,
+                            null,
+                            PARALLEL_PROCESSOR
                         })
                 .register(plugin);
         new ParallelDriver(

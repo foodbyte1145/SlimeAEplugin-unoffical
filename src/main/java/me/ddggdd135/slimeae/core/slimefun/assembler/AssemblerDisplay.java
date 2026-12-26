@@ -50,7 +50,10 @@ public final class AssemblerDisplay implements Listener {
     }
 
     static void watch(BlockMenu menu) {
-        menu.addMenuOpeningHandler(player -> opened(menu));
+        // ChestMenu.open 可能由附属异步调用，实际打开后由主线程 InventoryOpenEvent 补登记。
+        menu.addMenuOpeningHandler(player -> {
+            if (Bukkit.isPrimaryThread()) opened(menu);
+        });
         menu.addMenuCloseHandler(player -> closed(menu, player));
     }
 

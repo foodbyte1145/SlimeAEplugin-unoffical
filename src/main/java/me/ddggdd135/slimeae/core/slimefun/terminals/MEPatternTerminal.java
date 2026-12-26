@@ -323,11 +323,11 @@ public class MEPatternTerminal extends METerminal implements IRecipeCompletableW
                 BlockMenu blockMenu = StorageCacheUtils.getMenu(b.getLocation());
 
                 if (blockMenu != null) {
-                    blockMenu.dropItems(b.getLocation(), getInputSlot());
-                    blockMenu.dropItems(b.getLocation(), getCraftSlots());
-                    blockMenu.dropItems(b.getLocation(), getCraftOutputSlots());
-                    blockMenu.dropItems(b.getLocation(), getPatternSlot());
-                    blockMenu.dropItems(b.getLocation(), getPatternOutputSlot());
+                    dropMenuItems(blockMenu, b.getLocation(), getInputSlot());
+                    dropMenuItems(blockMenu, b.getLocation(), getCraftSlots());
+                    dropMenuItems(blockMenu, b.getLocation(), getCraftOutputSlots());
+                    dropMenuItems(blockMenu, b.getLocation(), getPatternSlot());
+                    dropMenuItems(blockMenu, b.getLocation(), getPatternOutputSlot());
                 }
                 // 清理缓存，防止内存泄漏
                 clearSortedItemsCache(b.getLocation());

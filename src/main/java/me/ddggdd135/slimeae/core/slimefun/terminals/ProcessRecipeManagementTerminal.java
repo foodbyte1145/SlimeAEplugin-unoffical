@@ -128,13 +128,13 @@ public class ProcessRecipeManagementTerminal extends METerminal {
             int slot = slots[i];
             int idx = startIndex + i;
             if (idx >= entries.size()) {
-                blockMenu.replaceExistingItem(slot, MenuItems.EMPTY);
+                ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
                 blockMenu.addMenuClickHandler(slot, io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils
                         .getEmptyClickHandler());
                 continue;
             }
             InterfaceEntry entry = entries.get(idx);
-            blockMenu.replaceExistingItem(slot, createDisplayItem(entry));
+            ItemUtils.replaceMenuItem(blockMenu, slot, createDisplayItem(entry));
             blockMenu.addMenuClickHandler(slot, handleClick(entry, info));
         }
     }
@@ -243,11 +243,11 @@ public class ProcessRecipeManagementTerminal extends METerminal {
                 ? mpi.getPatternSlots()
                 : IntStream.range(0, 54).toArray();
         for (int slot : patternSlots) {
-            ItemStack existing = holderMenu.getItemInSlot(slot);
+            ItemStack existing = holderMenu.getInventory().getItem(slot);
             if (existing != null
                     && !existing.getType().isAir()
                     && !SlimefunUtils.isItemSimilar(existing, MenuItems.PATTERN, true, false)) continue;
-            holderMenu.replaceExistingItem(slot, cursorItem.asOne());
+            ItemUtils.replaceMenuItem(holderMenu, slot, cursorItem.asOne());
             cursorItem.subtract();
             info.setNeedsRecipeUpdate(true);
             return;
@@ -286,7 +286,7 @@ public class ProcessRecipeManagementTerminal extends METerminal {
 
     private void clearDisplay(BlockMenu blockMenu) {
         for (int slot : getDisplaySlots()) {
-            blockMenu.replaceExistingItem(slot, MenuItems.EMPTY);
+            ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
             blockMenu.addMenuClickHandler(slot, io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils
                     .getEmptyClickHandler());
         }

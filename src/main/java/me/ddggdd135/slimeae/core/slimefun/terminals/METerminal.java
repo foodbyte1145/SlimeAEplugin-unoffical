@@ -134,8 +134,8 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         String label = MenuItems.formatPageLabel(page, maxPage);
         if (label.equals(pageLabelCache.get(menu.getLocation()))) return;
         pageLabelCache.put(menu.getLocation(), label);
-        menu.replaceExistingItem(getPageNext(), MenuItems.withPageLabel(MenuItems.PAGE_NEXT_STACK, page, maxPage));
-        menu.replaceExistingItem(
+        ItemUtils.replaceMenuItem(menu, getPageNext(), MenuItems.withPageLabel(MenuItems.PAGE_NEXT_STACK, page, maxPage));
+        ItemUtils.replaceMenuItem(menu,
                 getPagePrevious(), MenuItems.withPageLabel(MenuItems.PAGE_PREVIOUS_STACK, page, maxPage));
     }
 
@@ -169,7 +169,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
     }
 
     protected boolean hasPendingInput(BlockMenu menu) {
-        return hasItem(menu.getItemInSlot(getInputSlot()));
+        return hasItem(menu.getInventory().getItem(getInputSlot()));
     }
 
     protected static boolean hasItem(ItemStack item) {
@@ -179,7 +179,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
     protected void tickMenu(Block block, BlockMenu blockMenu) {
         if (blockMenu.hasViewer()) updateGui(block);
         if (pushInputToNetwork()) {
-            ItemStack itemStack = blockMenu.getItemInSlot(getInputSlot());
+            ItemStack itemStack = blockMenu.getInventory().getItem(getInputSlot());
             if (hasItem(itemStack)) {
                 NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
                 if (info == null) return;
@@ -208,12 +208,27 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
                 BlockMenu blockMenu = StorageCacheUtils.getMenu(b.getLocation());
 
                 if (blockMenu != null) {
-                    blockMenu.dropItems(b.getLocation(), getInputSlot());
+                    dropMenuItems(blockMenu, b.getLocation(), getInputSlot());
                 }
                 // 清理缓存，防止内存泄漏
                 clearSortedItemsCache(b.getLocation());
             }
         };
+    }
+
+    /** 移动后的菜单不能调用内部依赖 getItemInSlot 的 dropItems，否则拆除时会丢失原库存。 */
+    protected static void dropMenuItems(BlockMenu menu, Location location, int... slots) {
+        if (!ItemUtils.usesMovedInventory(menu)) {
+            menu.dropItems(location, slots);
+            return;
+        }
+        for (int slot : slots) {
+            ItemStack item = menu.getInventory().getItem(slot);
+            if (hasItem(item)) {
+                location.getWorld().dropItemNaturally(location, item);
+                menu.replaceExistingItem(slot, null, false);
+            }
+        }
     }
 
     public int getPage(Block block) {
@@ -269,7 +284,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
             // 清空显示槽
             clearSortedItemsCache(block.getLocation());
             for (int slot : getDisplaySlots()) {
-                blockMenu.replaceExistingItem(slot, MenuItems.EMPTY);
+                ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
                 blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
             }
             return;
@@ -357,7 +372,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
 
         if (startIndex == endIndex) {
             for (int slot : getDisplaySlots()) {
-                blockMenu.replaceExistingItem(slot, MenuItems.EMPTY);
+                ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
                 blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
             }
         }
@@ -370,7 +385,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
             if (i + startIndex >= items.size()) {
                 // F8: 检查是否已经是空槽
                 if (!slotCache.isEmptySlot(slot)) {
-                    blockMenu.replaceExistingItem(slot, MenuItems.EMPTY);
+                    ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
                     blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
                     slotCache.markEmpty(slot);
                 }
@@ -381,7 +396,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
 
             if (itemStack == null || itemStack.getType().isAir()) {
                 if (!slotCache.isEmptySlot(slot)) {
-                    blockMenu.replaceExistingItem(slot, MenuItems.EMPTY);
+                    ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
                     blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
                     slotCache.markEmpty(slot);
                 }
@@ -396,7 +411,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
                 continue; // 跳过未变化的槽位
             }
 
-            blockMenu.replaceExistingItem(slot, ItemUtils.createDisplayItem(itemStack, amount, true, isPinned));
+            ItemUtils.replaceMenuItem(blockMenu, slot, ItemUtils.createDisplayItem(itemStack, amount, true, isPinned));
             blockMenu.addMenuClickHandler(slot, handleGuiClick(block, blockMenu, itemStack));
             slotCache.update(slot, itemStack, amount, isPinned);
         }
@@ -413,7 +428,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
                     ClickAction clickAction) {
                 NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
                 if (info == null) return false;
-                ItemStack itemStack = menu.getItemInSlot(i);
+                ItemStack itemStack = menu.getInventory().getItem(i);
                 if (itemStack != null
                         && !itemStack.getType().isAir()
                         && !SlimefunUtils.isItemSimilar(itemStack, MenuItems.EMPTY, true, false)) {
@@ -560,7 +575,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
                 player.setItemOnCursor(cursorItem.getAmount() <= 0 ? null : cursorItem);
             }
 
-            ItemStack slotItem = menu.getItemInSlot(getInputSlot());
+            ItemStack slotItem = menu.getInventory().getItem(getInputSlot());
             if (slotItem != null && !slotItem.getType().isAir()) {
                 info.getStorage().pushItem(slotItem);
                 menu.markDirty();
@@ -849,9 +864,9 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         if (filter.equals(last)) return;
         lastFilterDisplayMap.put(loc, filter);
         if (filter.isEmpty()) {
-            blockMenu.replaceExistingItem(getFilter(), MenuItems.FILTER_STACK);
+            ItemUtils.replaceMenuItem(blockMenu, getFilter(), MenuItems.FILTER_STACK);
         } else {
-            blockMenu.replaceExistingItem(getFilter(), createSearchingFilterItem(filter));
+            ItemUtils.replaceMenuItem(blockMenu, getFilter(), createSearchingFilterItem(filter));
         }
     }
 

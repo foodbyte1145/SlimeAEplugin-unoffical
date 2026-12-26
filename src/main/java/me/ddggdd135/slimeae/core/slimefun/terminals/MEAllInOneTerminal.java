@@ -132,7 +132,7 @@ public class MEAllInOneTerminal extends METerminal {
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
         if (info == null) {
             for (int slot : getDisplaySlots()) {
-                blockMenu.replaceExistingItem(slot, MenuItems.EMPTY);
+                ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
                 blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
             }
             clearSortedItemsCache(block.getLocation());
@@ -318,7 +318,7 @@ public class MEAllInOneTerminal extends METerminal {
             int index = startIndex + i;
             if (index >= endIndex || index >= allItems.size()) {
                 if (!slotCache.isEmptySlot(slot)) {
-                    blockMenu.replaceExistingItem(slot, MenuItems.EMPTY);
+                    ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
                     blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
                     slotCache.markEmpty(slot);
                 }
@@ -328,7 +328,7 @@ public class MEAllInOneTerminal extends METerminal {
             ItemStack itemStack = entry.getKey();
             if (itemStack == null || itemStack.getType().isAir()) {
                 if (!slotCache.isEmptySlot(slot)) {
-                    blockMenu.replaceExistingItem(slot, MenuItems.EMPTY);
+                    ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
                     blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
                     slotCache.markEmpty(slot);
                 }
@@ -343,7 +343,7 @@ public class MEAllInOneTerminal extends METerminal {
             // 方案4：槽位内容未变则跳过（包括 replaceExistingItem 与 handler 重建）
             if (slotCache.isUnchanged(slot, itemStack, amount, isPinned, hasCraftRecipe, missingDevice)) continue;
 
-            blockMenu.replaceExistingItem(
+            ItemUtils.replaceMenuItem(blockMenu,
                     slot, cachedDisplayItem(itemStack, amount, isPinned, hasCraftRecipe, missingDevice));
             blockMenu.addMenuClickHandler(
                     slot, handleAllInOneClick(block, blockMenu, itemStack, amount > 0, hasCraftRecipe, missingDevice));
@@ -420,7 +420,7 @@ public class MEAllInOneTerminal extends METerminal {
 
                 if (!hasStock) return false;
 
-                ItemStack itemStack = menu.getItemInSlot(i);
+                ItemStack itemStack = menu.getInventory().getItem(i);
                 if (itemStack != null
                         && !itemStack.getType().isAir()
                         && !SlimefunUtils.isItemSimilar(itemStack, MenuItems.EMPTY, true, false)) {

@@ -55,8 +55,10 @@ public class MolecularAssembler extends TickingBlock
     public void onNetworkTick(Block block, NetworkInfo networkInfo) {
         if (!AssemblerDisplay.hasViewers()) return;
         BlockMenu menu = AssemblerDisplay.viewedMenu(block.getLocation(), getId());
-        if (menu == null) return;
+        if (menu != null) refreshDisplay(menu, networkInfo);
+    }
 
+    final void refreshDisplay(BlockMenu menu, NetworkInfo networkInfo) {
         CraftingRecipe recipe = null;
         for (AutoCraftingTask autoCraftingTask : networkInfo.getAutoCraftingSessions()) {
             for (CraftStep activeStep : autoCraftingTask.getActiveSteps()) {
@@ -73,10 +75,10 @@ public class MolecularAssembler extends TickingBlock
 
         int[] inputSlots = getCraftingInputSlots();
         for (int slot : inputSlots) {
-            menu.replaceExistingItem(slot, MenuItems.EMPTY);
+            ItemUtils.replaceMenuItem(menu, slot, MenuItems.EMPTY);
         }
 
-        menu.replaceExistingItem(getOutputSlot(), MenuItems.EMPTY);
+        ItemUtils.replaceMenuItem(menu, getOutputSlot(), MenuItems.EMPTY);
         if (recipe == null) return;
 
         ItemStack[] input = recipe.getInput();

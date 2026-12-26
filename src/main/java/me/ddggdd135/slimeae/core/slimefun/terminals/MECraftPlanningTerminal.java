@@ -75,7 +75,7 @@ public class MECraftPlanningTerminal extends METerminal {
         if (info == null) {
             // 清空显示槽
             for (int slot : getDisplaySlots()) {
-                blockMenu.replaceExistingItem(slot, MenuItems.EMPTY);
+                ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
                 blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
             }
             return;
@@ -139,7 +139,7 @@ public class MECraftPlanningTerminal extends METerminal {
             int entryIndex = start + i;
 
             if (entryIndex >= end) {
-                menu.replaceExistingItem(slot, MenuItems.EMPTY);
+                ItemUtils.replaceMenuItem(menu, slot, MenuItems.EMPTY);
                 menu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
                 continue;
             }
@@ -169,7 +169,7 @@ public class MECraftPlanningTerminal extends METerminal {
         if (entry.isPinned()) lore.add("&e===已置顶===");
         meta.setLore(ColorService.asLegacyString(lore));
         displayItem.setItemMeta(meta);
-        menu.replaceExistingItem(slot, displayItem);
+        ItemUtils.replaceMenuItem(menu, slot, displayItem);
         menu.addMenuClickHandler(slot, (p, slot1, item, action) -> {
             handleItemClick(p, entry, info, block);
             return false;

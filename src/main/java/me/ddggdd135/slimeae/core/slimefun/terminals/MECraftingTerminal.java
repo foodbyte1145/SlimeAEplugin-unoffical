@@ -139,7 +139,7 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
             if (info == null) return false;
             IStorage networkStorage = info.getStorage();
             for (int slot : getCraftSlots()) {
-                ItemStack item = blockMenu.getItemInSlot(slot);
+                ItemStack item = blockMenu.getInventory().getItem(slot);
                 if (item != null && !item.getType().isAir()) networkStorage.pushItem(item);
             }
             blockMenu.markDirty();
@@ -167,10 +167,10 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
 
     private void updateCraftingGui(@Nonnull BlockMenu inv, @Nullable ItemStack matched) {
         if (matched == null) {
-            inv.replaceExistingItem(getCraftOutputSlot(), MenuItems.EMPTY);
+            ItemUtils.replaceMenuItem(inv, getCraftOutputSlot(), MenuItems.EMPTY);
             return;
         }
-        inv.replaceExistingItem(getCraftOutputSlot(), ItemUtils.createDisplayItem(matched, matched.getAmount(), false));
+        ItemUtils.replaceMenuItem(inv, getCraftOutputSlot(), ItemUtils.createDisplayItem(matched, matched.getAmount(), false));
     }
 
     public void doCraft(@Nonnull Block block) {
@@ -190,7 +190,7 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
         // 先结算本轮全部输入，再接触外部存储，避免补料中断令已交付的产物只扣掉部分材料。
         int refillMask = 0;
         for (int i = 0; i < craftSlots.length; i++) {
-            ItemStack itemStack = blockMenu.getItemInSlot(craftSlots[i]);
+            ItemStack itemStack = blockMenu.getInventory().getItem(craftSlots[i]);
             if (itemStack == null || itemStack.getType().isAir()) continue;
             if (i >= input.length) {
                 itemStack.setAmount(itemStack.getAmount() - 1);
@@ -211,7 +211,7 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
             if (gotten.length == 0) continue;
             // 将实取物品放回空槽，不复用已耗尽物品的旧元数据。
             if (gotten.length == 1 && needed.isSimilar(gotten[0])) {
-                blockMenu.replaceExistingItem(craftSlots[i], gotten[0]);
+                ItemUtils.replaceMenuItem(blockMenu, craftSlots[i], gotten[0]);
             } else {
                 networkStorage.pushItem(gotten);
                 for (ItemStack stack : gotten) {
@@ -244,7 +244,7 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
         int[] slots = getCraftSlots();
         ItemStack[] inputs = new ItemStack[slots.length];
         for (int i = 0; i < slots.length; i++) {
-            inputs[i] = inv.getItemInSlot(slots[i]);
+            inputs[i] = inv.getInventory().getItem(slots[i]);
         }
         return inputs;
     }
@@ -259,8 +259,8 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
                 BlockMenu blockMenu = StorageCacheUtils.getMenu(b.getLocation());
 
                 if (blockMenu != null) {
-                    blockMenu.dropItems(b.getLocation(), getInputSlot());
-                    blockMenu.dropItems(b.getLocation(), getCraftSlots());
+                    dropMenuItems(blockMenu, b.getLocation(), getInputSlot());
+                    dropMenuItems(blockMenu, b.getLocation(), getCraftSlots());
                 }
             }
         };

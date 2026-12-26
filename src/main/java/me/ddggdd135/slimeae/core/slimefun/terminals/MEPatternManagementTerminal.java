@@ -125,7 +125,7 @@ public class MEPatternManagementTerminal extends METerminal {
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
         if (info == null) {
             for (int slot : getDisplaySlots()) {
-                blockMenu.replaceExistingItem(slot, MenuItems.EMPTY);
+                ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
                 blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
             }
             return;
@@ -168,12 +168,12 @@ public class MEPatternManagementTerminal extends METerminal {
             int slot = getDisplaySlots()[i];
             int idx = i + startIndex;
             if (idx >= allPatterns.size() || idx >= endIndex) {
-                blockMenu.replaceExistingItem(slot, MenuItems.EMPTY);
+                ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
                 blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
                 continue;
             }
             PatternEntry entry = allPatterns.get(idx);
-            blockMenu.replaceExistingItem(slot, createPatternDisplayItem(entry));
+            ItemUtils.replaceMenuItem(blockMenu, slot, createPatternDisplayItem(entry));
             blockMenu.addMenuClickHandler(slot, handlePatternClick(entry, info));
         }
     }
@@ -210,7 +210,7 @@ public class MEPatternManagementTerminal extends METerminal {
             }
             sig = sig * 31 + holderLoc.hashCode() + slots.length;
             for (int slot : slots) {
-                ItemStack item = holderMenu.getItemInSlot(slot);
+                ItemStack item = holderMenu.getInventory().getItem(slot);
                 sig = sig * 31 + (item == null ? 0 : item.hashCode());
             }
         }
@@ -237,7 +237,7 @@ public class MEPatternManagementTerminal extends METerminal {
             if (holderMenu == null) continue;
 
             for (int slot : patternSlots) {
-                ItemStack patternItem = holderMenu.getItemInSlot(slot);
+                ItemStack patternItem = holderMenu.getInventory().getItem(slot);
                 if (patternItem == null || patternItem.getType().isAir()) continue;
                 if (SlimefunUtils.isItemSimilar(patternItem, MenuItems.PATTERN, true, false)) continue;
                 if (ItemUtils.getSlimefunItemFast(patternItem, Pattern.class) == null) continue;
@@ -316,7 +316,7 @@ public class MEPatternManagementTerminal extends METerminal {
             BlockMenu holderMenu = blockData.getBlockMenu();
             if (holderMenu == null) return false;
 
-            ItemStack patternItem = holderMenu.getItemInSlot(entry.slotInHolder);
+            ItemStack patternItem = holderMenu.getInventory().getItem(entry.slotInHolder);
             if (patternItem == null
                     || patternItem.getType().isAir()
                     || ItemUtils.getSlimefunItemFast(patternItem, Pattern.class) == null) {
@@ -331,7 +331,7 @@ public class MEPatternManagementTerminal extends METerminal {
                 return false;
             }
 
-            holderMenu.replaceExistingItem(entry.slotInHolder, MenuItems.PATTERN);
+            ItemUtils.replaceMenuItem(holderMenu, entry.slotInHolder, MenuItems.PATTERN);
             info.setNeedsRecipeUpdate(true);
             player.sendMessage(ColorService.component("&a成功取出样板"));
             return false;
@@ -339,7 +339,7 @@ public class MEPatternManagementTerminal extends METerminal {
     }
 
     private void distributePatternFromInput(Block block, BlockMenu blockMenu) {
-        ItemStack inputItem = blockMenu.getItemInSlot(getInputSlot());
+        ItemStack inputItem = blockMenu.getInventory().getItem(getInputSlot());
         if (inputItem == null || inputItem.getType().isAir()) return;
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
         if (info == null) return;
@@ -385,7 +385,7 @@ public class MEPatternManagementTerminal extends METerminal {
             int freeIndex = slots.firstFreeIndex();
             if (freeIndex < 0) continue;
             ItemStack toPlace = pattern.asOne();
-            slots.getMenu().replaceExistingItem(slots.getSlot(freeIndex), toPlace);
+            ItemUtils.replaceMenuItem(slots.getMenu(), slots.getSlot(freeIndex), toPlace);
             slots.markFilled(freeIndex, toPlace);
             info.setNeedsRecipeUpdate(true);
             return true;
@@ -567,7 +567,7 @@ public class MEPatternManagementTerminal extends METerminal {
             if (!initialized) {
                 freeCount = 0;
                 for (int i = 0; i < patternSlots.length; i++) {
-                    ItemStack item = menu.getItemInSlot(patternSlots[i]);
+                    ItemStack item = menu.getInventory().getItem(patternSlots[i]);
                     slotHashes[i] = item == null || item.getType().isAir() ? 0 : item.hashCode();
                     free[i] = isFreeSlot(item);
                     if (free[i]) freeCount++;
@@ -576,7 +576,7 @@ public class MEPatternManagementTerminal extends METerminal {
                 return true;
             }
             for (int i = 0; i < patternSlots.length; i++) {
-                ItemStack item = menu.getItemInSlot(patternSlots[i]);
+                ItemStack item = menu.getInventory().getItem(patternSlots[i]);
                 int hash = item == null || item.getType().isAir() ? 0 : item.hashCode();
                 if (hash == slotHashes[i]) continue;
                 slotHashes[i] = hash;

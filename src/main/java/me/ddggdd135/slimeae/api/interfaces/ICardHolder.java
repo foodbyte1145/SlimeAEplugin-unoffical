@@ -73,7 +73,7 @@ public interface ICardHolder {
         synchronized (cache) {
             if (cache.get(location) instanceof CardSnapshot<Card> cards && cards.menu() == menu) return cards;
             var cards = new CardSnapshot<>(menu, holder.getCardSlots(),
-                    slot -> ItemUtils.getSlimefunItemFast(menu.getItemInSlot(slot), Card.class),
+                    slot -> ItemUtils.getSlimefunItemFast(menu.getInventory().getItem(slot), Card.class),
                     card -> card instanceof AccelerationCard acc ? acc.getAccelerationMultiplier() : null);
             cache.put(location, cards);
             return cards;

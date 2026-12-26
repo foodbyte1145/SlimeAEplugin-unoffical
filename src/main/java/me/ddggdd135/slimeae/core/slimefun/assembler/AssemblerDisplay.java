@@ -6,7 +6,6 @@ import java.util.Map;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
-import me.ddggdd135.slimeae.api.interfaces.IMEObject;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
 import me.ddggdd135.slimeae.tasks.NetworkMetrics;
@@ -88,10 +87,15 @@ public final class AssemblerDisplay implements Listener {
         }
         VIEWERS.open(loc, inventory);
         DISPLAYS.remove(loc);
+        // 打开只刷新内置装配室的显示。外部子类仍由正常网络轮次驱动，不能额外执行其机器逻辑。
+        var item = menu.getPreset().getSlimefunItem();
+        if (item == null || item.getAddon() != SlimeAEPlugin.getInstance()) return;
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(loc);
-        if (info != null && menu.getPreset().getSlimefunItem() instanceof IMEObject item) {
-            item.onNetworkTick(loc.getBlock(), info);
-        }
+        if (info == null) return;
+        BlockMenu live = viewedMenu(loc, item.getId());
+        if (live == null || live.getInventory() != inventory) return;
+        if (item instanceof MolecularAssembler assembler) assembler.refreshDisplay(live, info);
+        else if (item instanceof LargeMolecularAssembler assembler) assembler.refreshDisplay(live, info);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)

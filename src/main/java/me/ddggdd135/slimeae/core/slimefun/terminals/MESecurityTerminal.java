@@ -13,6 +13,7 @@ import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
 import me.ddggdd135.slimeae.core.slimefun.tools.WirelessTerminal;
+import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenuPreset;
 import org.bukkit.Location;
@@ -85,17 +86,16 @@ public class MESecurityTerminal extends METerminal {
 
     @Override
     protected boolean hasPendingInput(BlockMenu menu) {
-        return super.hasPendingInput(menu) || hasItem(menu.getItemInSlot(getTerminalInputSlot()));
+        return super.hasPendingInput(menu) || hasItem(menu.getInventory().getItem(getTerminalInputSlot()));
     }
 
     @Override
     protected void tickMenu(Block block, BlockMenu blockMenu) {
         super.tickMenu(block, blockMenu);
-        ItemStack out = blockMenu.getItemInSlot(getTerminalOutputSlot());
+        ItemStack out = blockMenu.getInventory().getItem(getTerminalOutputSlot());
         if (out != null && !out.getType().isAir()) return;
-        ItemStack in = blockMenu.getItemInSlot(getTerminalInputSlot());
-        WirelessTerminal wirelessTerminal =
-                me.ddggdd135.slimeae.utils.ItemUtils.getSlimefunItemFast(in, WirelessTerminal.class);
+        ItemStack in = blockMenu.getInventory().getItem(getTerminalInputSlot());
+        WirelessTerminal wirelessTerminal = ItemUtils.getSlimefunItemFast(in, WirelessTerminal.class);
         if (wirelessTerminal == null) return;
         NetworkInfo networkInfo = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
 
@@ -106,15 +106,15 @@ public class MESecurityTerminal extends METerminal {
 
             if (sfItem == null || sfItem.getClass() != METerminal.class) continue;
             WirelessTerminal.bindTo(location.getBlock(), in);
-            blockMenu.replaceExistingItem(getTerminalOutputSlot(), in);
-            blockMenu.replaceExistingItem(getTerminalInputSlot(), null);
+            ItemUtils.replaceMenuItem(blockMenu, getTerminalOutputSlot(), in);
+            ItemUtils.replaceMenuItem(blockMenu, getTerminalInputSlot(), null);
 
             return;
         }
 
         WirelessTerminal.bindTo(block, in);
-        blockMenu.replaceExistingItem(getTerminalOutputSlot(), in);
-        blockMenu.replaceExistingItem(getTerminalInputSlot(), null);
+        ItemUtils.replaceMenuItem(blockMenu, getTerminalOutputSlot(), in);
+        ItemUtils.replaceMenuItem(blockMenu, getTerminalInputSlot(), null);
     }
 
     @Override
@@ -127,8 +127,8 @@ public class MESecurityTerminal extends METerminal {
                 BlockMenu blockMenu = StorageCacheUtils.getMenu(b.getLocation());
 
                 if (blockMenu != null) {
-                    blockMenu.dropItems(b.getLocation(), getInputSlot());
-                    blockMenu.dropItems(b.getLocation(), getTerminalInputSlot(), getTerminalOutputSlot());
+                    dropMenuItems(blockMenu, b.getLocation(), getInputSlot());
+                    dropMenuItems(blockMenu, b.getLocation(), getTerminalInputSlot(), getTerminalOutputSlot());
                 }
             }
         };

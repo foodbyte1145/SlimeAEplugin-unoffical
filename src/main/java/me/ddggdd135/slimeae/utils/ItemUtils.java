@@ -534,6 +534,18 @@ public class ItemUtils {
         return items;
     }
 
+    /** Slimefun 移动方块时复用旧库存，新菜单未初始化槽位表。此时 getItemInSlot 会重建库存。 */
+    public static boolean usesMovedInventory(ChestMenu menu) {
+        return menu.isSizeAutomaticallyInferred() && menu.getInventory() != null
+                && menu.getInventory().getHolder(false) != menu;
+    }
+
+    public static void replaceMenuItem(@Nonnull BlockMenu menu, int slot, @Nullable ItemStack item) {
+        // 仅在复用库存时跳过会读取旧槽位的预设回调，仍由 Slimefun 校验锁并标脏。
+        if (usesMovedInventory(menu)) menu.replaceExistingItem(slot, item, false);
+        else menu.replaceExistingItem(slot, item);
+    }
+
     public static void setSettingItem(@Nonnull Inventory inv, int slot, @Nonnull ItemStack itemStack) {
         ItemStack item = itemStack.clone();
         ItemMeta meta = item.getItemMeta();

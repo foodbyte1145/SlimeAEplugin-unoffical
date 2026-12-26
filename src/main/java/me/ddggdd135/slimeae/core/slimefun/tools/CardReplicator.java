@@ -88,7 +88,7 @@ public class CardReplicator extends SlimefunItem {
                         blockMenu.replaceExistingItem(slots[i], cards[i]);
                     }
 
-                    ICardHolder.updateCache(block, iCardHolder, slimefunBlockData);
+                    ICardHolder.cardsChanged(block.getLocation(), iCardHolder);
 
                     e.getPlayer().sendMessage(ColorService.component("&e成功应用了升级卡设置"));
                 });

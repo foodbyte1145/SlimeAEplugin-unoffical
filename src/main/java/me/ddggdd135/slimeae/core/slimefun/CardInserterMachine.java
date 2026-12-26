@@ -746,8 +746,7 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
         ItemUtils.setSettingItem(targetMenu.getInventory(), targetSlot, taken);
         targetMenu.markDirty();
 
-        SlimefunBlockData targetData = StorageCacheUtils.getBlock(target.block.getLocation());
-        if (targetData != null) ICardHolder.updateCache(target.block, target.holder, targetData);
+        ICardHolder.cardsChanged(target.block.getLocation(), target.holder);
         if (player != null) player.sendMessage(ColorService.component("&a成功插入了 1 张卡"));
         initSelect(menu, block);
     }
@@ -788,8 +787,7 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
 
             ItemUtils.setSettingItem(targetMenu.getInventory(), targetSlot, taken);
             targetMenu.markDirty();
-            SlimefunBlockData targetData = StorageCacheUtils.getBlock(target.block.getLocation());
-            if (targetData != null) ICardHolder.updateCache(target.block, target.holder, targetData);
+            ICardHolder.cardsChanged(target.block.getLocation(), target.holder);
             inserted++;
         }
 
@@ -839,8 +837,7 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
         }
 
         if (inserted > 0) {
-            SlimefunBlockData targetData = StorageCacheUtils.getBlock(target.block.getLocation());
-            if (targetData != null) ICardHolder.updateCache(target.block, target.holder, targetData);
+            ICardHolder.cardsChanged(target.block.getLocation(), target.holder);
         }
         return inserted > 0;
     }
@@ -885,7 +882,10 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
                 if (targetSlot == -1) break;
 
                 ItemStack taken = takeOneCard(menu, block, entry.template);
-                if (taken == null) return didInsert;
+                if (taken == null) {
+                    if (inserted > 0) ICardHolder.cardsChanged(target.block.getLocation(), target.holder);
+                    return didInsert || inserted > 0;
+                }
 
                 ItemUtils.setSettingItem(targetMenu.getInventory(), targetSlot, taken);
                 targetMenu.markDirty();
@@ -894,8 +894,7 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
 
             if (inserted > 0) {
                 didInsert = true;
-                SlimefunBlockData targetData = StorageCacheUtils.getBlock(target.block.getLocation());
-                if (targetData != null) ICardHolder.updateCache(target.block, target.holder, targetData);
+                ICardHolder.cardsChanged(target.block.getLocation(), target.holder);
             }
         }
         return didInsert;

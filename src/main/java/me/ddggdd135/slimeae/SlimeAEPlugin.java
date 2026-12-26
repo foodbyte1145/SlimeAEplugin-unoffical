@@ -13,6 +13,7 @@ import me.ddggdd135.slimeae.api.database.v3.V3DatabaseManager;
 import me.ddggdd135.slimeae.api.database.v3.V3FilterController;
 import me.ddggdd135.slimeae.api.database.v3.V3ReskinController;
 import me.ddggdd135.slimeae.api.database.v3.V3StorageCellController;
+import me.ddggdd135.slimeae.api.interfaces.ICardHolder;
 import me.ddggdd135.slimeae.api.reskin.MaterialValidator;
 import me.ddggdd135.slimeae.core.NetworkData;
 import me.ddggdd135.slimeae.core.NetworkInfo;
@@ -207,6 +208,7 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
     @Override
     public void onDisable() {
         AssemblerDisplay.clear();
+        ICardHolder.cache.clear();
         if (metrics != null) metrics.shutdown();
         me.ddggdd135.slimeae.core.commands.subcommands.ViewitemsCommand.stopAllInputTasks();
         // Plugin shutdown logic

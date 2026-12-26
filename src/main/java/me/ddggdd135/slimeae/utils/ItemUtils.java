@@ -26,7 +26,6 @@ import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.abstracts.Card;
 import me.ddggdd135.slimeae.api.interfaces.ICardHolder;
 import me.ddggdd135.slimeae.api.interfaces.IMEObject;
-import me.ddggdd135.slimeae.api.interfaces.IMEVirtualCraftDevice;
 import me.ddggdd135.slimeae.api.interfaces.ISettingSlotHolder;
 import me.ddggdd135.slimeae.api.interfaces.IStorage;
 import me.ddggdd135.slimeae.api.items.BlockMenuStorage;
@@ -657,7 +656,7 @@ public class ItemUtils {
                             && getSlimefunItemFast(cursor, Card.class) != null) {
                         setSettingItem(inventory, i, cursor);
                         inventoryClickEvent.getWhoClicked().setItemOnCursor(null);
-                    }
+                    } else return false;
                 } else {
                     if (cursor == null || cursor.getType().isAir()) {
                         inventoryClickEvent.getWhoClicked().setItemOnCursor(current);
@@ -665,19 +664,15 @@ public class ItemUtils {
                     } else if (getSlimefunItemFast(cursor, Card.class) != null) {
                         setSettingItem(inventory, i, cursor);
                         inventoryClickEvent.getWhoClicked().setItemOnCursor(current);
-                    }
+                    } else return false;
                 }
-                SlimefunBlockData slimefunBlockData = StorageCacheUtils.getBlock(block.getLocation());
-                if (slimefunBlockData == null) return false;
-                SlimefunItem slimefunItem = SlimefunItem.getById(slimefunBlockData.getSfId());
-                if (!(slimefunItem instanceof ICardHolder)) return false;
-                ICardHolder.cache.remove(block.getLocation());
-
-                // 装配机速度在 updateAutoCraft 时固化为网络快照，插拔卡必须立即置脏重建，
-                // 否则加速卡要到下一次配方刷新才生效
-                if (slimefunItem instanceof IMEVirtualCraftDevice) {
-                    NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-                    if (info != null) info.setNeedsRecipeUpdate(true);
+                SlimefunBlockData data = StorageCacheUtils.getBlock(block.getLocation());
+                BlockMenu menu = data == null || data.isPendingRemove() ? null : data.getBlockMenu();
+                if (menu == null || menu.getInventory() != inventory) {
+                    menu = ICardHolder.findCachedMenu(inventory);
+                }
+                if (menu != null && menu.getPreset().getSlimefunItem() instanceof ICardHolder holder) {
+                    ICardHolder.cardsChanged(menu.getLocation(), holder);
                 }
 
                 return false;

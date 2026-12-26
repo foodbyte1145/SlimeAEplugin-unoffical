@@ -45,6 +45,12 @@ SlimeAE 是一个 Slimefun 附属插件：新增完整的 ME 存储网络——�
 10. 简化了样板数据储存结构。
 11. 取消了默认的矿物自然生成设置。
 12. 新增`流程配方管理器`，用于管理流程配方。
+13. 新增`量子io端口`，用于快速将盘内物品转移带量子中。
+14. 优化样板管理器样板存入逻辑。
+15. 新增`创世计算单元`(用于调试)，`无限并行单元`。
+16. 修改了各种分子装配室的颜色，增加其辨识度。
+17. 新增配方预加载机制，提升性能。
+18. 解禁`me单元`，现在其功能与[网络单元](https://slimefun-addons-wiki.guizhanss.cn/networks/network-nodes/network-cell)类似。
 
 ## 前置
 
@@ -54,6 +60,7 @@ SlimeAE 是一个 Slimefun 附属插件：新增完整的 ME 存储网络——�
 | --- | --- |
 | [Slimefun4](https://resources.guizhanss.com/plugin/Slimefun4) | 必需 |
 | [鬼斩前置库 GuizhanLibPlugin](https://resources.guizhanss.com/plugin/GuizhanLibPlugin) | 必需 |
+| [网络扩展](https://resources.guizhanss.com/plugin/NetworksExpansion) | 可选 |
 
 > 原 GuguSlimefunLib 前置已内嵌进本插件（含 Item-NBT-API），不再需要单独安装；
 > `plugins/GuguSlimefunLib/server-uuid` 仍作为服务器身份文件沿用，以兼容既有存档与存储元件。

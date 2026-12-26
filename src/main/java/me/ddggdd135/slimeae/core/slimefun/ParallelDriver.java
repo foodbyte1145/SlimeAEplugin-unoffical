@@ -96,6 +96,9 @@ public class ParallelDriver extends SlimefunItem implements IMEObject, Inventory
             ItemStack item = menu.getItemInSlot(slot);
             if (item != null && !item.getType().isAir()) {
                 String sfId = me.ddggdd135.slimeae.utils.ItemUtils.getSlimefunId(item);
+                if ("INFINITE_PARALLEL_PROCESSOR".equals(sfId)) {
+                    return Integer.MAX_VALUE;
+                }
                 if ("PARALLEL_PROCESSOR".equals(sfId)) {
                     count += item.getAmount();
                 }

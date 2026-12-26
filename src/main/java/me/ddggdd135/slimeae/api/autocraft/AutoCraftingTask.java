@@ -877,7 +877,10 @@ public class AutoCraftingTask implements IDisposable {
         if (pass == null) {
             int parallelism = 1;
             if (!stepDependencies.isEmpty() && NetworkInfo.isParallelEnabled()) {
-                parallelism = Math.min(info.getParallelProcessorCount() + 1, NetworkInfo.getMaxParallelism());
+                int processorCount = info.getParallelProcessorCount();
+                parallelism = processorCount == Integer.MAX_VALUE
+                        ? Integer.MAX_VALUE
+                        : Math.min(processorCount + 1, NetworkInfo.getMaxParallelism());
             }
             List<CraftStep> ready = getReadySteps(parallelism);
             if (ready.isEmpty()) {

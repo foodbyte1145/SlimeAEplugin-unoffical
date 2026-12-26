@@ -460,7 +460,10 @@ public class NetworkData {
                         if (obj instanceof ParallelDriver driver) {
                             SlimefunBlockData bd = StorageCacheUtils.getBlock(location);
                             if (bd != null && SlimefunItem.getById(bd.getSfId()) instanceof ParallelDriver) {
-                                state.totalParallelProcessors += driver.getProcessorCount(location.getBlock());
+                                state.totalParallelProcessors = (int) Math.min(
+                                        Integer.MAX_VALUE,
+                                        (long) state.totalParallelProcessors
+                                                + driver.getProcessorCount(location.getBlock()));
                             }
                         }
                         break;

@@ -36,9 +36,6 @@ public class MEChainedImportBus extends MEChainedBus {
     }
 
     @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
-    @Override
     public void onNetworkTimeConsumingTick(Block block, NetworkInfo networkInfo) {
         if (!MEChainedImportBus.isAsync()) {
             return;

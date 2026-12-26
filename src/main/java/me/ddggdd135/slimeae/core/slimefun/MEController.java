@@ -52,13 +52,9 @@ public class MEController extends TickingBlock implements IMEController {
         }
 
         if (info == null) return;
-        NetworkInfo finalInfo = info;
-        info.getChildren().forEach(x -> {
-            IMEObject slimefunItem =
-                    SlimeAEPlugin.getNetworkData().AllNetworkBlocks.get(x);
-            if (slimefunItem == null) return;
-            slimefunItem.onNetworkUpdate(x.getBlock(), finalInfo);
-        });
+        int updated = SlimeAEPlugin.getNetworkData().dispatchUpdates(info);
+        var metrics = SlimeAEPlugin.getNetworkTicker().getMetrics();
+        if (metrics != null) metrics.controllerUpdated(info.getChildren().size(), updated);
     }
 
     public MEController(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {
@@ -74,9 +70,6 @@ public class MEController extends TickingBlock implements IMEController {
             }
         });
     }
-
-    @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
 
     @Override
     public void onNetworkTick(Block block, NetworkInfo networkInfo) {}

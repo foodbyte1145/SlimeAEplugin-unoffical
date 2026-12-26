@@ -194,19 +194,24 @@ public class NetworkData {
         location.getBlock().setType(Material.AIR);
     }
 
-    /** 每种节点类只检查一次，跳过默认空回调，并保留第三方节点的重写。 */
-    private static final ClassValue<Boolean> HAS_TIME_CALLBACK = new ClassValue<>() {
+    /** 仅在首次遇到某种节点类时反射，包含继承的第三方回调。 */
+    record Callbacks(boolean update, boolean timeConsuming) {}
+
+    static final ClassValue<Callbacks> CALLBACKS = new ClassValue<>() {
         @Override
-        protected Boolean computeValue(Class<?> type) {
+        protected Callbacks computeValue(Class<?> type) {
             try {
-                return type.getMethod("onNetworkTimeConsumingTick", Block.class, NetworkInfo.class)
-                        .getDeclaringClass() != IMEObject.class;
+                return new Callbacks(overrides(type, "onNetworkUpdate"), overrides(type, "onNetworkTimeConsumingTick"));
             } catch (NoSuchMethodException | LinkageError e) {
                 // 可选联动未加载时反射可能解析不到其它方法的参数类型，保留兼容调用。
                 SlimeAEPlugin.getInstance().getLogger().log(java.util.logging.Level.WARNING,
                         "Cannot inspect network callback on " + type.getName(), e);
-                return true;
+                return new Callbacks(true, true);
             }
+        }
+
+        private boolean overrides(Class<?> type, String method) throws NoSuchMethodException {
+            return type.getMethod(method, Block.class, NetworkInfo.class).getDeclaringClass() != IMEObject.class;
         }
     };
 
@@ -216,17 +221,35 @@ public class NetworkData {
      */
     public void rebuildNodeIndexes(@Nonnull NetworkInfo info) {
         Map<NetworkNodeType, Set<Location>> newIndexes = new EnumMap<>(NetworkNodeType.class);
+        Set<Location> updates = new LinkedHashSet<>();
         Set<Location> timeConsuming = new HashSet<>();
         for (Location loc : info.getChildren()) {
             IMEObject object = AllNetworkBlocks.get(loc);
             if (object == null) continue;
-            if (HAS_TIME_CALLBACK.get(object.getClass())) timeConsuming.add(loc);
+            Callbacks callbacks = CALLBACKS.get(object.getClass());
+            if (callbacks.update()) updates.add(loc);
+            if (callbacks.timeConsuming()) timeConsuming.add(loc);
             NetworkNodeType type = NetworkNodeType.of(object);
             if (type == null) continue;
             newIndexes.computeIfAbsent(type, k -> new HashSet<>()).add(loc);
         }
         info.replaceNodeIndexes(newIndexes);
+        info.setUpdateChildren(updates);
         info.setTimeConsumingChildren(timeConsuming);
+    }
+
+    /** 放置或拆除后，分帧重建结束前仍按当前成员派发，避免新节点漏掉首轮更新。 */
+    public int dispatchUpdates(NetworkInfo info) {
+        boolean dirty = info.needsChildrenUpdate();
+        int count = 0;
+        for (Location loc : dirty ? info.getChildren() : info.getUpdateChildren()) {
+            if (info.isDisposed()) break;
+            IMEObject node = AllNetworkBlocks.get(loc);
+            if (node == null || (dirty && !CALLBACKS.get(node.getClass()).update())) continue;
+            node.onNetworkUpdate(loc.getBlock(), info);
+            count++;
+        }
+        return count;
     }
 
     /**

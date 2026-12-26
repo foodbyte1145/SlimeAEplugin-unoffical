@@ -41,9 +41,6 @@ public class MEPatternInterface extends SlimefunItem implements IMECraftHolder, 
         addItemHandler(onBlockBreak());
     }
 
-    @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
     @Nonnull
     private BlockBreakHandler onBlockBreak() {
         return new SimpleBlockBreakHandler() {

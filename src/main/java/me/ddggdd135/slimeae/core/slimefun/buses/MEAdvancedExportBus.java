@@ -62,9 +62,6 @@ public class MEAdvancedExportBus extends MEAdvancedBus implements ISettingSlotHo
     }
 
     @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
-    @Override
     public boolean isSynchronized() {
         return false;
     }

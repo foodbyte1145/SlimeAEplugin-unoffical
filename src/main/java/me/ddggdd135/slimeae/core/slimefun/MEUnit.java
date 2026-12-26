@@ -54,15 +54,6 @@ public class MEUnit extends SlimefunItem implements IMEStorageObject, InventoryB
     }
 
     /**
-     * 当网络更新时调用的方法
-     *
-     * @param block 方块
-     * @param networkInfo 网络信息
-     */
-    @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
-    /**
      * 获取方块破坏处理器
      *
      * @return 方块破坏处理器

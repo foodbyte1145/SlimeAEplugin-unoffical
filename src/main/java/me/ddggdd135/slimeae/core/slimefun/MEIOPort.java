@@ -164,9 +164,6 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
         addItemHandler(onBlockBreak());
     }
 
-    @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
     @Nonnull
     private BlockBreakHandler onBlockBreak() {
         return new SimpleBlockBreakHandler() {

@@ -25,9 +25,6 @@ public class MEImportBus extends MEBus {
     }
 
     @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
-    @Override
     public void onMEBusTick(
             @Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data, BusTickContext context) {
         ImportOperation.executeSingleDirection(context, true, false);

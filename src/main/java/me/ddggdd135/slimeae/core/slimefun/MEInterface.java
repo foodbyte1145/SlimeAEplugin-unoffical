@@ -130,9 +130,6 @@ public class MEInterface extends TickingBlock
         addItemHandler(onBlockBreak());
     }
 
-    @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
     @Nonnull
     private BlockBreakHandler onBlockBreak() {
         return new SimpleBlockBreakHandler() {

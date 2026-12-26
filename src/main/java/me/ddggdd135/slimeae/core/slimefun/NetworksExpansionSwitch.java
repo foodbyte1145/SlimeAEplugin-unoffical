@@ -67,9 +67,6 @@ public class NetworksExpansionSwitch extends NetworkObject implements IMEStorage
     }
 
     @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
-    @Override
     public void onNetworkTick(Block block, NetworkInfo networkInfo) {}
 
     @Override

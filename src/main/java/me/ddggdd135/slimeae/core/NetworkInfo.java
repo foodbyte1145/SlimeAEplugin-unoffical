@@ -121,7 +121,16 @@ public class NetworkInfo implements IDisposable {
     private volatile Map<Location, Block[]> cachedCraftingDevices = Collections.emptyMap();
 
     private volatile Set<Location> tickableChildren = Collections.emptySet();
+    private volatile Set<Location> updateChildren = Set.of();
     private volatile Set<Location> timeConsumingChildren = Set.of();
+
+    Set<Location> getUpdateChildren() {
+        return updateChildren;
+    }
+
+    void setUpdateChildren(Set<Location> locations) {
+        updateChildren = Collections.unmodifiableSet(locations);
+    }
 
     public Set<Location> getTimeConsumingChildren() {
         return timeConsumingChildren;
@@ -317,6 +326,7 @@ public class NetworkInfo implements IDisposable {
             networkData.locationToNetwork.remove(loc, this);
         }
         children.clear();
+        updateChildren = Set.of();
     }
 
     public void replaceChildren(@Nonnull Set<Location> newChildren) {

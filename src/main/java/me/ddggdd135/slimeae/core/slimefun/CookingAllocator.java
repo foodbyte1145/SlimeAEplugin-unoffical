@@ -586,9 +586,6 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
     }
 
     @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
-    @Override
     public void onMEBusTick(Block block, SlimefunItem item, SlimefunBlockData data) {
         checkAndCleanup(block.getLocation());
     }

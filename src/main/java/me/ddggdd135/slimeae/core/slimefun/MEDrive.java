@@ -42,9 +42,6 @@ public class MEDrive extends SlimefunItem implements IMEStorageObject, Inventory
         addItemHandler(onBlockBreak());
     }
 
-    @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
     @Nonnull
     private BlockBreakHandler onBlockBreak() {
         return new SimpleBlockBreakHandler() {

@@ -258,8 +258,5 @@ public class MELevelEmitter extends TickingBlock implements IMEObject, Inventory
     }
 
     @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
-    @Override
     public void onNetworkTick(Block block, NetworkInfo networkInfo) {}
 }

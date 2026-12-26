@@ -15,7 +15,8 @@ public interface IMEObject {
             BlockFace.DOWN,
             BlockFace.SELF);
 
-    void onNetworkUpdate(Block block, NetworkInfo networkInfo);
+    /** 控制器仅调度重写了该方法的节点。 */
+    default void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
 
     void onNetworkTick(Block block, NetworkInfo networkInfo);
 

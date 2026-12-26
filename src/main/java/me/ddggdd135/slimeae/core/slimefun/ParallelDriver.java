@@ -31,9 +31,6 @@ public class ParallelDriver extends SlimefunItem implements IMEObject, Inventory
     public void onNetworkTick(Block block, NetworkInfo networkInfo) {}
 
     @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
-    @Override
     public int[] getInputSlots() {
         return new int[0];
     }

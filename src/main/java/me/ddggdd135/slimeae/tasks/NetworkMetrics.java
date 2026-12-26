@@ -23,6 +23,13 @@ public final class NetworkMetrics {
     private int networks, maxNetworks, queued, maxQueued;
     long emptyRestores, applied;
     private long displayChecks, displayWrites;
+    private long controllerRounds, controllerNodes, updatedNodes;
+
+    public void controllerUpdated(int nodes, int updates) {
+        controllerRounds++;
+        controllerNodes += nodes;
+        updatedNodes += updates;
+    }
 
     public void displayChecked() {
         displayChecks++;
@@ -61,6 +68,7 @@ public final class NetworkMetrics {
         lines.add("&e刷新前队长（当前/峰值/累计）" + queued + "/" + maxQueued + "/" + queueTotal
                 + "，最长出队等待 " + maxWait + " 维护帧，恢复空轮 " + emptyRestores + "，已应用 " + applied);
         lines.add("&e装配室菜单检查 " + displayChecks + "，显示刷新 " + displayWrites);
+        lines.add("&e控制器更新 " + controllerRounds + " 轮，累计节点 " + controllerNodes + "，实际回调 " + updatedNodes);
         lines.add("&e最近各 " + WINDOW + " 次分位数（纳秒），次数和超限累计");
         for (Timing section : List.of(maintain, verify, enqueue, refresh, topology, storage, recipe, restore)) {
             lines.add(section.summary());

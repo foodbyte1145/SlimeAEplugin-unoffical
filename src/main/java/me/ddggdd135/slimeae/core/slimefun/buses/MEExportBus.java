@@ -59,9 +59,6 @@ public class MEExportBus extends MEBus implements ISettingSlotHolder {
     }
 
     @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
-    @Override
     public boolean isSynchronized() {
         return false;
     }

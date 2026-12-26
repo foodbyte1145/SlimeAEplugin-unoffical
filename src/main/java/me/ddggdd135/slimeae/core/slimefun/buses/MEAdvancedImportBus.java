@@ -25,9 +25,6 @@ public class MEAdvancedImportBus extends MEAdvancedBus {
     }
 
     @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
-    @Override
     public int[] getInputSlots() {
         return new int[0];
     }

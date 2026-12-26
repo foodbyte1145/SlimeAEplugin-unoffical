@@ -74,9 +74,6 @@ public class MECraftingTrigger extends TickingBlock implements IMEObject, Invent
     }
 
     @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
-    @Override
     public void onNetworkTick(Block block, NetworkInfo networkInfo) {}
 
     @Override

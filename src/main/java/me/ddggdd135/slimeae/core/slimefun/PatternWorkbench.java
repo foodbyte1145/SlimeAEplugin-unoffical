@@ -316,8 +316,5 @@ public class PatternWorkbench extends SlimefunItem implements InventoryBlock, IM
     }
 
     @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
-    @Override
     public void onNetworkTick(Block block, NetworkInfo networkInfo) {}
 }

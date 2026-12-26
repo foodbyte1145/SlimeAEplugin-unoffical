@@ -39,9 +39,6 @@ public class MEStorageBus extends MEBus implements IMEStorageObject {
         super(itemGroup, item, recipeType, recipe);
     }
 
-    @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
     /**
      * 获取输入槽位
      *

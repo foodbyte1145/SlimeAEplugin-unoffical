@@ -94,9 +94,6 @@ public class CardInserterMachine extends TickingBlock implements InventoryBlock,
     }
 
     @Override
-    public void onNetworkUpdate(Block block, NetworkInfo networkInfo) {}
-
-    @Override
     public void onNetworkTick(Block block, NetworkInfo networkInfo) {}
 
     public CardInserterMachine(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {

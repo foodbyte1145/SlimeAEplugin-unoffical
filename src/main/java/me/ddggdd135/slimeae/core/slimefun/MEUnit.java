@@ -92,9 +92,10 @@ public class MEUnit extends SlimefunItem implements IMEStorageObject, InventoryB
         }
         MEUnitStorage cached = storageCache.get(location);
         if (cached != null && cached.getMenu() == blockMenu) return cached;
+        // 菜单实例已变化（如区块重载后）时必须替换旧缓存，否则会一直读取旧菜单导致账本缺料。
         MEUnitStorage created = new MEUnitStorage(blockMenu, Slots);
-        MEUnitStorage canonical = storageCache.putIfAbsent(location, created);
-        return canonical != null ? canonical : created;
+        storageCache.put(location, created);
+        return created;
     }
 
     @Override

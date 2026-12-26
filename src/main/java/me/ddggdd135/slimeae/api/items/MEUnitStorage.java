@@ -120,15 +120,23 @@ public final class MEUnitStorage implements IStorage {
     @Override
     public synchronized @Nonnull ItemStorage takeItem(@Nonnull ItemRequest[] requests) {
         syncSlots();
-        // 先按聚合账本校验全部需求，不足时不改动菜单也不标脏。
-        Map<ItemKey, Long> remaining = new HashMap<>();
+        // 与其他 IStorage.takeItem 一致：尽力取走本存储实际拥有的部分。
+        // 网络总库存可能分散在 ME 单元与存储元件等多个存储中，若这里要求单一存储
+        // 满足全部需求，StorageCollection 就无法把各存储的部分库存合并起来。
+        Map<ItemKey, Long> needed = new HashMap<>();
         for (ItemRequest request : requests) {
-            if (request.getAmount() <= 0) continue;
-            long need = remaining.getOrDefault(request.getKey(), 0L) + request.getAmount();
-            Long have = cached.getKey(request.getKey());
-            if (have == null || have < need) return new ItemStorage();
-            remaining.put(request.getKey(), need);
+            if (request.getAmount() > 0) {
+                needed.merge(request.getKey(), request.getAmount(), Long::sum);
+            }
         }
+        Map<ItemKey, Long> remaining = new HashMap<>();
+        for (Map.Entry<ItemKey, Long> entry : needed.entrySet()) {
+            Long have = cached.getKey(entry.getKey());
+            if (have != null && have > 0) {
+                remaining.put(entry.getKey(), Math.min(have, entry.getValue()));
+            }
+        }
+        if (remaining.isEmpty()) return new ItemStorage();
 
         ItemStorage found = new ItemStorage();
         boolean changed = false;

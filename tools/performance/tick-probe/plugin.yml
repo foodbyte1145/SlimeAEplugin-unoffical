@@ -1,0 +1,12 @@
+name: SlimeAETickProbe
+main: me.ddggdd135.slimeae.bench.TickProbe
+version: '1.0'
+api-version: '1.20'
+commands:
+  aetickprobe:
+    description: 仅测试服控制台使用，统计完整 tick 的耗时分布
+    usage: 'aetickprobe start|stop'
+    permission: slimeaetickprobe.run
+permissions:
+  slimeaetickprobe.run:
+    default: op

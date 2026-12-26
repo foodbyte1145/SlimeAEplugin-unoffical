@@ -53,6 +53,7 @@ public class MolecularAssembler extends TickingBlock
 
     @Override
     public void onNetworkTick(Block block, NetworkInfo networkInfo) {
+        if (!AssemblerDisplay.hasViewers()) return;
         BlockMenu menu = AssemblerDisplay.viewedMenu(block.getLocation(), getId());
         if (menu == null) return;
 
@@ -187,7 +188,7 @@ public class MolecularAssembler extends TickingBlock
 
     @Override
     public void newInstance(@Nonnull BlockMenu menu, @Nonnull Block block) {
-        AssemblerDisplay.bind(menu);
+        AssemblerDisplay.watch(menu);
         initCardSlots(menu);
     }
 

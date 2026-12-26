@@ -37,6 +37,10 @@ public class NetworkTickerTask extends NetworkTickLoop {
         return metrics;
     }
 
+    public boolean isDisplayRecheckRound() {
+        return tick % 20 == 0;
+    }
+
     public void setMeasuring(boolean enabled) {
         metrics = enabled ? new NetworkMetrics() : null;
     }

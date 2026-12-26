@@ -22,6 +22,15 @@ public final class NetworkMetrics {
     private long starts, networkTotal, queueTotal, maxWait;
     private int networks, maxNetworks, queued, maxQueued;
     long emptyRestores, applied;
+    private long displayChecks, displayWrites;
+
+    public void displayChecked() {
+        displayChecks++;
+    }
+
+    public void displayChanged() {
+        displayWrites++;
+    }
 
     void begin(boolean starting, int size) {
         if (starting) starts++;
@@ -51,6 +60,7 @@ public final class NetworkMetrics {
                 + "，网络数（当前/峰值/累计）" + networks + "/" + maxNetworks + "/" + networkTotal);
         lines.add("&e刷新前队长（当前/峰值/累计）" + queued + "/" + maxQueued + "/" + queueTotal
                 + "，最长出队等待 " + maxWait + " 维护帧，恢复空轮 " + emptyRestores + "，已应用 " + applied);
+        lines.add("&e装配室菜单检查 " + displayChecks + "，显示刷新 " + displayWrites);
         lines.add("&e最近各 " + WINDOW + " 次分位数（纳秒），次数和超限累计");
         for (Timing section : List.of(maintain, verify, enqueue, refresh, topology, storage, recipe, restore)) {
             lines.add(section.summary());

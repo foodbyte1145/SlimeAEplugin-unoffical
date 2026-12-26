@@ -28,6 +28,7 @@ import me.ddggdd135.slimeae.core.slimefun.MECraftingTrigger;
 import me.ddggdd135.slimeae.core.slimefun.MELevelEmitter;
 import me.ddggdd135.slimeae.core.slimefun.NetworksExpansionSwitch;
 import me.ddggdd135.slimeae.core.slimefun.Pattern;
+import me.ddggdd135.slimeae.core.slimefun.assembler.AssemblerDisplay;
 import me.ddggdd135.slimeae.core.slimefun.cards.CraftingCard;
 import me.ddggdd135.slimeae.integrations.*;
 import me.ddggdd135.slimeae.tasks.*;
@@ -131,6 +132,7 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
         Bukkit.getPluginManager().registerEvents(new BlockListener(), this);
         Bukkit.getPluginManager().registerEvents(new CardListener(), this);
         Bukkit.getPluginManager().registerEvents(new NetworkListener(), this);
+        AssemblerDisplay.start(this);
         if (networksExpansionIntegration.isLoaded())
             Bukkit.getPluginManager().registerEvents(new NetworksIntegrationListener(), this);
         if (justEnoughGuideIntegration.isLoaded()) {
@@ -204,6 +206,7 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
 
     @Override
     public void onDisable() {
+        AssemblerDisplay.clear();
         if (metrics != null) metrics.shutdown();
         me.ddggdd135.slimeae.core.commands.subcommands.ViewitemsCommand.stopAllInputTasks();
         // Plugin shutdown logic

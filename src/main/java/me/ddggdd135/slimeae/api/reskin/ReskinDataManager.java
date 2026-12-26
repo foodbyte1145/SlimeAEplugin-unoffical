@@ -106,6 +106,12 @@ public class ReskinDataManager {
         ItemMeta meta = item.getItemMeta();
         if (meta == null) return;
 
+        stripLegacyReskinData(meta);
+        item.setItemMeta(meta);
+    }
+
+    /** 清理 ItemMeta 中的旧式 reskin PDC 与可见 Lore，供直接替换物品材质时复用。 */
+    public static void stripLegacyReskinData(@Nonnull ItemMeta meta) {
         PersistentDataContainer pdc = meta.getPersistentDataContainer();
         pdc.remove(KEY_RESKIN_TYPE);
         pdc.remove(KEY_RESKIN_VALUE);
@@ -114,14 +120,15 @@ public class ReskinDataManager {
             List<String> newLore = new ArrayList<>();
             for (String line : meta.getLore()) {
                 if (line == null) continue;
-                if (isLegacyReskinLine(line)) continue;
-                if (line.startsWith(RESKIN_VISIBLE_PREFIX)) continue;
+                if (isReskinLoreLine(line)) continue;
                 newLore.add(line);
             }
             meta.setLore(newLore);
         }
+    }
 
-        item.setItemMeta(meta);
+    public static boolean isReskinLoreLine(@Nonnull String line) {
+        return isLegacyReskinLine(line) || line.startsWith(RESKIN_VISIBLE_PREFIX);
     }
 
     private static boolean isLegacyReskinLine(@Nonnull String line) {

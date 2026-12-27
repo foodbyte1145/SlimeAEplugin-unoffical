@@ -12,6 +12,7 @@ import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.items.ItemStackCache;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.interfaces.IStorage;
+import me.ddggdd135.slimeae.api.interfaces.IVoidStorage;
 import me.ddggdd135.slimeae.api.items.ItemInfo;
 import me.ddggdd135.slimeae.api.items.ItemRequest;
 import me.ddggdd135.slimeae.api.items.ItemStorage;
@@ -21,7 +22,7 @@ import org.bukkit.Location;
 import org.bukkit.block.Block;
 import org.bukkit.inventory.ItemStack;
 
-public class QuantumStorage implements IStorage {
+public class QuantumStorage implements IStorage, IVoidStorage {
     private QuantumCache quantumCache;
     private final boolean isReadOnly;
     private final Location location;
@@ -60,44 +61,61 @@ public class QuantumStorage implements IStorage {
 
     @Override
     public void pushItem(@Nonnull ItemStackCache itemStackCache) {
-        if (isReadOnly || quantumCache == null || !isBlockValid()) return;
-        ItemStack itemStack = itemStackCache.getItemStack();
-
-        if (quantumCache.getItemStack() == null) {
-            return;
-        }
-
-        if (NetworkQuantumStorage.isBlacklisted(itemStack)) {
-            return;
-        }
-        if (StackUtils.itemsMatch(quantumCache, itemStack)) {
-            long space = Math.max(0L, QuantumCacheUtils.getLimit(quantumCache) - QuantumCacheUtils.getAmount(quantumCache));
-            long toAdd = Math.min(itemStack.getAmount(), space);
-            if (toAdd > 0) {
-                QuantumCacheUtils.setAmount(quantumCache, QuantumCacheUtils.getAmount(quantumCache) + toAdd);
-                itemStack.setAmount(itemStack.getAmount() - (int) toAdd);
-            }
-        }
+        pushAndGetVoided(itemStackCache);
     }
 
     @Override
     public void pushItem(@Nonnull ItemInfo itemInfo) {
-        if (isReadOnly || quantumCache == null || !isBlockValid()) return;
+        pushAndGetVoided(itemInfo);
+    }
 
-        ItemKey itemKey = itemInfo.getItemKey();
-        ItemStack itemStack = itemKey.getItemStack();
+    /**
+     * 与 Networks 的 {@code QuantumCache.increaseAmount} 保持一致：仅接收与量子内物品匹配的输入；
+     * 开启 void_excess 时，超过容量上限的部分直接销毁，不退回网络存储。
+     *
+     * @return 本次被销毁的数量，供上层修正库存缓存增量
+     */
+    @Override
+    public long pushAndGetVoided(@Nonnull ItemStackCache itemStackCache) {
+        if (isReadOnly || quantumCache == null || !isBlockValid()) return 0;
+        ItemStack itemStack = itemStackCache.getItemStack();
+        long incoming = itemStack.getAmount();
+        if (incoming <= 0 || quantumCache.getItemStack() == null) return 0;
+        if (NetworkQuantumStorage.isBlacklisted(itemStack)) return 0;
+        if (!StackUtils.itemsMatch(quantumCache, itemStack)) return 0;
 
-        if (quantumCache.getItemStack() == null) {
-            return;
+        long space = Math.max(0L, QuantumCacheUtils.getLimit(quantumCache) - QuantumCacheUtils.getAmount(quantumCache));
+        long toAdd = Math.min(incoming, space);
+        if (toAdd > 0) {
+            QuantumCacheUtils.setAmount(quantumCache, QuantumCacheUtils.getAmount(quantumCache) + toAdd);
         }
+        long voided = incoming - toAdd;
+        if (voided > 0 && quantumCache.isVoidExcess()) {
+            itemStack.setAmount(0);
+            return voided;
+        }
+        itemStack.setAmount((int) (incoming - toAdd));
+        return 0;
+    }
 
-        if (NetworkQuantumStorage.isBlacklisted(itemStack)) {
-            return;
+    @Override
+    public long pushAndGetVoided(@Nonnull ItemInfo itemInfo) {
+        if (isReadOnly || quantumCache == null || !isBlockValid()) return 0;
+        long incoming = itemInfo.getAmount();
+        if (incoming <= 0 || quantumCache.getItemStack() == null) return 0;
+
+        ItemStack itemStack = itemInfo.getItemKey().getItemStack();
+        if (NetworkQuantumStorage.isBlacklisted(itemStack)) return 0;
+        if (!StackUtils.itemsMatch(quantumCache, itemStack)) return 0;
+
+        long deposited = QuantumCacheUtils.add(quantumCache, incoming);
+        long voided = incoming - deposited;
+        if (voided > 0 && quantumCache.isVoidExcess()) {
+            itemInfo.setAmount(0);
+            return voided;
         }
-        if (StackUtils.itemsMatch(quantumCache, itemStack)) {
-            long deposited = QuantumCacheUtils.add(quantumCache, itemInfo.getAmount());
-            itemInfo.setAmount(itemInfo.getAmount() - deposited);
-        }
+        itemInfo.setAmount(voided);
+        return 0;
     }
 
     @Override

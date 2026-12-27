@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import me.ddggdd135.slimeae.api.MEStorageCellFilterData;
 import me.ddggdd135.slimeae.api.MEStorageCellStorageData;
+import me.ddggdd135.slimeae.api.interfaces.IVoidStorage;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.Test;
@@ -186,5 +187,49 @@ class StorageCollectionTest {
         assertTrue(view.removeStorage(base));
         assertTrue(view.takeItem(new ItemRequest(a, 1)).getStorageUnsafe().isEmpty());
         assertEquals(1L, base.getStorageUnsafe().getKey(a));
+    }
+
+    private static final class VoidStorage extends ItemStorage implements IVoidStorage {
+        private final long limit;
+
+        VoidStorage(long limit) {
+            this.limit = limit;
+        }
+
+        @Override public int getTier(ItemKey key) { return 2000; }
+
+        @Override public long pushAndGetVoided(ItemInfo info) {
+            long current = getStorageUnsafe().getOrDefault(info.getItemKey(), 0L);
+            long accepted = Math.min(info.getAmount(), Math.max(0L, limit - current));
+            if (accepted > 0) addItem(info.getItemKey(), accepted);
+            long voided = info.getAmount() - accepted;
+            info.setAmount(0);
+            return voided;
+        }
+
+        @Override public long pushAndGetVoided(ItemStackCache cache) {
+            return 0;
+        }
+    }
+
+    @Test void voidExcessDestroysOverflowWithoutSpillingOrInflatingCache() {
+        VoidStorage quantum = new VoidStorage(3);
+        ItemStorage cell = new ItemStorage();
+        StorageCollection main = new StorageCollection(quantum, cell);
+        main.getStorageUnsafe(); // 预热缓存，验证增量只计入实际入库存量
+
+        ItemInfo push = new ItemInfo(a, 10);
+        main.pushItem(push);
+        assertTrue(push.isEmpty());
+        assertEquals(3L, quantum.getStorageUnsafe().getKey(a));
+        assertTrue(cell.getStorageUnsafe().isEmpty());
+        assertEquals(3L, main.getStorageUnsafe().getKey(a));
+        assertEquals(3L, main.getStorageUnsafeIfCached().getKey(a));
+
+        // 满载后的后续输入全部销毁，不溢出到普通存储
+        main.pushItem(new ItemInfo(a, 5));
+        assertEquals(3L, quantum.getStorageUnsafe().getKey(a));
+        assertTrue(cell.getStorageUnsafe().isEmpty());
+        assertEquals(3L, main.getStorageUnsafe().getKey(a));
     }
 }

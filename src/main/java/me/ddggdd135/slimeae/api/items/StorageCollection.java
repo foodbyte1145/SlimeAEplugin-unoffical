@@ -11,6 +11,7 @@ import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.items.ItemStackCache;
 import me.ddggdd135.slimeae.api.ConcurrentHashSet;
 import me.ddggdd135.slimeae.api.interfaces.IStorage;
+import me.ddggdd135.slimeae.api.interfaces.IVoidStorage;
 import org.bukkit.inventory.ItemStack;
 
 public class StorageCollection implements IStorage {
@@ -84,6 +85,19 @@ public class StorageCollection implements IStorage {
         return removed;
     }
 
+    /** 推送单个存储并返回因满载清空而销毁的数量，避免上层把销毁量计入库存缓存。 */
+    private static long pushToStorage(@Nonnull IStorage storage, @Nonnull ItemStackCache itemStackCache) {
+        if (storage instanceof IVoidStorage voidStorage) return voidStorage.pushAndGetVoided(itemStackCache);
+        storage.pushItem(itemStackCache);
+        return 0L;
+    }
+
+    private static long pushToStorage(@Nonnull IStorage storage, @Nonnull ItemInfo itemInfo) {
+        if (storage instanceof IVoidStorage voidStorage) return voidStorage.pushAndGetVoided(itemInfo);
+        storage.pushItem(itemInfo);
+        return 0L;
+    }
+
     public void pushItem(@Nonnull ItemStackCache itemStackCache) {
         ItemStack itemStack = itemStackCache.getItemStack();
         ItemKey key = itemStackCache.getItemKey();
@@ -92,8 +106,8 @@ public class StorageCollection implements IStorage {
         int amountBefore = itemStack.getAmount();
         IStorage pushStorage = pushCache.get(key);
         if (pushStorage != null) {
-            pushStorage.pushItem(itemStackCache);
-            int pushed = amountBefore - itemStack.getAmount();
+            long voided = pushToStorage(pushStorage, itemStackCache);
+            int pushed = amountBefore - itemStack.getAmount() - (int) voided;
             if (pushed > 0) adjustCache(key, pushed);
         }
 
@@ -115,8 +129,8 @@ public class StorageCollection implements IStorage {
 
         for (ObjectIntImmutablePair<IStorage> storage : sorted) {
             int beforeAmount = itemStack.getAmount();
-            storage.left().pushItem(itemStackCache);
-            int pushed = beforeAmount - itemStack.getAmount();
+            long voided = pushToStorage(storage.left(), itemStackCache);
+            int pushed = beforeAmount - itemStack.getAmount() - (int) voided;
             if (pushed > 0) {
                 pushCache.put(key, storage.left());
                 adjustCache(key, pushed);
@@ -132,8 +146,8 @@ public class StorageCollection implements IStorage {
         long amountBefore = itemInfo.getAmount();
         IStorage pushStorage = pushCache.get(key);
         if (pushStorage != null) {
-            pushStorage.pushItem(itemInfo);
-            long pushed = amountBefore - itemInfo.getAmount();
+            long voided = pushToStorage(pushStorage, itemInfo);
+            long pushed = amountBefore - itemInfo.getAmount() - voided;
             if (pushed > 0) adjustCache(key, pushed);
         }
 
@@ -155,8 +169,8 @@ public class StorageCollection implements IStorage {
 
         for (ObjectIntImmutablePair<IStorage> storage : sorted) {
             long beforeAmount = itemInfo.getAmount();
-            storage.left().pushItem(itemInfo);
-            long pushed = beforeAmount - itemInfo.getAmount();
+            long voided = pushToStorage(storage.left(), itemInfo);
+            long pushed = beforeAmount - itemInfo.getAmount() - voided;
             if (pushed > 0) {
                 pushCache.put(key, storage.left());
                 adjustCache(key, pushed);

@@ -48,6 +48,29 @@ public class V3StorageCellController {
 
     private static final int MAX_TEMPLATE_RETRIES = 6;
 
+    /**
+     * 永久性模板解析失败：ae_v3_cell_items 引用了 ae_v3_item_templates 中不存在或无法反序列化的 tplId。
+     * 此类故障不会随重试自愈，上层冷加载必须熔断而不是无限重入。
+     */
+    public static class UnresolvableTemplateException extends IllegalStateException {
+        private final UUID cellUuid;
+        private final long tplId;
+
+        public UnresolvableTemplateException(@Nonnull UUID cellUuid, long tplId) {
+            super("Cannot resolve tpl_id=" + tplId + " for cell " + cellUuid);
+            this.cellUuid = cellUuid;
+            this.tplId = tplId;
+        }
+
+        @Nonnull public UUID getCellUuid() {
+            return cellUuid;
+        }
+
+        public long getTplId() {
+            return tplId;
+        }
+    }
+
     public V3StorageCellController(ConnectionManager connMgr, ItemKeyTplIdBridge bridge, DirtyTracker dirtyTracker) {
         this.connMgr = connMgr;
         this.bridge = bridge;
@@ -100,9 +123,8 @@ public class V3StorageCellController {
         for (CellItemRow row : rows) {
             ItemKey key = bridge.resolveKey(row.tplId);
             if (key == null) {
-                logger.warning("Cannot resolve tpl_id=" + row.tplId + " for cell " + cellUUID
-                        + "; refusing incomplete cold load");
-                throw new IllegalStateException("Cannot resolve tpl_id=" + row.tplId + " for cell " + cellUUID);
+                // 不在此处逐次打印告警：由上层熔断器一次性报告问题元件 UUID 与 tplId。
+                throw new UnresolvableTemplateException(uuid, row.tplId);
             }
             storages.putKey(key, row.amount);
             stored += row.amount;

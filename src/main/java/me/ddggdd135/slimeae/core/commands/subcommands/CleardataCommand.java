@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.UUID;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import de.tr7zw.changeme.nbtapi.NBT;
 import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.SubCommand;
@@ -51,16 +52,23 @@ public class CleardataCommand extends SubCommand {
                     return false;
                 }
 
-                MEStorageCellCache data = MEItemStorageCell.getStorage(itemStack);
-                if (data == null) {
+                UUID uuid = NBT.get(itemStack, x -> {
+                    return x.getUUID(MEItemStorageCell.UUID_KEY);
+                });
+                if (uuid == null) {
                     commandSender.sendMessage(ColorService.component("&e你确定你拿着存储元件？"));
                     return false;
                 }
-                data.clearAll();
-                MEItemStorageCell.updateLore(itemStack);
+                // 先复位熔断/缓存：坏模板元件可能处于熔断状态，清数据不应依赖其冷加载成功。
+                MEStorageCellCache.clearCache(uuid);
+                MEStorageCellCache data = MEItemStorageCell.getStorage(itemStack);
+                if (data != null) {
+                    data.clearAll();
+                    MEItemStorageCell.updateLore(itemStack);
+                }
 
-                SlimeAEPlugin.getStorageCellStorageDataController().delete(data.getStorageData());
-                SlimeAEPlugin.getStorageCellFilterDataController().delete(data.getFilterData());
+                SlimeAEPlugin.getStorageCellStorageDataController().delete(uuid);
+                SlimeAEPlugin.getStorageCellFilterDataController().delete(uuid);
                 commandSender.sendMessage(ColorService.component("&a成功清除了存储元件数据"));
 
                 return false;
@@ -74,6 +82,7 @@ public class CleardataCommand extends SubCommand {
             commandSender.sendMessage("UUID错误");
             return false;
         }
+        MEStorageCellCache.clearCache(uuid);
         MEStorageCellCache data = MEStorageCellCache.getMEStorageCellCache(uuid);
         if (data != null) data.clearAll();
 

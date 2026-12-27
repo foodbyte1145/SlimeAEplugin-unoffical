@@ -3,7 +3,9 @@ package me.ddggdd135.slimeae.api.items;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.logging.Level;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
@@ -23,6 +25,7 @@ import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.ddggdd135.slimeae.utils.ShulkerBoxUtils;
 import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
@@ -38,6 +41,11 @@ public class MEStorageCellCache implements IStorage {
     private static final Map<UUID, Integer> asyncFailures = new ConcurrentHashMap<>();
     private static final Map<UUID, List<Runnable>> readyCallbacks = new ConcurrentHashMap<>();
     private static final long LOAD_RETRY_BACKOFF_MS = 1000L;
+    /** tpl_id 解析失败的熔断器：连续失败后停止自动重试，仅定期半开探测。 */
+    private static final int TEMPLATE_FAILURE_THRESHOLD = 3;
+    private static final long CIRCUIT_PROBE_INTERVAL_MS = TimeUnit.MINUTES.toMillis(5);
+    private static final ColdLoadCircuitBreaker templateCircuitBreaker =
+            new ColdLoadCircuitBreaker(TEMPLATE_FAILURE_THRESHOLD, CIRCUIT_PROBE_INTERVAL_MS);
     private static volatile MEStorageCellCache creativeInstance;
     private static volatile boolean readinessTaskStarted;
     /** 超出 CUSTOM 模板上限时显示在元件 lore 最上行的修复提示。 */
@@ -89,6 +97,8 @@ public class MEStorageCellCache implements IStorage {
             if (uuid == null) return null;
             MEStorageCellCache existing = cache.get(uuid);
             if (existing != null) return existing;
+            // 熔断中的元件不允许被其他同步路径触发重复冷加载
+            if (templateCircuitBreaker.isOpen(uuid)) return null;
         }
 
         // 加载前护栏：单个元件的 loadData 会逐个 Bukkit 反序列化 CUSTOM 模板，
@@ -134,12 +144,15 @@ public class MEStorageCellCache implements IStorage {
      * 对瞬时失败施加短暂退避，避免每 tick 重复查询数据库，同时保留自动重试能力。
      */
     public static boolean preload(@Nonnull ItemStack itemStack) {
-        if (cache.containsKey(uuidOf(itemStack))) {
-            fireReadyCallbacks(uuidOf(itemStack));
+        UUID cachedUuid = uuidOf(itemStack);
+        if (cachedUuid != null && cache.containsKey(cachedUuid)) {
+            templateCircuitBreaker.recordSuccess(cachedUuid);
+            fireReadyCallbacks(cachedUuid);
             return true;
         }
-        UUID uuid = uuidOf(itemStack);
+        UUID uuid = cachedUuid;
         if (uuid == null) return getMEStorageCellCache(itemStack) != null;
+        if (!templateCircuitBreaker.allowAttempt(uuid, System.currentTimeMillis())) return false;
         Long failedAt = failedLoads.get(uuid);
         if (failedAt != null && System.currentTimeMillis() - failedAt < LOAD_RETRY_BACKOFF_MS) return false;
         try {
@@ -149,9 +162,14 @@ public class MEStorageCellCache implements IStorage {
                 return false;
             }
             failedLoads.remove(uuid);
+            templateCircuitBreaker.recordSuccess(uuid);
             fireReadyCallbacks(uuid);
             return true;
         } catch (RuntimeException e) {
+            if (isUnresolvableTemplate(e)) {
+                handleTemplateFailure(uuid, e);
+                return false;
+            }
             failedLoads.put(uuid, System.currentTimeMillis());
             SlimeAEPlugin.getInstance()
                     .getLogger()
@@ -175,8 +193,10 @@ public class MEStorageCellCache implements IStorage {
         if (uuid == null) return getMEStorageCellCache(itemStack) != null;
         if (cache.containsKey(uuid)) {
             asyncFailures.remove(uuid);
+            templateCircuitBreaker.recordSuccess(uuid);
             return true;
         }
+        if (!templateCircuitBreaker.allowAttempt(uuid, System.currentTimeMillis())) return false;
         Long failedAt = failedLoads.get(uuid);
         if (failedAt != null && System.currentTimeMillis() - failedAt < LOAD_RETRY_BACKOFF_MS) return false;
         if (!loadingCells.add(uuid)) return false;
@@ -213,9 +233,19 @@ public class MEStorageCellCache implements IStorage {
                         if (!cache.containsKey(uuid)) new MEStorageCellCache(storageData, filterData);
                         failedLoads.remove(uuid);
                         asyncFailures.remove(uuid);
+                        templateCircuitBreaker.recordSuccess(uuid);
                         fireReadyCallbacks(uuid);
                     });
                 } catch (Throwable e) {
+                    if (isUnresolvableTemplate(e)) {
+                        // 模板缺失不会随重试自愈：避免主线程同步回退放大刷屏，直接走熔断报告。
+                        Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
+                            loadingCells.remove(uuid);
+                            failedLoads.put(uuid, System.currentTimeMillis());
+                            handleTemplateFailure(uuid, e);
+                        });
+                        return;
+                    }
                     int failures = asyncFailures.merge(uuid, 1, Integer::sum);
                     Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
                         loadingCells.remove(uuid);
@@ -242,6 +272,59 @@ public class MEStorageCellCache implements IStorage {
             return preload(itemStack);
         }
         return false;
+    }
+
+    private static boolean isUnresolvableTemplate(@Nonnull Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof V3StorageCellController.UnresolvableTemplateException) return true;
+        }
+        return false;
+    }
+
+    /** 一次性报告问题存储元件 UUID 与 tpl_id，并在连续失败后打开熔断。仅在主线程调用。 */
+    private static void handleTemplateFailure(@Nonnull UUID uuid, @Nonnull Throwable cause) {
+        long tplId = -1;
+        for (Throwable t = cause; t != null; t = t.getCause()) {
+            if (t instanceof V3StorageCellController.UnresolvableTemplateException ex) {
+                tplId = ex.getTplId();
+                break;
+            }
+        }
+        var outcome = templateCircuitBreaker.recordTemplateFailure(uuid, tplId, System.currentTimeMillis());
+        if (!outcome.firstReport() && !outcome.newlyOpened()) return;
+
+        StringBuilder message = new StringBuilder("[SlimeAE] 问题存储元件 UUID=")
+                .append(uuid)
+                .append("，模板 tpl_id=")
+                .append(tplId)
+                .append(" 解析失败，已拒绝不完整冷加载（连续失败 ")
+                .append(outcome.failures())
+                .append(" 次）");
+        if (outcome.newlyOpened()) {
+            message.append("；已触发熔断，暂停自动重试，每 ")
+                    .append(TimeUnit.MILLISECONDS.toMinutes(CIRCUIT_PROBE_INTERVAL_MS))
+                    .append(" 分钟探测一次");
+        }
+        message.append("。请检查 ae_v3_item_templates 中该模板，或使用 /ae repair、手持元件 /ae clean customdata、/ae cleardata ")
+                .append(uuid)
+                .append(" 修复后重载。");
+        SlimeAEPlugin.getInstance().getLogger().log(Level.SEVERE, message.toString());
+        if (outcome.firstReport()) notifyAdmins(uuid, tplId);
+    }
+
+    private static void notifyAdmins(@Nonnull UUID uuid, long tplId) {
+        try {
+            for (Player player : Bukkit.getOnlinePlayers()) {
+                if (player.isOp()
+                        || player.hasPermission("slimeae.admin")
+                        || player.hasPermission("slimeae.cleardata")) {
+                    player.sendMessage(ColorService.component("&c[SlimeAE] 问题存储元件 &e" + uuid
+                            + " &c模板 tpl_id=&e" + tplId + " &c解析失败，冷加载已熔断，请查看后台日志"));
+                }
+            }
+        } catch (Throwable ignored) {
+            // 通知失败不应影响熔断状态
+        }
     }
 
     /** 冷加载成功后在主线程回调；元件不再可用或插件停用时自动清理。 */
@@ -321,13 +404,14 @@ public class MEStorageCellCache implements IStorage {
         activeCells.addAll(uuids);
     }
 
-    /** 清除指定元件的内存缓存与告警记录，供管理命令清理数据后即时恢复。 */
+    /** 清除指定元件的内存缓存、告警记录与熔断状态，供管理命令清理数据后即时恢复。 */
     public static void clearCache(@Nonnull UUID uuid) {
         cache.remove(uuid);
         warnedCells.remove(uuid);
         loadingCells.remove(uuid);
         failedLoads.remove(uuid);
         asyncFailures.remove(uuid);
+        templateCircuitBreaker.reset(uuid);
     }
 
     /** 在元件 lore 最上行添加"数据过大"提示（幂等）；返回 true 表示本次实际修改了 lore。 */

@@ -40,6 +40,7 @@ public class NetworkData {
     public final Map<Location, IMEController> AllControllers = new ConcurrentHashMap<>();
     public final Map<Location, IMEStorageObject> AllStorageObjects = new ConcurrentHashMap<>();
     public final Map<Location, IMECraftHolder> AllCraftHolders = new ConcurrentHashMap<>();
+    public final Map<Location, me.ddggdd135.slimeae.core.slimefun.EnergyCell> AllEnergyCells = new ConcurrentHashMap<>();
 
     public final Map<Location, NetworkInfo> locationToNetwork = new ConcurrentHashMap<>();
 
@@ -475,11 +476,19 @@ public class NetworkData {
                                 SlimefunItem si = SlimefunItem.getById(bd.getSfId());
                                 if (si instanceof IMEVirtualCraftDevice device) {
                                     int speed = device.getSpeed(location.getBlock());
+                                    long perCraft = me.ddggdd135.slimeae.api.power.PowerConfig.getConsumption(si.getId());
+                                    long craftCost = perCraft > 0 && speed > 0
+                                            ? Math.min((long) speed * perCraft, Long.MAX_VALUE)
+                                            : 0L;
                                     for (CraftType type : device.getSupportedCraftTypes()) {
                                         state.newSpeeds.merge(
                                                 type,
                                                 speed,
                                                 (a, b) -> (int) Math.min((long) a + b, Integer.MAX_VALUE));
+                                        if (craftCost > 0) {
+                                            state.newCraftPower.merge(
+                                                    type, craftCost, (a, b) -> Math.min(a + b, Long.MAX_VALUE));
+                                        }
                                     }
                                 }
                             }
@@ -616,6 +625,7 @@ public class NetworkData {
         info.replaceCraftingHolders(state.newCraftingHolders);
         info.replaceRecipeMap(state.newRecipeMap);
         info.replaceVirtualCraftingDeviceSpeeds(state.newSpeeds);
+        info.replaceCraftPowerPerCraft(state.newCraftPower);
         info.setParallelProcessorCount(state.totalParallelProcessors);
         info.setInfiniteParallelProcessor(state.infiniteParallelProcessor);
         info.setGenesisComputationUnit(state.genesisComputationUnit);

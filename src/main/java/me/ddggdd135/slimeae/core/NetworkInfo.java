@@ -44,7 +44,12 @@ public class NetworkInfo implements IDisposable {
     /** 网络中存在样板但缺少可用装配室/设备、因而无法下单的配方快照（不可变）。 */
     private volatile Set<CraftingRecipe> recipesWithoutDevice = Collections.emptySet();
     private volatile Map<CraftType, Integer> virtualCraftingDeviceSpeeds = Collections.emptyMap();
+    /** 每种 CraftType 每完成 1 次合成所需电量 = Σ(装配室速度 × 配置的每次合成耗电量)。 */
+    private volatile Map<CraftType, Long> craftPowerPerCraft = Collections.emptyMap();
     private final Map<CraftType, Integer> virtualCraftingDeviceUsed = new ConcurrentHashMap<>();
+    /** 网络当前可用电量与控制器供电状态；无电时整网自动禁用。 */
+    private volatile long currentPower = 0;
+    private volatile boolean powered = true;
     private volatile StorageCollection storage = new StorageCollection();
     private List<QuantumStorage> quantumStorages = List.of();
     private volatile StorageCollection storageCells = new StorageCollection();
@@ -226,6 +231,7 @@ public class NetworkInfo implements IDisposable {
         public final Map<Location, Block[]> devicesCache = new HashMap<>();
         public final Set<CraftingRecipe> allHolderRecipes = new HashSet<>();
         public final Map<CraftType, Integer> newSpeeds = new HashMap<>();
+        public final Map<CraftType, Long> newCraftPower = new HashMap<>();
         public int totalParallelProcessors = 0;
         public boolean infiniteParallelProcessor = false;
         public boolean genesisComputationUnit = false;
@@ -594,6 +600,31 @@ public class NetworkInfo implements IDisposable {
     /** 以不可变快照整体替换各配方类型的虚拟设备总速度，避免 clear()+putAll() 的并发空窗口。 */
     public void replaceVirtualCraftingDeviceSpeeds(@Nonnull Map<CraftType, Integer> speeds) {
         this.virtualCraftingDeviceSpeeds = Collections.unmodifiableMap(new HashMap<>(speeds));
+    }
+
+    @Nonnull
+    public Map<CraftType, Long> getCraftPowerPerCraft() {
+        return craftPowerPerCraft;
+    }
+
+    public void replaceCraftPowerPerCraft(@Nonnull Map<CraftType, Long> power) {
+        this.craftPowerPerCraft = Collections.unmodifiableMap(new HashMap<>(power));
+    }
+
+    public long getCurrentPower() {
+        return currentPower;
+    }
+
+    public void setCurrentPower(long currentPower) {
+        this.currentPower = currentPower;
+    }
+
+    public boolean isPowered() {
+        return powered;
+    }
+
+    public void setPowered(boolean powered) {
+        this.powered = powered;
     }
 
     @Nonnull

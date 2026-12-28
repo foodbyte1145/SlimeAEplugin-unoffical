@@ -9,6 +9,7 @@ import me.ddggdd135.slimeae.libs.gugulib.libraries.version.Version;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.abstracts.Card;
 import me.ddggdd135.slimeae.api.abstracts.MEObject;
+import me.ddggdd135.slimeae.api.power.PowerConfig;
 import me.ddggdd135.slimeae.core.recipes.SlimefunAERecipeTypes;
 import me.ddggdd135.slimeae.core.slimefun.*;
 import me.ddggdd135.slimeae.core.slimefun.assembler.AdvancedLargeMolecularAssembler;
@@ -137,13 +138,17 @@ public class SlimeAEItems {
                     "",
                     "<#3366ff>在<#336efe>自<#3377fd>动<#3380fc>合<#3388fb>成<#3390fa>中<#3399f9>充<#33a2f8>当<#33aaf7>粘<#33b2f6>液<#33bbf5>合<#33c4f4>成<#33ccf3>台",
                     "<#3366ff>需<#336bfe>要<#336ffe>放<#3374fd>在<#3379fd>M<#337dfc>E<#3382fc>接<#3386fb>口<#338bfb>旁<#3390fa>边<#3394fa> <#3399f9>且<#339ef8>只<#33a2f8>能<#33a7f7>用<#33acf7>于<#33b0f6>A<#33b5f6>E<#33b9f5>的<#33bef5>自<#33c3f4>动<#33c7f4>合<#33ccf3>成",
-                    "&a每个AE网络中 每个合成任务最多只会使用65536个合成设备"));
+                    "&e提供&a1&e算力",
+                    "&a每个AE网络中 每个合成任务最多只会使用65536个合成设备",
+                    "&7单个装配室每tick合成物品数量计算公式：(已装载加速卡的总加速/1.5+1)*提供的算力/4",
+                    "&m&7我也不知道为什么要这样算"));
     public static final SlimefunItemStack ADVANCED_MOLECULAR_ASSEMBLER_1 = new SlimefunItemStack(
             "ADVANCED_MOLECULAR_ASSEMBLER_1",
             new AdvancedCustomItemStack(
                     Version.getCurrent().isEqualOrHigher(Version.v1_17_R1) ? Material.TINTED_GLASS : Material.GLASS,
                     "&c高级分子装配室 - Ⅰ",
                     "",
+                    "&e提供&a4&e算力",
                     "<#3366ff>放<#3370fe>满<#337afd>加<#3385fb>速<#338ffa>卡<#3399f9>的<#33a3f8>分<#33adf7>子<#33b8f5>装<#33c2f4>配<#33ccf3>室"));
     public static final SlimefunItemStack ADVANCED_MOLECULAR_ASSEMBLER_2 = new SlimefunItemStack(
             "ADVANCED_MOLECULAR_ASSEMBLER_2",
@@ -151,6 +156,7 @@ public class SlimeAEItems {
                     Material.BLUE_STAINED_GLASS,
                     "&c高级分子装配室 - Ⅱ",
                     "",
+                    "&e提供&a32&e算力",
                     "<#3366ff>套<#3377fd>娃<#3388fb>分<#3399f9>子<#33aaf7>装<#33bbf5>配<#33ccf3>室"));
     public static final SlimefunItemStack LARGE_MOLECULAR_ASSEMBLER = new SlimefunItemStack(
             "LARGE_MOLECULAR_ASSEMBLER",
@@ -158,6 +164,7 @@ public class SlimeAEItems {
                     Version.getCurrent().isEqualOrHigher(Version.v1_17_R1) ? Material.TINTED_GLASS : Material.GLASS,
                     "&f大型分子装配室",
                     "",
+                    "&e提供&a1&e算力",
                     "<#3366ff>合<#337afd>成<#338ffa>大<#33a3f8>型<#33b8f5>配<#33ccf3>方"));
     public static final SlimefunItemStack ADVANCED_LARGE_MOLECULAR_ASSEMBLER_1 = new SlimefunItemStack(
             "ADVANCED_LARGE_MOLECULAR_ASSEMBLER_1",
@@ -165,6 +172,7 @@ public class SlimeAEItems {
                     Version.getCurrent().isEqualOrHigher(Version.v1_17_R1) ? Material.TINTED_GLASS : Material.GLASS,
                     "&c高级大型分子装配室 - Ⅰ",
                     "",
+                    "&e提供&a4&e算力",
                     "<#3366ff>放<#336efe>满<#3377fd>加<#3380fc>速<#3388fb>卡<#3390fa>的<#3399f9>大<#33a2f8>型<#33aaf7>分<#33b2f6>子<#33bbf5>装<#33c4f4>配<#33ccf3>室"));
     public static final SlimefunItemStack ADVANCED_LARGE_MOLECULAR_ASSEMBLER_2 = new SlimefunItemStack(
             "ADVANCED_LARGE_MOLECULAR_ASSEMBLER_2",
@@ -172,6 +180,7 @@ public class SlimeAEItems {
                     Material.PURPLE_STAINED_GLASS,
                     "&c高级大型分子装配室 - Ⅱ",
                     "",
+                    "&e提供&a32&e算力",
                     "<#3366ff>套<#3373fe>娃<#3380fc>大<#338cfa>型<#3399f9>分<#33a6f8>子<#33b2f6>装<#33bff4>配<#33ccf3>室"));
     public static final SlimefunItemStack COOKING_ALLOCATOR = new SlimefunItemStack(
             "COOKING_ALLOCATOR",
@@ -182,6 +191,7 @@ public class SlimeAEItems {
                     Version.getCurrent().isEqualOrHigher(Version.v1_17_R1) ? Material.TINTED_GLASS : Material.GLASS,
                     "&f原版分子装配室",
                     "",
+                    "&e提供&a1&e算力",
                     "<#3366ff>在<#336efe>自<#3376fd>动<#337efc>合<#3385fb>成<#338dfa>中<#3395f9>充<#339df9>当<#33a5f8>原<#33adf7>版<#33b4f6>合<#33bcf5>成<#33c4f4>设<#33ccf3>备",
                     "<#3366ff>支<#336cfe>持<#3371fe>工<#3377fd>作<#337dfc>台<#3382fc>/<#3388fb>熔<#338efa>炉<#3393fa>/<#3399f9>高<#339ff8>炉<#33a4f8>/<#33aaf7>烟<#33b0f6>熏<#33b5f6>炉<#33bbf5>/<#33c1f4>切<#33c6f4>石<#33ccf3>机"));
     public static final SlimefunItemStack ADVANCED_VANILLA_MOLECULAR_ASSEMBLER_1 = new SlimefunItemStack(
@@ -190,6 +200,7 @@ public class SlimeAEItems {
                     Version.getCurrent().isEqualOrHigher(Version.v1_17_R1) ? Material.TINTED_GLASS : Material.GLASS,
                     "&c高级原版分子装配室 - Ⅰ",
                     "",
+                    "&e提供&a4&e算力",
                     "<#3366ff>放<#336efe>满<#3377fd>加<#3380fc>速<#3388fb>卡<#3390fa>的<#3399f9>原<#33a2f8>版<#33aaf7>分<#33b2f6>子<#33bbf5>装<#33c4f4>配<#33ccf3>室"));
     public static final SlimefunItemStack ADVANCED_VANILLA_MOLECULAR_ASSEMBLER_2 = new SlimefunItemStack(
             "ADVANCED_VANILLA_MOLECULAR_ASSEMBLER_2",
@@ -197,12 +208,23 @@ public class SlimeAEItems {
                     Material.GREEN_STAINED_GLASS,
                     "&c高级原版分子装配室 - Ⅱ",
                     "",
+                    "&e提供&a32&e算力",
                     "<#3366ff>套<#3373fe>娃<#3380fc>原<#338cfa>版<#3399f9>分<#33a6f8>子<#33b2f6>装<#33bff4>配<#33ccf3>室"));
     public static final SlimefunItemStack CRAFTING_MONITOR = new SlimefunItemStack(
             "ME_CRAFTING_MONITOR",
             new AdvancedCustomItemStack(Material.SEA_LANTERN, "&f合成监视器", "", "<#3366ff>右<#336dfe>键<#3374fd>它<#337afd>就<#3381fc>能<#3388fb>管<#338ffa>理<#3396f9>进<#339cf9>行<#33a3f8>的<#33aaf7>自<#33b1f6>动<#33b8f5>合<#33bef5>成<#33c5f4>任<#33ccf3>务"));
-    public static final SlimefunItemStack ENERGY_CELL =
-            new SlimefunItemStack("ME_ENERGY_CELL", new AdvancedCustomItemStack(Material.AMETHYST_BLOCK, "&f能源元件"));
+    public static final SlimefunItemStack ENERGY_CELL = new SlimefunItemStack(
+            "ME_ENERGY_CELL",
+            new AdvancedCustomItemStack(
+                    Material.AMETHYST_BLOCK,
+                    "&f能源元件",
+                    "",
+                    "&e可以为ae网络进行供能",
+                    "&e放入电容以扩大最大电容量",
+                    "&a支持逻辑储能塔、无尽电容",
+                    "&7耗电系统已经完成，默认关闭",
+                    "&7可以联系腐竹在配置文件中启用！",
+                    "&7机器耗电均可由配置文件配置，与作者并无关系"));
     public static final SlimefunItemStack INSCRIBER = new SlimefunItemStack(
             "ME_INSCRIBER", new AdvancedCustomItemStack(Material.LODESTONE, "&f压印机", "", "<#3366ff>用<#337afd>于<#338ffa>生<#33a3f8>产<#33b8f5>板<#33ccf3>材"));
     public static final SlimefunItemStack CHARGER = new SlimefunItemStack(
@@ -652,7 +674,7 @@ public class SlimeAEItems {
                             Version.getCurrent().isEqualOrHigher(Version.v1_20_R1)
                                     ? Material.SHAPER_ARMOR_TRIM_SMITHING_TEMPLATE
                                     : Material.SHULKER_SHELL,
-                            "<#33ccf3>加速卡")
+                            "<#33ccf3>加速卡", "&e速度+1")
                     .addFlags(ItemFlag.values()));
     public static final SlimefunItemStack ADVANCED_ACCELERATION_CARD = new SlimefunItemStack(
             "ADVANCED_ACCELERATION_CARD",
@@ -660,7 +682,7 @@ public class SlimeAEItems {
                             Version.getCurrent().isEqualOrHigher(Version.v1_20_R1)
                                     ? Material.SPIRE_ARMOR_TRIM_SMITHING_TEMPLATE
                                     : Material.SHULKER_SHELL,
-                            "<#33aaf7>高级加速卡")
+                            "<#33aaf7>高级加速卡", "&e速度+9")
                     .addFlags(ItemFlag.values()));
     public static final SlimefunItemStack ULTIMATE_ACCELERATION_CARD = new SlimefunItemStack(
             "ULTIMATE_ACCELERATION_CARD",
@@ -668,7 +690,7 @@ public class SlimeAEItems {
                             Version.getCurrent().isEqualOrHigher(Version.v1_20_R1)
                                     ? Material.VEX_ARMOR_TRIM_SMITHING_TEMPLATE
                                     : Material.SHULKER_SHELL,
-                            "<#3388fb>终极加速卡")
+                            "<#3388fb>终极加速卡", "&e速度+18")
                     .addFlags(ItemFlag.values()));
     public static final SlimefunItemStack CRAFTING_CARD = new SlimefunItemStack(
             "CRAFTING_CARD",
@@ -812,7 +834,11 @@ public class SlimeAEItems {
 
     public static void onSetup(SlimeAEPlugin plugin) {
         // Infos
-        
+        new SlimefunItem(SlimeAEItemGroups.INFO, INFO, RecipeType.NULL, new ItemStack[0]).register(plugin);
+        new SlimefunItem(SlimeAEItemGroups.INFO, CONTRIBUTOR1, RecipeType.NULL, new ItemStack[0]).register(plugin);
+        new SlimefunItem(SlimeAEItemGroups.INFO, CONTRIBUTOR2, RecipeType.NULL, new ItemStack[0]).register(plugin);
+        new SlimefunItem(SlimeAEItemGroups.INFO, DEBUGGER1, RecipeType.NULL, new ItemStack[0]).register(plugin);
+        new SlimefunItem(SlimeAEItemGroups.INFO, DEBUGGER2, RecipeType.NULL, new ItemStack[0]).register(plugin);
         new SlimefunItem(
             SlimeAEItemGroups.INFO,
             DEBUGGER3,
@@ -854,12 +880,6 @@ public class SlimeAEItems {
             })
             .register(plugin);
         
-
-        new SlimefunItem(SlimeAEItemGroups.INFO, INFO, RecipeType.NULL, new ItemStack[0]).register(plugin);
-        new SlimefunItem(SlimeAEItemGroups.INFO, CONTRIBUTOR1, RecipeType.NULL, new ItemStack[0]).register(plugin);
-        new SlimefunItem(SlimeAEItemGroups.INFO, CONTRIBUTOR2, RecipeType.NULL, new ItemStack[0]).register(plugin);
-        new SlimefunItem(SlimeAEItemGroups.INFO, DEBUGGER1, RecipeType.NULL, new ItemStack[0]).register(plugin);
-        new SlimefunItem(SlimeAEItemGroups.INFO, DEBUGGER2, RecipeType.NULL, new ItemStack[0]).register(plugin);
         // Cables
 
         ItemUtils.setRecipeOutput(
@@ -1157,7 +1177,7 @@ public class SlimeAEItems {
                         },
                         32)
                 .register(plugin);
-        new SlimefunItem(SlimeAEItemGroups.MACHINE, ENERGY_CELL, RecipeType.ENHANCED_CRAFTING_TABLE, new ItemStack[] {
+        new EnergyCell(SlimeAEItemGroups.MACHINE, ENERGY_CELL, RecipeType.ENHANCED_CRAFTING_TABLE, new ItemStack[] {
                     CRYSTAL_CERTUS_QUARTZ, FLUIX_DUST, CRYSTAL_CERTUS_QUARTZ,
                     FLUIX_DUST, new ItemStack(Material.GLASS), FLUIX_DUST,
                     CRYSTAL_CERTUS_QUARTZ, FLUIX_DUST, CRYSTAL_CERTUS_QUARTZ
@@ -2409,5 +2429,17 @@ public class SlimeAEItems {
                             null
                         })
                 .register(plugin);
+
+        // 在有有效耗电配置的机器 lore 末尾追加对应耗电说明
+        PowerConfig.appendLore(ME_CONTROLLER);
+        PowerConfig.appendLore(MOLECULAR_ASSEMBLER);
+        PowerConfig.appendLore(ADVANCED_MOLECULAR_ASSEMBLER_1);
+        PowerConfig.appendLore(ADVANCED_MOLECULAR_ASSEMBLER_2);
+        PowerConfig.appendLore(LARGE_MOLECULAR_ASSEMBLER);
+        PowerConfig.appendLore(ADVANCED_LARGE_MOLECULAR_ASSEMBLER_1);
+        PowerConfig.appendLore(ADVANCED_LARGE_MOLECULAR_ASSEMBLER_2);
+        PowerConfig.appendLore(VANILLA_MOLECULAR_ASSEMBLER);
+        PowerConfig.appendLore(ADVANCED_VANILLA_MOLECULAR_ASSEMBLER_1);
+        PowerConfig.appendLore(ADVANCED_VANILLA_MOLECULAR_ASSEMBLER_2);
     }
 }

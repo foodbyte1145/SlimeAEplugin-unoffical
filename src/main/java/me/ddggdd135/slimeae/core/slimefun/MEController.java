@@ -41,17 +41,30 @@ public class MEController extends TickingBlock implements IMEController {
         SlimeAEPlugin.getNetworkData().AllControllers.put(loc, (IMEController) item);
         SlimeAEPlugin.getNetworkData().AllNetworkBlocks.put(loc, (IMEObject) item);
 
-        int tick = ticks.getOrDefault(loc, 0);
-        tick++;
+        int tick = ticks.getOrDefault(loc, 0) + 1;
         ticks.put(loc, tick);
-        if (tick % 4 != 0) return;
 
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(loc);
         if (info == null) {
             info = SlimeAEPlugin.getNetworkData().refreshNetwork(loc);
         }
-
         if (info == null) return;
+
+        // 耗电按粘液刻计：每个 Slimefun ticker 周期扣一次电，无电时立即禁用整网
+        if (me.ddggdd135.slimeae.api.power.PowerConfig.isEnabled()) {
+            long cost = me.ddggdd135.slimeae.api.power.PowerConfig.getConsumption(
+                    me.ddggdd135.slimeae.api.power.PowerConfig.CONTROLLER_ID);
+            if (cost > 0 && !me.ddggdd135.slimeae.api.power.NetworkPower.consume(info, cost)) {
+                info.setPowered(false);
+                info.setCurrentPower(me.ddggdd135.slimeae.api.power.NetworkPower.getAvailablePower(info));
+                return;
+            }
+            info.setCurrentPower(me.ddggdd135.slimeae.api.power.NetworkPower.getAvailablePower(info));
+        }
+        info.setPowered(true);
+
+        // 拓扑派发仍为每 4 个粘液刻一次
+        if (tick % 4 != 0) return;
         int updated = SlimeAEPlugin.getNetworkData().dispatchUpdates(info);
         var metrics = SlimeAEPlugin.getNetworkTicker().getMetrics();
         if (metrics != null) metrics.controllerUpdated(info.getChildren().size(), updated);

@@ -21,6 +21,7 @@ public enum NetworkNodeType {
     DRIVE,
     ASSEMBLER,
     PARALLEL_DRIVER,
+    ENERGY_CELL,
     STORAGE,
     CRAFT_HOLDER,
     CRAFT_DEVICE,
@@ -35,6 +36,7 @@ public enum NetworkNodeType {
         if (object instanceof MEDrive) return DRIVE;
         if (object instanceof MolecularAssembler || object instanceof LargeMolecularAssembler) return ASSEMBLER;
         if (object instanceof ParallelDriver) return PARALLEL_DRIVER;
+        if (object instanceof me.ddggdd135.slimeae.core.slimefun.EnergyCell) return ENERGY_CELL;
         if (object instanceof IMECraftHolder) return CRAFT_HOLDER;
         if (object instanceof IMECraftDevice) return CRAFT_DEVICE;
         if (object instanceof IMEStorageObject) return STORAGE;

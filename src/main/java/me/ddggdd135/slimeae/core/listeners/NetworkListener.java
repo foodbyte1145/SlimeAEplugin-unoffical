@@ -94,6 +94,7 @@ public class NetworkListener implements Listener {
         SlimeAEPlugin.getNetworkData().AllControllers.remove(e.getBlock().getLocation());
         SlimeAEPlugin.getNetworkData().AllStorageObjects.remove(e.getBlock().getLocation());
         SlimeAEPlugin.getNetworkData().AllCraftHolders.remove(e.getBlock().getLocation());
+        SlimeAEPlugin.getNetworkData().AllEnergyCells.remove(e.getBlock().getLocation());
 
         Location broken = e.getBlock().getLocation();
         NetworkInfo networkInfo = SlimeAEPlugin.getNetworkData().getNetworkInfo(broken);

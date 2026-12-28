@@ -1195,6 +1195,16 @@ public class AutoCraftingTask implements IDisposable {
         }
 
         int result = Math.min(step.getVirtualProcess() / 4, step.getVirtualRunning());
+        if (result > 0 && me.ddggdd135.slimeae.api.power.PowerConfig.isEnabled()) {
+            long perCraft = info.getCraftPowerPerCraft().getOrDefault(craftType, 0L);
+            if (perCraft > 0) {
+                long affordable = me.ddggdd135.slimeae.api.power.NetworkPower.getAvailablePower(info) / perCraft;
+                result = (int) Math.min(result, affordable);
+                if (result > 0) {
+                    me.ddggdd135.slimeae.api.power.NetworkPower.consume(info, perCraft * result);
+                }
+            }
+        }
         step.setVirtualProcess(step.getVirtualProcess() - result * 4);
 
         step.setVirtualRunning(step.getVirtualRunning() - result);

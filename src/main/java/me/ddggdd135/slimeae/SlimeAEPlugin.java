@@ -471,6 +471,9 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
         // 重载网络配置
         NetworkInfo.reloadConfig();
 
+        // 重载耗电机制配置
+        me.ddggdd135.slimeae.api.power.PowerConfig.reload();
+
         // 重载矿石生成配置
         SlimefunBlockPopulator.reloadConfig();
 

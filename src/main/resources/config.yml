@@ -43,6 +43,26 @@ network:
   # 防止异常数据的元件在 loadData 中因大量 Bukkit 反序列化卡死主线程。设为 0 或负数不限制。
   storage-max-custom-templates-per-cell: 2048
 
+# 耗电机制设置
+power:
+  # 是否启用耗电机制；关闭时所有机器工作均不耗电，也不受断电限制
+  enabled: false
+  # 各机器工作耗电量，0 表示该机器工作不耗电
+  # ME_CONTROLLER: 控制器每个sft耗电，电量不足时禁用整网
+  # 各级分子装配室: 每次合成耗电 = 装配室每tick合成数量 × 此处配置的每次合成耗电量
+  # 单机器每tick合成数量计算方式：(已装载加速卡的总加速/1.5+1)*提供的算力/4
+  consumption:
+    ME_CONTROLLER: 1                                  # ME控制器
+    MOLECULAR_ASSEMBLER: 1                            # 分子装配室
+    ADVANCED_MOLECULAR_ASSEMBLER_1: 1                 # 高级分子装配室 - Ⅰ
+    ADVANCED_MOLECULAR_ASSEMBLER_2: 1                 # 高级分子装配室 - Ⅱ
+    LARGE_MOLECULAR_ASSEMBLER: 1                      # 大型分子装配室
+    ADVANCED_LARGE_MOLECULAR_ASSEMBLER_1: 1           # 高级大型分子装配室 - Ⅰ
+    ADVANCED_LARGE_MOLECULAR_ASSEMBLER_2: 1           # 高级大型分子装配室 - Ⅱ
+    VANILLA_MOLECULAR_ASSEMBLER: 1                    # 原版分子装配室
+    ADVANCED_VANILLA_MOLECULAR_ASSEMBLER_1: 1         # 高级原版分子装配室 - Ⅰ
+    ADVANCED_VANILLA_MOLECULAR_ASSEMBLER_2: 1         # 高级原版分子装配室 - Ⅱ
+
 # 链式总线相关设置
 chained-bus:
   async: true

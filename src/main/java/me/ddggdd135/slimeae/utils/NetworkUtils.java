@@ -59,6 +59,11 @@ public class NetworkUtils {
         } else {
             SlimeAEPlugin.getNetworkData().AllCraftHolders.remove(location);
         }
+        if (slimefunItem instanceof me.ddggdd135.slimeae.core.slimefun.EnergyCell energyCell) {
+            SlimeAEPlugin.getNetworkData().AllEnergyCells.put(location, energyCell);
+        } else {
+            SlimeAEPlugin.getNetworkData().AllEnergyCells.remove(location);
+        }
         return true;
     }
 
@@ -67,6 +72,7 @@ public class NetworkUtils {
         SlimeAEPlugin.getNetworkData().AllControllers.remove(location);
         SlimeAEPlugin.getNetworkData().AllStorageObjects.remove(location);
         SlimeAEPlugin.getNetworkData().AllCraftHolders.remove(location);
+        SlimeAEPlugin.getNetworkData().AllEnergyCells.remove(location);
     }
 
     /** 主线程增量遍历，每次检查完一个方块的相邻位置后可以让出。 */

@@ -130,7 +130,7 @@ public class NetworkTickerTask extends NetworkTickLoop {
     }
 
     private void queueRefresh(NetworkInfo info) {
-        if (!info.isDisposed() && (info.needsChildrenUpdate() || info.isTopologyCheckPending()
+        if (!info.isDisposed() && info.isPowered() && (info.needsChildrenUpdate() || info.isTopologyCheckPending()
                 || info.needsStorageUpdate() || info.needsRecipeUpdate()) && queued.add(info)) {
             refresh.addLast(info);
             if (metrics != null) metrics.enqueued(info);
@@ -164,6 +164,7 @@ public class NetworkTickerTask extends NetworkTickLoop {
                 info.markControllerAvailable();
                 return true;
             }
+            if (me.ddggdd135.slimeae.api.power.PowerConfig.isEnabled() && !info.isPowered()) return true;
             // 只复用当前工作在本服务器 tick 的成功校验。跨帧、换网和拓扑变化都重新查。
             int serverTick = Bukkit.getCurrentTick();
             if (checkedController == null || checkedTick != serverTick || checkedController.isPendingRemove()

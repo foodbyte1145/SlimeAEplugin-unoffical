@@ -1,5 +1,6 @@
 package me.ddggdd135.slimeae.api.power;
 
+import java.util.Collection;
 import javax.annotation.Nonnull;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.core.NetworkInfo;
@@ -12,12 +13,18 @@ public final class NetworkPower {
 
     /** 返回网络内所有能源元件的实时可用电量；耗电机制关闭时视为无限供电。 */
     public static long getAvailablePower(@Nonnull NetworkInfo info) {
+        return getAvailablePower(info.getChildren());
+    }
+
+    /** 按一组实时拓扑坐标统计可用电量，用于断电控制器恢复检测（不依赖已销毁网络的旧快照）。 */
+    public static long getAvailablePower(@Nonnull Collection<Location> children) {
         if (!PowerConfig.isEnabled()) return Long.MAX_VALUE;
         long total = 0;
         var cells = SlimeAEPlugin.getNetworkData().AllEnergyCells;
-        for (Location location : info.getChildren()) {
-            if (!cells.containsKey(location)) continue;
-            int charge = cells.get(location).getCharge(location);
+        for (Location location : children) {
+            EnergyCell cell = cells.get(location);
+            if (cell == null) continue;
+            int charge = cell.getCharge(location);
             if (charge > 0) total += charge;
         }
         return total;
@@ -42,6 +49,16 @@ public final class NetworkPower {
         }
         if (remaining > 0) return false;
         info.setCurrentPower(Math.max(0L, info.getCurrentPower() - amount));
+        return true;
+    }
+
+    /** 优先从指定能源元件扣减电量；不足时不扣任何电荷并返回 false。 */
+    public static boolean consumeFromCell(@Nonnull EnergyCell cell, @Nonnull Location location, long amount) {
+        if (amount <= 0 || !PowerConfig.isEnabled()) return true;
+        if (amount > Integer.MAX_VALUE) return false;
+        int charge = cell.getCharge(location);
+        if (charge < amount) return false;
+        cell.removeCharge(location, (int) amount);
         return true;
     }
 }

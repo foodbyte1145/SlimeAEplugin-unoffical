@@ -217,14 +217,53 @@ public class SlimeAEItems {
             "ME_ENERGY_CELL",
             new AdvancedCustomItemStack(
                     Material.AMETHYST_BLOCK,
-                    "&f能源元件",
+                    "&f能源元件 &7Ⅰ",
                     "",
-                    "&e可以为ae网络进行供能",
-                    "&e放入电容以扩大最大电容量",
-                    "&a支持逻辑储能塔、无尽电容",
+                    "&e接入 Slimefun 能源网为 AE 网络供能",
+                    "&b最大储电量: 1000",
                     "&7耗电系统已经完成，默认关闭",
                     "&7可以联系腐竹在配置文件中启用！",
                     "&7机器耗电均可由配置文件配置，与作者并无关系"));
+    public static final SlimefunItemStack ENERGY_CELL_2 = new SlimefunItemStack(
+            "ME_ENERGY_CELL_2",
+            new AdvancedCustomItemStack(
+                    Material.AMETHYST_BLOCK,
+                    "&f能源元件 &7Ⅱ",
+                    "",
+                    "&e接入 Slimefun 能源网为 AE 网络供能",
+                    "&b最大储电量: 10000"));
+    public static final SlimefunItemStack ENERGY_CELL_3 = new SlimefunItemStack(
+            "ME_ENERGY_CELL_3",
+            new AdvancedCustomItemStack(
+                    Material.AMETHYST_BLOCK,
+                    "&f能源元件 &7Ⅲ",
+                    "",
+                    "&e接入 Slimefun 能源网为 AE 网络供能",
+                    "&b最大储电量: 100000"));
+    public static final SlimefunItemStack ENERGY_CELL_4 = new SlimefunItemStack(
+            "ME_ENERGY_CELL_4",
+            new AdvancedCustomItemStack(
+                    Material.AMETHYST_BLOCK,
+                    "&f能源元件 &7Ⅳ",
+                    "",
+                    "&e接入 Slimefun 能源网为 AE 网络供能",
+                    "&b最大储电量: 1000000"));
+    public static final SlimefunItemStack ENERGY_CELL_5 = new SlimefunItemStack(
+            "ME_ENERGY_CELL_5",
+            new AdvancedCustomItemStack(
+                    Material.AMETHYST_BLOCK,
+                    "&f能源元件 &7Ⅴ",
+                    "",
+                    "&e接入 Slimefun 能源网为 AE 网络供能",
+                    "&b最大储电量: 100000000"));
+    public static final SlimefunItemStack ENERGY_CELL_6 = new SlimefunItemStack(
+            "ME_ENERGY_CELL_6",
+            new AdvancedCustomItemStack(
+                    Material.AMETHYST_BLOCK,
+                    "&f能源元件 &7Ⅵ",
+                    "",
+                    "&e接入 Slimefun 能源网为 AE 网络供能",
+                    "&b最大储电量: 2147483647"));
     public static final SlimefunItemStack INSCRIBER = new SlimefunItemStack(
             "ME_INSCRIBER", new AdvancedCustomItemStack(Material.LODESTONE, "&f压印机", "", "<#3366ff>用<#337afd>于<#338ffa>生<#33a3f8>产<#33b8f5>板<#33ccf3>材"));
     public static final SlimefunItemStack CHARGER = new SlimefunItemStack(
@@ -833,6 +872,19 @@ public class SlimeAEItems {
     }
 
     public static void onSetup(SlimeAEPlugin plugin) {
+        // 必须在 register 之前追加耗电 lore：Slimefun 注册时会 lock 原型 SlimefunItemStack，
+        // 之后再调用 setItemMeta 会抛 WrongItemStackException 导致插件启动失败。
+        PowerConfig.appendLore(ME_CONTROLLER);
+        PowerConfig.appendLore(MOLECULAR_ASSEMBLER);
+        PowerConfig.appendLore(ADVANCED_MOLECULAR_ASSEMBLER_1);
+        PowerConfig.appendLore(ADVANCED_MOLECULAR_ASSEMBLER_2);
+        PowerConfig.appendLore(LARGE_MOLECULAR_ASSEMBLER);
+        PowerConfig.appendLore(ADVANCED_LARGE_MOLECULAR_ASSEMBLER_1);
+        PowerConfig.appendLore(ADVANCED_LARGE_MOLECULAR_ASSEMBLER_2);
+        PowerConfig.appendLore(VANILLA_MOLECULAR_ASSEMBLER);
+        PowerConfig.appendLore(ADVANCED_VANILLA_MOLECULAR_ASSEMBLER_1);
+        PowerConfig.appendLore(ADVANCED_VANILLA_MOLECULAR_ASSEMBLER_2);
+
         // Infos
         new SlimefunItem(SlimeAEItemGroups.INFO, INFO, RecipeType.NULL, new ItemStack[0]).register(plugin);
         new SlimefunItem(SlimeAEItemGroups.INFO, CONTRIBUTOR1, RecipeType.NULL, new ItemStack[0]).register(plugin);
@@ -1177,11 +1229,51 @@ public class SlimeAEItems {
                         },
                         32)
                 .register(plugin);
-        new EnergyCell(SlimeAEItemGroups.MACHINE, ENERGY_CELL, RecipeType.ENHANCED_CRAFTING_TABLE, new ItemStack[] {
-                    CRYSTAL_CERTUS_QUARTZ, FLUIX_DUST, CRYSTAL_CERTUS_QUARTZ,
-                    FLUIX_DUST, new ItemStack(Material.GLASS), FLUIX_DUST,
-                    CRYSTAL_CERTUS_QUARTZ, FLUIX_DUST, CRYSTAL_CERTUS_QUARTZ
-                })
+        new EnergyCell(
+                        SlimeAEItemGroups.MACHINE,
+                        ENERGY_CELL,
+                        RecipeType.ENHANCED_CRAFTING_TABLE,
+                        new ItemStack[] {
+                            CRYSTAL_CERTUS_QUARTZ, FLUIX_DUST, CRYSTAL_CERTUS_QUARTZ,
+                            FLUIX_DUST, new ItemStack(Material.GLASS), FLUIX_DUST,
+                            CRYSTAL_CERTUS_QUARTZ, FLUIX_DUST, CRYSTAL_CERTUS_QUARTZ
+                        },
+                        me.ddggdd135.slimeae.core.slimefun.EnergyCell.CAPACITY_TIERS[0])
+                .register(plugin);
+        new EnergyCell(
+                        SlimeAEItemGroups.MACHINE,
+                        ENERGY_CELL_2,
+                        RecipeType.ENHANCED_CRAFTING_TABLE,
+                        energyCellRecipe(ENERGY_CELL, SlimefunItems.MEDIUM_CAPACITOR),
+                        me.ddggdd135.slimeae.core.slimefun.EnergyCell.CAPACITY_TIERS[1])
+                .register(plugin);
+        new EnergyCell(
+                        SlimeAEItemGroups.MACHINE,
+                        ENERGY_CELL_3,
+                        RecipeType.ENHANCED_CRAFTING_TABLE,
+                        energyCellRecipe(ENERGY_CELL_2, SlimefunItems.BIG_CAPACITOR),
+                        me.ddggdd135.slimeae.core.slimefun.EnergyCell.CAPACITY_TIERS[2])
+                .register(plugin);
+        new EnergyCell(
+                        SlimeAEItemGroups.MACHINE,
+                        ENERGY_CELL_4,
+                        RecipeType.ENHANCED_CRAFTING_TABLE,
+                        energyCellRecipe(ENERGY_CELL_3, SlimefunItems.LARGE_CAPACITOR),
+                        me.ddggdd135.slimeae.core.slimefun.EnergyCell.CAPACITY_TIERS[3])
+                .register(plugin);
+        new EnergyCell(
+                        SlimeAEItemGroups.MACHINE,
+                        ENERGY_CELL_5,
+                        RecipeType.ENHANCED_CRAFTING_TABLE,
+                        energyCellRecipe(ENERGY_CELL_4, SlimefunItems.CARBONADO_EDGED_CAPACITOR),
+                        me.ddggdd135.slimeae.core.slimefun.EnergyCell.CAPACITY_TIERS[4])
+                .register(plugin);
+        new EnergyCell(
+                        SlimeAEItemGroups.MACHINE,
+                        ENERGY_CELL_6,
+                        RecipeType.ENHANCED_CRAFTING_TABLE,
+                        energyCellRecipe(ENERGY_CELL_5, SlimefunItems.ENERGIZED_CAPACITOR),
+                        me.ddggdd135.slimeae.core.slimefun.EnergyCell.CAPACITY_TIERS[5])
                 .register(plugin);
         new Inscriber(SlimeAEItemGroups.MACHINE, INSCRIBER, RecipeType.ENHANCED_CRAFTING_TABLE, new ItemStack[] {
                     new ItemStack(Material.IRON_INGOT),
@@ -2429,17 +2521,13 @@ public class SlimeAEItems {
                             null
                         })
                 .register(plugin);
+    }
 
-        // 在有有效耗电配置的机器 lore 末尾追加对应耗电说明
-        PowerConfig.appendLore(ME_CONTROLLER);
-        PowerConfig.appendLore(MOLECULAR_ASSEMBLER);
-        PowerConfig.appendLore(ADVANCED_MOLECULAR_ASSEMBLER_1);
-        PowerConfig.appendLore(ADVANCED_MOLECULAR_ASSEMBLER_2);
-        PowerConfig.appendLore(LARGE_MOLECULAR_ASSEMBLER);
-        PowerConfig.appendLore(ADVANCED_LARGE_MOLECULAR_ASSEMBLER_1);
-        PowerConfig.appendLore(ADVANCED_LARGE_MOLECULAR_ASSEMBLER_2);
-        PowerConfig.appendLore(VANILLA_MOLECULAR_ASSEMBLER);
-        PowerConfig.appendLore(ADVANCED_VANILLA_MOLECULAR_ASSEMBLER_1);
-        PowerConfig.appendLore(ADVANCED_VANILLA_MOLECULAR_ASSEMBLER_2);
+    private static ItemStack[] energyCellRecipe(SlimefunItemStack previous, ItemStack capacitor) {
+        return new ItemStack[] {
+            previous, previous, previous,
+            previous, capacitor, previous,
+            previous, previous, previous
+        };
     }
 }

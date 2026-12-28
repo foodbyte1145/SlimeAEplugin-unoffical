@@ -1,5 +1,6 @@
 package me.ddggdd135.slimeae.api.power;
 
+import io.github.thebusybiscuit.slimefun4.api.exceptions.WrongItemStackException;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -61,6 +62,20 @@ public final class PowerConfig {
         return consumption.getOrDefault(slimefunItemId, 0L);
     }
 
+    /** 每 tick 可执行的合成数：4 点虚拟进度折算 1 次合成。 */
+    public static int craftsPerTick(int speed) {
+        return Math.max(0, speed) / 4;
+    }
+
+    /** 单台装配机每 tick 耗电预算 = 每 tick 合成数 × 配置值；饱和到 long 上限。 */
+    public static long assemblerCraftCost(int speed, long perCraft) {
+        if (perCraft <= 0 || speed <= 0) return 0L;
+        long crafts = craftsPerTick(speed);
+        if (crafts <= 0) return 0L;
+        if (perCraft > Long.MAX_VALUE / crafts) return Long.MAX_VALUE;
+        return crafts * perCraft;
+    }
+
     /** 供测试注入配置使用。 */
     public static void applyForTest(boolean enabled, @Nonnull Map<String, Long> consumption) {
         PowerConfig.enabled = enabled;
@@ -80,11 +95,18 @@ public final class PowerConfig {
         if (meta == null) return;
         List<String> lore = meta.getLore() == null ? new ArrayList<>() : new ArrayList<>(meta.getLore());
         if (ASSEMBLER_IDS.contains(stack.getItemId())) {
-            lore.add(ColorService.asLegacyString("&7每次合成耗电: &b" + per + " &7× 装配室合成速度"));
+            lore.add(ColorService.asLegacyString("&7每次合成耗电: &b" + per));
         } else {
-            lore.add(ColorService.asLegacyString("&7工作耗电: &b" + per + " &7/ 粘液刻"));
+            lore.add(ColorService.asLegacyString("&b" + per + " &f/t"));
         }
         meta.setLore(lore);
-        stack.setItemMeta(meta);
+        try {
+            stack.setItemMeta(meta);
+        } catch (WrongItemStackException e) {
+            SlimeAEPlugin.getInstance()
+                    .getLogger()
+                    .warning("Cannot append power lore to already-registered item " + stack.getItemId()
+                            + "; toggle power.enabled and restart to refresh lore");
+        }
     }
 }

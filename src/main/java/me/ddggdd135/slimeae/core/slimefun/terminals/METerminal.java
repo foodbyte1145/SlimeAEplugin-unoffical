@@ -280,8 +280,8 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         if (!blockMenu.hasViewer()) return;
 
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-        if (info == null) {
-            // 清空显示槽
+        if (info == null || !info.isPowered()) {
+            // 无网络或亏电休眠：清空物品与可下单样板展示
             clearSortedItemsCache(block.getLocation());
             for (int slot : getDisplaySlots()) {
                 ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);

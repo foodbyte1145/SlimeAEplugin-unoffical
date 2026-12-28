@@ -51,4 +51,21 @@ class PowerConfigTest {
         java.util.Arrays.fill(slots, new ItemStack(Material.STONE, 64));
         assertEquals(6 * 64 * 524288, EnergyCell.capacityOf(slots, item -> "ENERGIZED_CAPACITOR"));
     }
+
+    @Test void assemblerCostUsesCraftsPerTick() {
+        assertEquals(8, PowerConfig.craftsPerTick(32));
+        assertEquals(13, PowerConfig.craftsPerTick(53));
+        assertEquals(0, PowerConfig.craftsPerTick(3));
+        assertEquals(8L, PowerConfig.assemblerCraftCost(32, 1L));
+        assertEquals(26L, PowerConfig.assemblerCraftCost(53, 2L));
+        assertEquals(0L, PowerConfig.assemblerCraftCost(32, 0L));
+        assertEquals(Long.MAX_VALUE, PowerConfig.assemblerCraftCost(32, Long.MAX_VALUE));
+    }
+
+    @Test void energyCellCapacityTiersMatchNetworksExpansion() {
+        assertArrayEquals(
+                new int[] {1000, 10000, 100000, 1000000, 100000000, Integer.MAX_VALUE},
+                EnergyCell.CAPACITY_TIERS);
+        assertEquals(Integer.MAX_VALUE, EnergyCell.MAX_CAPACITY);
+    }
 }

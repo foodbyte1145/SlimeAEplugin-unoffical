@@ -477,17 +477,22 @@ public class NetworkData {
                                 if (si instanceof IMEVirtualCraftDevice device) {
                                     int speed = device.getSpeed(location.getBlock());
                                     long perCraft = me.ddggdd135.slimeae.api.power.PowerConfig.getConsumption(si.getId());
-                                    long craftCost = perCraft > 0 && speed > 0
-                                            ? Math.min((long) speed * perCraft, Long.MAX_VALUE)
-                                            : 0L;
+                                    int craftsPerTick = me.ddggdd135.slimeae.api.power.PowerConfig.craftsPerTick(speed);
+                                    long tickBudget = me.ddggdd135.slimeae.api.power.PowerConfig.assemblerCraftCost(
+                                            speed, perCraft);
                                     for (CraftType type : device.getSupportedCraftTypes()) {
                                         state.newSpeeds.merge(
                                                 type,
                                                 speed,
                                                 (a, b) -> (int) Math.min((long) a + b, Integer.MAX_VALUE));
-                                        if (craftCost > 0) {
-                                            state.newCraftPower.merge(
-                                                    type, craftCost, (a, b) -> Math.min(a + b, Long.MAX_VALUE));
+                                        if (craftsPerTick > 0) {
+                                            state.newCraftsPerTick.merge(type, (long) craftsPerTick, Long::sum);
+                                            if (tickBudget > 0) {
+                                                state.newCraftPowerBudget.merge(
+                                                        type,
+                                                        tickBudget,
+                                                        (a, b) -> a > Long.MAX_VALUE - b ? Long.MAX_VALUE : a + b);
+                                            }
                                         }
                                     }
                                 }
@@ -625,7 +630,16 @@ public class NetworkData {
         info.replaceCraftingHolders(state.newCraftingHolders);
         info.replaceRecipeMap(state.newRecipeMap);
         info.replaceVirtualCraftingDeviceSpeeds(state.newSpeeds);
-        info.replaceCraftPowerPerCraft(state.newCraftPower);
+        // 每次合成耗电 = 配置值；每 tick 总耗电 = 每 tick 合成数 × 配置值。
+        // 同 CraftType 多台装配室按各自的每 tick 合成数加权平均单次耗电，满负荷时总扣电等于预算之和。
+        Map<CraftType, Long> craftPowerPerCraft = new HashMap<>();
+        for (Map.Entry<CraftType, Long> entry : state.newCraftsPerTick.entrySet()) {
+            long crafts = entry.getValue();
+            long budget = state.newCraftPowerBudget.getOrDefault(entry.getKey(), 0L);
+            long perCraft = crafts > 0 ? budget / crafts : 0L;
+            if (perCraft > 0) craftPowerPerCraft.put(entry.getKey(), perCraft);
+        }
+        info.replaceCraftPowerPerCraft(craftPowerPerCraft);
         info.setParallelProcessorCount(state.totalParallelProcessors);
         info.setInfiniteParallelProcessor(state.infiniteParallelProcessor);
         info.setGenesisComputationUnit(state.genesisComputationUnit);

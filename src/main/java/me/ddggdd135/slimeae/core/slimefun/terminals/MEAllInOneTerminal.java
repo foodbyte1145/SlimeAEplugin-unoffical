@@ -130,7 +130,8 @@ public class MEAllInOneTerminal extends METerminal {
         if (blockMenu == null || !blockMenu.hasViewer()) return;
 
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-        if (info == null) {
+        if (info == null || !info.isPowered()) {
+            // 亏电休眠时连同可下单/缺设备样板按钮一并清空
             for (int slot : getDisplaySlots()) {
                 ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
                 blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());

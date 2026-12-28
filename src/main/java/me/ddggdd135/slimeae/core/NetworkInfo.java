@@ -231,7 +231,9 @@ public class NetworkInfo implements IDisposable {
         public final Map<Location, Block[]> devicesCache = new HashMap<>();
         public final Set<CraftingRecipe> allHolderRecipes = new HashSet<>();
         public final Map<CraftType, Integer> newSpeeds = new HashMap<>();
-        public final Map<CraftType, Long> newCraftPower = new HashMap<>();
+        /** 每 tick 可执行合成数与总耗电预算，发布时折算出加权平均的单次合成耗电。 */
+        public final Map<CraftType, Long> newCraftsPerTick = new HashMap<>();
+        public final Map<CraftType, Long> newCraftPowerBudget = new HashMap<>();
         public int totalParallelProcessors = 0;
         public boolean infiniteParallelProcessor = false;
         public boolean genesisComputationUnit = false;

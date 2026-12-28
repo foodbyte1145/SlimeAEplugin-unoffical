@@ -57,7 +57,14 @@ public class NetworkListener implements Listener {
                     .AllCraftHolders
                     .put(e.getBlockPlaced().getLocation(), IMECraftHolder);
         }
+
+        if (e.getSlimefunItem() instanceof me.ddggdd135.slimeae.core.slimefun.EnergyCell energyCell) {
+            SlimeAEPlugin.getNetworkData()
+                    .AllEnergyCells
+                    .put(e.getBlockPlaced().getLocation(), energyCell);
+        }
         Block block = e.getBlockPlaced();
+        Location placed = block.getLocation();
         Set<NetworkInfo> networkInfos = new HashSet<>();
         for (BlockFace blockFace : Valid_Faces) {
             Location testLocation = block.getLocation().add(blockFace.getDirection());
@@ -69,7 +76,6 @@ public class NetworkListener implements Listener {
 
         if (networkInfos.size() == 1) {
             NetworkInfo info = networkInfos.iterator().next();
-            Location placed = e.getBlockPlaced().getLocation();
             info.getChildren().add(placed);
             SlimeAEPlugin.getNetworkData().locationToNetwork.put(placed, info);
             info.markTopologyDirty();
@@ -78,7 +84,6 @@ public class NetworkListener implements Listener {
                 info.dispose();
             }
         } else {
-            Location placed = e.getBlockPlaced().getLocation();
             NetworkInfo found = NetworkUtils.findNetworkByBFS(placed);
             if (found != null) {
                 found.getChildren().add(placed);

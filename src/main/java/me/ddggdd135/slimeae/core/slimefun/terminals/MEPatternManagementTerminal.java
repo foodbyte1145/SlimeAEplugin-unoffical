@@ -123,7 +123,7 @@ public class MEPatternManagementTerminal extends METerminal {
         if (!blockMenu.hasViewer()) return;
 
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-        if (info == null) {
+        if (info == null || !info.isPowered()) {
             for (int slot : getDisplaySlots()) {
                 ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
                 blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());

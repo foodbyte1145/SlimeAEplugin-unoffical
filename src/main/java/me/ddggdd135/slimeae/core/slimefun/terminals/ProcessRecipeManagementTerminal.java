@@ -91,7 +91,7 @@ public class ProcessRecipeManagementTerminal extends METerminal {
         if (!blockMenu.hasViewer()) return;
 
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-        if (info == null) {
+        if (info == null || !info.isPowered()) {
             clearDisplay(blockMenu);
             return;
         }

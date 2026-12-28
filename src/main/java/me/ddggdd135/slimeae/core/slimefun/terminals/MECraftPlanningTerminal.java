@@ -72,8 +72,8 @@ public class MECraftPlanningTerminal extends METerminal {
         if (blockMenu == null) return;
 
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-        if (info == null) {
-            // 清空显示槽
+        if (info == null || !info.isPowered()) {
+            // 无网络或亏电休眠：清空可下单样板显示槽
             for (int slot : getDisplaySlots()) {
                 ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
                 blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());

@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.Base64;
 import java.util.Set;
+import java.util.logging.Logger;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import de.tr7zw.changeme.nbtapi.NBT;
@@ -18,6 +19,8 @@ import org.bukkit.util.io.BukkitObjectInputStream;
 import org.bukkit.util.io.BukkitObjectOutputStream;
 
 public class SerializeUtils {
+    private static final Logger logger = Logger.getLogger("SlimeAE-Serialize");
+
     @Nonnull
     public static String object2String(@Nullable Object object) {
         if (object instanceof ItemStack itemStack) {
@@ -69,13 +72,26 @@ public class SerializeUtils {
             return null;
         }
 
-        var stream = new ByteArrayInputStream(Base64.getMimeDecoder().decode(base64Str));
-        try (var bs = new BukkitObjectInputStream(stream)) {
-            return bs.readObject();
-        } catch (IOException | ClassNotFoundException e) {
-            e.printStackTrace();
+        String data = repairLegacyEscapedBase64(base64Str);
+        try {
+            var stream = new ByteArrayInputStream(Base64.getMimeDecoder().decode(data));
+            try (var bs = new BukkitObjectInputStream(stream)) {
+                return bs.readObject();
+            }
+        } catch (IllegalArgumentException | IOException | ClassNotFoundException e) {
+            // 坏模板不应冒泡到点击/网络 tick 处理器造成刷屏；冷加载熔断会报告异常元件 UUID。
+            logger.warning("[SlimeAE] 物品序列化数据损坏，已跳过: " + e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * 兼容旧版导入流程遗留的字面 {@code \r\n} / {@code \n} / {@code \r} 转义序列。
+     * 合法 Base64 不含反斜杠，因此此替换对正常数据无副作用，且能让已入库的坏模板自动恢复。
+     */
+    private static String repairLegacyEscapedBase64(@Nonnull String base64Str) {
+        if (base64Str.indexOf('\\') < 0) return base64Str;
+        return base64Str.replace("\\r\\n", "\r\n").replace("\\r", "\r").replace("\\n", "\n");
     }
 
     public static long getItemHash(ItemStack itemStack) {

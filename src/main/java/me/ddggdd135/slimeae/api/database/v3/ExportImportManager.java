@@ -262,18 +262,54 @@ public class ExportImportManager {
         }
     }
 
+    /**
+     * 单遍解析 JSON 字符串值，完整还原 {@link #escape(String)} 写入的转义序列。
+     *
+     * <p>旧实现只反转义 {@code \"} 与 {@code \\}，漏掉了 {@code \r} / {@code \n}。
+     * 而 Base64 MIME 编码每 76 字符插入 CRLF，导出时会被转义为字面 {@code \r\n}；
+     * 导入后未还原就入库，导致 {@code Base64.getMimeDecoder()} 把字面 {@code r}/{@code n}
+     * 当有效 Base64 字符解码，引发 "Last unit does not have enough valid bits" 与
+     * {@code UTFDataFormatException}。
+     */
     private static String extractJsonString(String json, String key) {
         String pattern = "\"" + key + "\":\"";
         int idx = json.indexOf(pattern);
         if (idx < 0) return null;
         int start = idx + pattern.length();
-        int end = start;
-        while (end < json.length()) {
-            if (json.charAt(end) == '"' && json.charAt(end - 1) != '\\') break;
-            end++;
+        StringBuilder sb = new StringBuilder();
+        for (int i = start; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (c == '"') return sb.toString();
+            if (c != '\\' || i + 1 >= json.length()) {
+                sb.append(c);
+                continue;
+            }
+            char next = json.charAt(++i);
+            switch (next) {
+                case '"' -> sb.append('"');
+                case '\\' -> sb.append('\\');
+                case '/' -> sb.append('/');
+                case 'b' -> sb.append('\b');
+                case 'f' -> sb.append('\f');
+                case 'n' -> sb.append('\n');
+                case 'r' -> sb.append('\r');
+                case 't' -> sb.append('\t');
+                case 'u' -> {
+                    if (i + 4 < json.length()) {
+                        try {
+                            sb.append((char) Integer.parseInt(json.substring(i + 1, i + 5), 16));
+                            i += 4;
+                        } catch (NumberFormatException ignored) {
+                            sb.append('u');
+                        }
+                    } else {
+                        sb.append('u');
+                    }
+                }
+                default -> sb.append(next);
+            }
         }
-        if (end >= json.length()) return null;
-        return json.substring(start, end).replace("\\\"", "\"").replace("\\\\", "\\");
+        return null;
     }
 
     private static long extractJsonLong(String json, String key) {

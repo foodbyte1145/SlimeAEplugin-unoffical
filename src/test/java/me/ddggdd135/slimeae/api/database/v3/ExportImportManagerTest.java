@@ -14,6 +14,7 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.Base64;
 import java.util.UUID;
 import me.ddggdd135.slimeae.libs.gugulib.GuguLibSupport;
@@ -114,6 +115,130 @@ class ExportImportManagerTest {
             }
             assertEquals(base64, stored);
             assertArrayEquals(payload, Base64.getMimeDecoder().decode(stored));
+        }
+    }
+
+    @Test
+    void formattedExportIsReadableAndRoundTrips(@TempDir Path tempDir) throws Exception {
+        String uuid = "aaaaaaaa-1111-2222-3333-444444444444";
+        GuguLibSupport.loadServerIdentity(tempDir.resolve("server-identity.yml"));
+        byte[] payload = new byte[1800];
+        for (int i = 0; i < payload.length; i++) payload[i] = (byte) (i * 29 + 11);
+        String mimeBase64 = Base64.getMimeEncoder().encodeToString(payload);
+        String plainBase64 = Base64.getEncoder().encodeToString(payload);
+
+        try (MemoryDb db = new MemoryDb()) {
+            try (Connection conn = db.getWriteConnection(); Statement st = conn.createStatement()) {
+                st.executeUpdate("INSERT INTO ae_v3_item_templates(tpl_id,item_id,item_data,item_data_hash,crc32,created_at)"
+                        + " VALUES (1,'SLIMEFUN_TEST_ITEM',NULL,11,0,1)");
+                st.executeUpdate("INSERT INTO ae_v3_item_templates(tpl_id,item_id,item_data,item_data_hash,crc32,created_at)"
+                        + " VALUES (2,'CUSTOM','" + mimeBase64 + "',22,0,1)");
+                st.executeUpdate("INSERT INTO ae_v3_cell_meta(cell_uuid,server_uuid,size,stored,filter_json,schema_ver,updated_at,created_at)"
+                        + " VALUES ('" + uuid + "','srv',16384,65,'{\"k\":1}',3,1,1)");
+                st.executeUpdate("INSERT INTO ae_v3_cell_items(cell_uuid,tpl_id,amount,crc32,updated_at)"
+                        + " VALUES ('" + uuid + "',1,64,0,1),('" + uuid + "',2,1,0,1)");
+            }
+            DDLProvider ddl = new DDLProvider(false);
+            ExportImportManager manager = new ExportImportManager(db, new ItemTemplateRegistry(db, ddl), ddl);
+            File exported = manager.exportCell(uuid, tempDir.resolve("exports").toFile());
+            String text = Files.readString(exported.toPath(), StandardCharsets.UTF_8);
+
+            String[] lines = text.split("\n");
+            assertEquals(true, lines.length > 10, "导出应为多行格式化 JSON");
+            assertEquals(true, text.contains("  \"items\": [\n"), "items 数组应换行缩进");
+            assertEquals(true, text.contains("    {\"tpl_id\":1,"), "每个物品应独立一行");
+            assertEquals(true, text.contains("\"item_data\":\"" + plainBase64 + "\""), "CUSTOM Base64 应为单行");
+            assertEquals(false, text.contains("\\r\\n"), "不应再出现字面 \\r\\n 转义");
+
+            try (MemoryDb target = new MemoryDb()) {
+                DDLProvider targetDdl = new DDLProvider(false);
+                ExportImportManager importer = new ExportImportManager(target, new ItemTemplateRegistry(target, targetDdl), targetDdl);
+                assertEquals(2, importer.importCell(exported));
+                try (Connection conn = target.getReadConnection();
+                        PreparedStatement ps = conn.prepareStatement(
+                                "SELECT it.item_data, ci.amount FROM ae_v3_cell_items ci "
+                                        + "JOIN ae_v3_item_templates it ON ci.tpl_id = it.tpl_id "
+                                        + "WHERE ci.cell_uuid = ? AND it.item_id = 'CUSTOM'")) {
+                    ps.setString(1, uuid);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        assertEquals(true, rs.next());
+                        assertEquals(1L, rs.getLong("amount"));
+                        assertArrayEquals(payload, Base64.getMimeDecoder().decode(rs.getString("item_data")));
+                    }
+                }
+                try (Connection conn = target.getReadConnection();
+                        PreparedStatement ps = conn.prepareStatement("SELECT size, filter_json FROM ae_v3_cell_meta WHERE cell_uuid = ?")) {
+                    ps.setString(1, uuid);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        assertEquals(true, rs.next());
+                        assertEquals(16384L, rs.getLong("size"));
+                        assertEquals("{\"k\":1}", rs.getString("filter_json"));
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void exportAllIncludesCellsWithoutMeta(@TempDir Path tempDir) throws Exception {
+        String uuid = "bbbbbbbb-1111-2222-3333-444444444444";
+        GuguLibSupport.loadServerIdentity(tempDir.resolve("server-identity.yml"));
+        try (MemoryDb db = new MemoryDb()) {
+            try (Connection conn = db.getWriteConnection(); Statement st = conn.createStatement()) {
+                st.executeUpdate("INSERT INTO ae_v3_item_templates(tpl_id,item_id,item_data_hash,crc32,created_at)"
+                        + " VALUES (9,'SLIMEFUN_TEST_ITEM',99,0,1)");
+                // 仅存在明细、缺少 meta，exportAll 仍须导出且不能给出 size=0
+                st.executeUpdate("INSERT INTO ae_v3_cell_items(cell_uuid,tpl_id,amount,crc32,updated_at)"
+                        + " VALUES ('" + uuid + "',9,1500,0,1)");
+            }
+            DDLProvider ddl = new DDLProvider(false);
+            ExportImportManager manager = new ExportImportManager(db, new ItemTemplateRegistry(db, ddl), ddl);
+            File exportDir = tempDir.resolve("exports").toFile();
+            assertEquals(1, manager.exportAll(exportDir).size());
+            File file = new File(exportDir, uuid + ".json");
+            assertEquals(true, file.exists());
+            String text = Files.readString(file.toPath(), StandardCharsets.UTF_8);
+            assertEquals(true, text.contains("\"size\": 4096"), "meta 缺失时应按档位估算容量");
+            assertEquals(true, text.contains("\"stored\": 1500"));
+        }
+    }
+
+    @Test
+    void importReusesExistingMimeTemplate(@TempDir Path tempDir) throws Exception {
+        String uuid = "cccccccc-1111-2222-3333-444444444444";
+        GuguLibSupport.loadServerIdentity(tempDir.resolve("server-identity.yml"));
+        byte[] payload = new byte[500];
+        for (int i = 0; i < payload.length; i++) payload[i] = (byte) (i * 13 + 5);
+        String mimeBase64 = Base64.getMimeEncoder().encodeToString(payload);
+        String plainBase64 = Base64.getEncoder().encodeToString(payload);
+
+        String json = "{\"format_version\":3,\"cell_meta\":{\"uuid\":\"" + uuid
+                + "\",\"size\":1024,\"stored\":0,\"filter_json\":null},\"items\":[{\"tpl_id\":99,\"item_id\":\"CUSTOM\","
+                + "\"amount\":3,\"item_data\":\"" + plainBase64 + "\"}],\"checksum\":\"sha256:0\"}";
+        File file = tempDir.resolve(uuid + ".json").toFile();
+        Files.writeString(file.toPath(), json, StandardCharsets.UTF_8);
+
+        try (MemoryDb db = new MemoryDb()) {
+            try (Connection conn = db.getWriteConnection(); Statement st = conn.createStatement()) {
+                st.executeUpdate("INSERT INTO ae_v3_item_templates(tpl_id,item_id,item_data,item_data_hash,crc32,created_at)"
+                        + " VALUES (7,'CUSTOM','" + mimeBase64 + "',"
+                        + ItemTemplateRegistry.computeItemDataHash("CUSTOM", mimeBase64) + ",0,1)");
+            }
+            DDLProvider ddl = new DDLProvider(false);
+            ExportImportManager manager = new ExportImportManager(db, new ItemTemplateRegistry(db, ddl), ddl);
+            assertEquals(1, manager.importCell(file));
+            try (Connection conn = db.getReadConnection(); Statement st = conn.createStatement();
+                    ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM ae_v3_item_templates")) {
+                assertEquals(1, rs.getInt(1), "单行 Base64 应复用已存在的 MIME 模板");
+            }
+            try (Connection conn = db.getReadConnection();
+                    PreparedStatement ps = conn.prepareStatement("SELECT tpl_id FROM ae_v3_cell_items WHERE cell_uuid = ?")) {
+                ps.setString(1, uuid);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertEquals(true, rs.next());
+                    assertEquals(7L, rs.getLong(1));
+                }
+            }
         }
     }
 

@@ -184,6 +184,10 @@ public class MEItemStorageCell extends SlimefunItem implements NotPlaceable {
         MEStorageCellCache.LoreSnapshot snapshot = meStorageCellCache.snapshotForLore();
         List<String> lores = new ArrayList<>();
         lores.add(ColorService.asLegacyString("&e已存储 " + snapshot.stored() + "/" + snapshot.size()));
+        if (snapshot.unresolvedKinds() > 0) {
+            lores.add(ColorService.asLegacyString("&c有 " + snapshot.unresolvedKinds() + " 种物品本地缺失（占用 "
+                    + snapshot.unresolvedAmount() + "），补装对应附属后重启恢复"));
+        }
         lores.add("");
         List<Map.Entry<ItemStack, Long>> visible = firstEight(snapshot.entries(), ALPHABETICAL_SORT);
         for (Map.Entry<ItemStack, Long> entry : visible) {

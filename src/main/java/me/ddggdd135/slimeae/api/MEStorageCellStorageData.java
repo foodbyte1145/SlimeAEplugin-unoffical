@@ -17,6 +17,9 @@ public class MEStorageCellStorageData {
     private volatile ItemHashMap<Long> storages;
     private volatile long stored;
     private volatile long size;
+    /** 本服无法解析而跳过显示的物品种类数与数量（保留在数据库，仍计入 stored）。 */
+    private volatile long unresolvedKinds;
+    private volatile long unresolvedAmount;
     // 强制失效并重载同一 UUID 后，新实例的写入也必须晚于上一实例尚未落盘的记录。
     private static final AtomicLong DIRTY_SEQUENCE = new AtomicLong();
 
@@ -76,6 +79,19 @@ public class MEStorageCellStorageData {
 
     public void setStored(long stored) {
         this.stored = stored;
+    }
+
+    public long getUnresolvedKinds() {
+        return unresolvedKinds;
+    }
+
+    public long getUnresolvedAmount() {
+        return unresolvedAmount;
+    }
+
+    public void setUnresolved(long kinds, long amount) {
+        this.unresolvedKinds = kinds;
+        this.unresolvedAmount = amount;
     }
 
     public long nextDirtySequence() {

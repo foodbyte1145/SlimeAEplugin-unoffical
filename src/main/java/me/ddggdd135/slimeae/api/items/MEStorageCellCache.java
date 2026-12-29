@@ -441,6 +441,7 @@ public class MEStorageCellCache implements IStorage {
             if (!(storageData.getStorage() instanceof CreativeItemMap)) {
                 storageData.getStorage().clear();
                 storageData.setStored(0);
+                storageData.setUnresolved(0, 0);
             }
             filterData.getFilters().clear();
             filterData.setFilterItemTypes(new java.util.HashSet<>());
@@ -459,7 +460,21 @@ public class MEStorageCellCache implements IStorage {
         return storageData.getStored();
     }
 
-    public record LoreSnapshot(long stored, long size, List<Map.Entry<ItemStack, Long>> entries) {}
+    /** 本地缺失而跳过显示的物品种类数（保留在数据库，仍计入 stored）。 */
+    public long getUnresolvedKinds() {
+        return storageData.getUnresolvedKinds();
+    }
+
+    public long getUnresolvedAmount() {
+        return storageData.getUnresolvedAmount();
+    }
+
+    public record LoreSnapshot(
+            long stored,
+            long size,
+            long unresolvedKinds,
+            long unresolvedAmount,
+            List<Map.Entry<ItemStack, Long>> entries) {}
 
     /** 总量和条目取自同一读锁区间。ItemKey 的单件模板只读共享，数量独立复制，锁外再查名称。 */
     public LoreSnapshot snapshotForLore() {
@@ -470,7 +485,12 @@ public class MEStorageCellCache implements IStorage {
             for (Map.Entry<ItemKey, Long> entry : items.keyEntrySet()) {
                 entries.add(Map.entry(entry.getKey().getItemStack(), entry.getValue()));
             }
-            return new LoreSnapshot(getStored(), getSize(), Collections.unmodifiableList(entries));
+            return new LoreSnapshot(
+                    getStored(),
+                    getSize(),
+                    getUnresolvedKinds(),
+                    getUnresolvedAmount(),
+                    Collections.unmodifiableList(entries));
         } finally {
             rwLock.readLock().unlock();
         }

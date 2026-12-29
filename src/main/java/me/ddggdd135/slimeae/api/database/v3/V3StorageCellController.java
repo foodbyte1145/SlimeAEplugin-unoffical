@@ -29,6 +29,8 @@ public class V3StorageCellController {
     private final ScheduledExecutorService templateExecutor;
     /** 按 (元件, 物品键) 合并：高频改写同一物品时只保留最新序列号，避免队列无界增长。 */
     private final Map<UUID, Map<ItemKey, PendingDirty>> pendingDirty = new ConcurrentHashMap<>();
+    /** 已提示过本地缺失物品的元件，避免每次冷加载重复刷屏；缺失恢复后移除。 */
+    private final Set<UUID> missingLocalWarned = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean drainScheduled = new AtomicBoolean(false);
     // 单线程执行器独占。故障项的退避不占用普通提交的调度位。
     private boolean retryScheduled;
@@ -127,9 +129,26 @@ public class V3StorageCellController {
 
         ItemHashMap<Long> storages = data.getStorage();
         long stored = 0;
+        long unresolvedKinds = 0;
+        long unresolvedAmount = 0;
+        List<String> unresolvedSamples = new ArrayList<>();
         for (var row : rows.entrySet()) {
             ItemKey key = bridge.resolveKey(row.getKey());
-            if (key == null) throw new UnresolvableTemplateException(uuid, row.getKey());
+            if (key == null) {
+                if (bridge.isLocallyMissing(row.getKey())) {
+                    // 跨服导入等场景本地缺少对应 Slimefun 物品/材质：跳过显示但保留数据库记录，
+                    // 并继续占用容量，补装对应附属后重启即可重新解析。
+                    unresolvedKinds++;
+                    unresolvedAmount += row.getValue();
+                    stored += row.getValue();
+                    if (unresolvedSamples.size() < 5) {
+                        String itemId = bridge.getTemplateItemId(row.getKey());
+                        unresolvedSamples.add(itemId != null ? itemId : ("tpl_id=" + row.getKey()));
+                    }
+                    continue;
+                }
+                throw new UnresolvableTemplateException(uuid, row.getKey());
+            }
             storages.putKey(key, row.getValue());
             stored += row.getValue();
         }
@@ -140,6 +159,14 @@ public class V3StorageCellController {
             else storages.removeKey(pending.key());
         }
         data.setStored(stored);
+        data.setUnresolved(unresolvedKinds, unresolvedAmount);
+        if (unresolvedKinds == 0) {
+            missingLocalWarned.remove(uuid);
+        } else if (missingLocalWarned.size() < 4096 && missingLocalWarned.add(uuid)) {
+            logger.warning("[SlimeAE] 存储元件 " + uuid + " 有 " + unresolvedKinds + " 种物品（共 "
+                    + unresolvedAmount + " 个）在本服无法解析，已跳过显示并保留记录（仍占用容量）。示例: "
+                    + String.join(", ", unresolvedSamples) + "。安装或升级对应附属后重启即可恢复。");
+        }
         return data;
     }
 

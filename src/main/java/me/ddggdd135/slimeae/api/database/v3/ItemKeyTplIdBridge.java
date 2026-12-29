@@ -98,6 +98,15 @@ public class ItemKeyTplIdBridge {
         }
     }
 
+    /** 该模板是否属于“本服缺少对应 Slimefun 物品/材质”的可恢复缺失。 */
+    public boolean isLocallyMissing(long tplId) {
+        return registry.isLocallyMissing(tplId);
+    }
+
+    @Nullable public String getTemplateItemId(long tplId) {
+        return registry.getTemplateItemId(tplId);
+    }
+
     /** 直接调用 resolveKey，其内部已做命中判断，不需要额外的 containsKey。 */
     public void preload(Collection<Long> tplIds) {
         for (Long tplId : tplIds) {

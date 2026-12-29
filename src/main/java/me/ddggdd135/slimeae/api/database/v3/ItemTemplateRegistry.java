@@ -264,6 +264,36 @@ public class ItemTemplateRegistry {
         return key;
     }
 
+    @Nullable public String getTemplateItemId(long tplId) {
+        ItemTemplate tpl = getTemplate(tplId);
+        return tpl == null ? null : tpl.itemId();
+    }
+
+    /**
+     * 模板指向的 Slimefun 物品或原版材质在当前服务器不存在（多为跨服导入时缺少附属或版本差异）。
+     * 这类模板属于可恢复缺失：保留数据库记录，冷加载跳过即可，补装对应附属后重启会重新解析。
+     */
+    public boolean isLocallyMissing(long tplId) {
+        ItemTemplate tpl = tplIdToTemplate.get(tplId);
+        if (tpl == null) {
+            tpl = loadTemplateFromDb(tplId);
+            if (tpl == null) return false;
+            tplIdToTemplate.put(tplId, tpl);
+        }
+        String itemId = tpl.itemId();
+        if (itemId.startsWith("SLIMEFUN_")) {
+            try {
+                return SlimefunItem.getById(itemId.substring("SLIMEFUN_".length())) == null;
+            } catch (RuntimeException | LinkageError e) {
+                return false;
+            }
+        }
+        if (itemId.startsWith("VANILLA_")) {
+            return Material.getMaterial(itemId.substring("VANILLA_".length())) == null;
+        }
+        return false;
+    }
+
     @Nullable public static ItemStack templateToItemStack(ItemTemplate tpl) {
         // 若模板带有完整序列化数据，优先用它恢复，保证自定义 NBT 不丢失。
         // 历史上 itemId 为 SLIMEFUN_/VANILLA_ 但带 NBT 的脏记录也能被正确还原。

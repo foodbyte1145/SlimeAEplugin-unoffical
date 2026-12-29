@@ -127,6 +127,56 @@ class StorageConsistencyTest implements ConnectionManager {
         assertEquals(0, reload());
     }
 
+    @Test void locallyMissingTemplatesAreSkippedButRetained() throws SQLException {
+        String id = uuid.toString();
+        try (Statement st = anchor.createStatement()) {
+            st.executeUpdate("INSERT INTO ae_v3_item_templates(tpl_id,item_id,item_data_hash,crc32,created_at)"
+                    + " VALUES (2,'SLIMEFUN_MISSING_LOCAL',0,0,1)");
+            st.executeUpdate("INSERT INTO ae_v3_cell_items(cell_uuid,tpl_id,amount,crc32,updated_at)"
+                    + " VALUES ('" + id + "',1,10,0,1),('" + id + "',2,5,0,1)");
+        }
+        var bridge = new ItemKeyTplIdBridge(new ItemTemplateRegistry(this, ddl)) {
+            @Override public ItemKey resolveKey(long tplId) {
+                return tplId == 1 ? key : null;
+            }
+            @Override public boolean isLocallyMissing(long tplId) {
+                return tplId == 2;
+            }
+            @Override public String getTemplateItemId(long tplId) {
+                return tplId == 2 ? "SLIMEFUN_MISSING_LOCAL" : null;
+            }
+        };
+        var localCells = new V3StorageCellController(this, bridge, dirty);
+        try {
+            var data = localCells.loadDataByUuid(uuid, 1024);
+            assertEquals(15, data.getStored(), "缺失物品仍应占用容量");
+            assertEquals(1, data.getStorage().size(), "缺失物品不应进入可见库存");
+            assertEquals(1, data.getUnresolvedKinds());
+            assertEquals(5, data.getUnresolvedAmount());
+
+            // 缺失条目在保存/检查点后必须保留，补装插件重启后才能恢复
+            checkpoint.doCheckpoint();
+            try (Statement st = anchor.createStatement();
+                    java.sql.ResultSet rs = st.executeQuery(
+                            "SELECT amount FROM ae_v3_cell_items WHERE cell_uuid='" + id + "' AND tpl_id=2")) {
+                assertTrue(rs.next());
+                assertEquals(5, rs.getLong(1));
+            }
+        } finally {
+            localCells.shutdown();
+        }
+    }
+
+    @Test void unknownTemplateStillThrowsUnresolvable() throws SQLException {
+        String id = uuid.toString();
+        try (Statement st = anchor.createStatement()) {
+            st.executeUpdate("INSERT INTO ae_v3_cell_items(cell_uuid,tpl_id,amount,crc32,updated_at)"
+                    + " VALUES ('" + id + "',9999,5,0,1)");
+        }
+        assertThrows(V3StorageCellController.UnresolvableTemplateException.class,
+                () -> cells.loadDataByUuid(uuid, 1024));
+    }
+
     @Test void temporarySqlFailureDoesNotBecomeAMissingTemplate() {
         var bridge = new ItemKeyTplIdBridge(new ItemTemplateRegistry(this, ddl));
         failRead = true;

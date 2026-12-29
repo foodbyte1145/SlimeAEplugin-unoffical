@@ -108,9 +108,6 @@ public class MEController extends TickingBlock implements IMEController {
         info.setNeedsRecipeUpdate(false);
         networkData.AllControllers.remove(controller);
         POWER_DISABLED.add(controller);
-        SlimeAEPlugin.getInstance()
-                .getLogger()
-                .info("[Power] ME 网络 " + controller + " 电量不足，已暂停终端/驱动器/合成，保留拓扑检测");
     }
 
     /** 能源元件充电事件入口：优先从触发事件的能源元件扣除控制器耗电，成功则恢复整网功能。 */

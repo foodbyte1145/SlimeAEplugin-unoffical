@@ -91,6 +91,7 @@ public class MECraftPlanningTerminal extends METerminal {
         String filter = getFilter(block).toLowerCase(Locale.ROOT);
         updateFilterButton(blockMenu, filter);
         int sortId = getSortId(block);
+        updateSortButton(blockMenu, sortId);
 
         PageKey signature = PageKey.capture(info, filter, sortId, player);
         CachedRecipeEntries cached = RECIPE_ENTRIES_CACHE.get(block.getLocation());

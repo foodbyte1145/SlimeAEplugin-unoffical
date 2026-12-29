@@ -153,6 +153,7 @@ public class MEAllInOneTerminal extends METerminal {
         int page = getPage(block);
         org.bukkit.Location loc = block.getLocation();
         int sortId = getSortId(block);
+        updateSortButton(blockMenu, sortId);
 
         // 翻页只切片。由配方修订号判定是否重建，避免每次刷新遍历所有配方。
         PageKey signature = PageKey.capture(info, filter, sortId, player);

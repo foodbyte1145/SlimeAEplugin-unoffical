@@ -9,6 +9,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
 import me.ddggdd135.slimeae.utils.SerializeUtils;
 import org.bukkit.Material;
@@ -16,10 +17,12 @@ import org.bukkit.inventory.ItemStack;
 
 public class ItemTemplateRegistry {
     private static final Logger logger = Logger.getLogger("SlimeAE-Templates");
-    /** 与桥接层一致的 2 万条上限；淘汰后仍可从数据库按 key/tplId 重查。 */
-    private static final int TEMPLATE_CACHE_LIMIT = 20_000;
+    /** 与桥接层一致的上限；淘汰后仍可从数据库按 key/tplId 重查。 */
+    private static final int TEMPLATE_CACHE_LIMIT = 100_000;
     private final Map<String, Long> compositeKeyToTplId = BoundedCache.create(TEMPLATE_CACHE_LIMIT);
     private final Map<Long, ItemTemplate> tplIdToTemplate = BoundedCache.create(TEMPLATE_CACHE_LIMIT);
+    /** 模板已解析 ItemKey 的只读缓存，避免冷加载时重复 sfItem.getItem().clone() 与 new ItemKey。 */
+    private final Map<Long, ItemKey> tplIdToItemKey = BoundedCache.create(TEMPLATE_CACHE_LIMIT);
     private final ConnectionManager connMgr;
     private final DDLProvider ddl;
 
@@ -248,6 +251,17 @@ public class ItemTemplateRegistry {
             tplIdToTemplate.put(tplId, tpl);
         }
         return templateToItemStack(tpl);
+    }
+
+    /** 返回模板对应的共享只读 ItemKey，避免每次冷加载重复反序列化/克隆 ItemStack。 */
+    @Nullable public ItemKey resolveItemKey(long tplId) {
+        ItemKey cached = tplIdToItemKey.get(tplId);
+        if (cached != null) return cached;
+        ItemStack itemStack = resolveItem(tplId);
+        if (itemStack == null) return null;
+        ItemKey key = new ItemKey(itemStack);
+        tplIdToItemKey.put(tplId, key);
+        return key;
     }
 
     @Nullable public static ItemStack templateToItemStack(ItemTemplate tpl) {

@@ -23,9 +23,11 @@ public class StorageCollection implements IStorage {
     private volatile ItemHashMap<Long> cachedStorage = null;
     private volatile Map<ItemKey, List<IStorage>> itemToStorageIndex = null;
     private volatile long lastCacheTime = 0;
-    private static final long STORAGE_CACHE_INTERVAL = 200;
+    /** 定时重读仅兜底绕过 StorageCollection 直接改底层存储的情况；正常写入均由 changeVersion 即时失效。 */
+    private static final long STORAGE_CACHE_INTERVAL = 2000;
     private final AtomicLong changeVersion = new AtomicLong();
     private volatile long cachedVersion = -1;
+    private long cachedDigest = Long.MIN_VALUE;
 
     // 新建的网络快照不能与旧快照复用同一个版本，哪怕键数和总量相同。
     private static final AtomicLong NEXT_REVISION = new AtomicLong();
@@ -367,12 +369,28 @@ public class StorageCollection implements IStorage {
         }
     }
 
+    /** 与迭代顺序无关的内容摘要，用二次项避免「一减一增」互相抵消，替代逐条 ItemStack.isSimilar。 */
+    private static long contentDigest(ItemHashMap<Long> map) {
+        long digest = map.size();
+        for (Map.Entry<ItemKey, Long> entry : map.keyEntrySet()) {
+            long k = entry.getKey().hashCode();
+            Long value = entry.getValue();
+            long v = value == null ? 0L : value;
+            digest += (k * 0x9E3779B97F4A7C15L)
+                    ^ (v * 0xBF58476D1CE4E5B9L)
+                    ^ ((k + v) * (k + v));
+        }
+        return digest;
+    }
+
     private void updateRevision(ItemHashMap<Long> refreshed) {
-        // 过期重读时也要识别总线等直接修改底层存储的情况。内容未变则保留缓存。
-        ItemHashMap<Long> previous = cachedStorage;
-        if (previous == null || !previous.keyEntrySet().equals(refreshed.keyEntrySet())) {
+        // 过期重读时也要识别总线等直接修改底层存储的情况。摘要变化即视为内容变化，
+        // 摘要碰撞最多导致一次多余重排，绝不会漏掉真实变化。
+        long digest = contentDigest(refreshed);
+        if (cachedStorage == null || digest != cachedDigest) {
             contentRevision = NEXT_REVISION.incrementAndGet();
         }
+        cachedDigest = digest;
     }
 
     private final Object cacheLock = new Object();

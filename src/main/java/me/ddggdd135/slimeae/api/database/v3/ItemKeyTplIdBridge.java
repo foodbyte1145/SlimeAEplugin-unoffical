@@ -1,10 +1,12 @@
 package me.ddggdd135.slimeae.api.database.v3;
 
 import java.util.Collection;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemKey;
+import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
 import org.bukkit.inventory.ItemStack;
 
 /**
@@ -14,18 +16,19 @@ import org.bukkit.inventory.ItemStack;
  * <ul>
  *   <li>{@code keyToTplId} / {@code tplIdToKey} 的写入统一在 {@code writeLock} 内成对完成，
  *       保证任一时刻两个方向指向同一映射；</li>
- *   <li>读取只走 ConcurrentHashMap，无锁；</li>
+ *   <li>双向缓存使用 LRU 有界映射，避免达到上限时全清导致大网络反复重解析；</li>
  *   <li>{@code getOrResolve} 在锁内二次检查，保证同一 ItemKey 只向 registry 注册一次；</li>
  *   <li>{@code resolveKey} 对不存在的 tplId 做有上限的负缓存，避免上层反复查库；</li>
  *   <li>两个方向都有容量上限，防止带随机 NBT 的物品导致无界增长。</li>
  * </ul>
  */
 public class ItemKeyTplIdBridge {
-    private static final int MAX_ENTRIES = 20000;
+    /** 与 ItemTemplateRegistry 一致；按 LRU 淘汰，避免大网络反复清空双向缓存导致冷加载重解析。 */
+    private static final int MAX_ENTRIES = 100_000;
     private static final int MAX_MISSING = 4096;
 
-    private final ConcurrentHashMap<ItemKey, Long> keyToTplId = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, ItemKey> tplIdToKey = new ConcurrentHashMap<>();
+    private final Map<ItemKey, Long> keyToTplId = BoundedCache.create(MAX_ENTRIES);
+    private final Map<Long, ItemKey> tplIdToKey = BoundedCache.create(MAX_ENTRIES);
     private final ConcurrentHashMap<Long, Boolean> missingTplIds = new ConcurrentHashMap<>();
     private final Object writeLock = new Object();
     private final ItemTemplateRegistry registry;
@@ -81,13 +84,12 @@ public class ItemKeyTplIdBridge {
         if (cached != null) return cached;
         if (missingTplIds.containsKey(tplId)) return null;
 
-        ItemStack itemStack = registry.resolveItem(tplId);
-        if (itemStack == null) {
+        ItemKey key = registry.resolveItemKey(tplId);
+        if (key == null) {
             if (missingTplIds.size() < MAX_MISSING) missingTplIds.put(tplId, Boolean.TRUE);
             return null;
         }
 
-        ItemKey key = new ItemKey(itemStack);
         synchronized (writeLock) {
             ItemKey existing = tplIdToKey.get(tplId);
             if (existing != null) return existing;
@@ -127,12 +129,8 @@ public class ItemKeyTplIdBridge {
         }
     }
 
-    /** 成对写入两个方向；达到容量上限时清空双向缓存（可由 DB 惰性重建）。 */
+    /** 成对写入两个方向；容量上限由 BoundedCache 的 LRU 淘汰维护，不再全清。 */
     private void putBoth(@Nonnull ItemKey key, long tplId) {
-        if (keyToTplId.size() >= MAX_ENTRIES || tplIdToKey.size() >= MAX_ENTRIES) {
-            keyToTplId.clear();
-            tplIdToKey.clear();
-        }
         keyToTplId.put(key, tplId);
         tplIdToKey.put(tplId, key);
         missingTplIds.remove(tplId);

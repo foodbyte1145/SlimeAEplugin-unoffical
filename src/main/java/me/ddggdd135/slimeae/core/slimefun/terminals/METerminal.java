@@ -52,9 +52,11 @@ import org.bukkit.inventory.meta.ItemMeta;
 import me.ddggdd135.slimeae.utils.VersionCompat;
 
 public class METerminal extends TickingBlock implements IMEObject, InventoryBlock, IItemFilterFindableWithGuide {
+    private static final Collator CHINA_COLLATOR = Collator.getInstance(Locale.CHINA);
+
+    /** 按名称排序：比较预计算的 CollationKey，避免每次比较都走 Collator 规则表。 */
     public static final Comparator<Map.Entry<ItemStack, Long>> ALPHABETICAL_SORT = Comparator.comparing(
-            itemStackIntegerEntry -> getSortKey(itemStackIntegerEntry.getKey()),
-            Collator.getInstance(Locale.CHINA)::compare);
+            itemStackIntegerEntry -> getSortCollationKey(itemStackIntegerEntry.getKey()));
 
     public static final Comparator<Map.Entry<ItemStack, Long>> NUMERICAL_SORT = Map.Entry.comparingByValue();
     public static final Comparator<Map.Entry<ItemStack, Long>> MATERIAL_SORT = Comparator.comparing(
@@ -73,11 +75,15 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
     private static final Map<Location, SortedItemsCache> sortedItemsCacheMap = new ConcurrentHashMap<>();
     /** 翻页按钮页码标签缓存，避免同一页面每 tick 重复克隆 ItemMeta。 */
     private static final Map<Location, String> pageLabelCache = BoundedCache.create(4096);
+    /** 排序按钮模板：按排序方式缓存带 lore 的按钮，避免每 tick 重复克隆 ItemMeta。 */
+    private static final Map<Integer, ItemStack> sortButtonCache = new ConcurrentHashMap<>();
+    /** 排序按钮显示状态缓存，避免排序方式未变化时每 tick 替换菜单项。 */
+    private static final Map<Location, Integer> sortButtonState = BoundedCache.create(4096);
 
     // === F8: 每个槽位的上一次显示状态缓存（子类 MEAllInOneTerminal 复用同一套 diff 机制） ===
     static final Map<Location, DisplaySlotCache> displaySlotCacheMap = new ConcurrentHashMap<>();
 
-    private static final Map<ItemStack, String> sortKeyCache = BoundedCache.create(20_000);
+    private static final Map<ItemStack, java.text.CollationKey> sortKeyCache = BoundedCache.create(20_000);
 
     /** 置顶顺序也参与比较。缓存只保留玩家标识，不持有在线玩家对象。 */
     protected record ViewerState(UUID playerId, List<ItemStack> pinned) {
@@ -137,6 +143,38 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         ItemUtils.replaceMenuItem(menu, getPageNext(), MenuItems.withPageLabel(MenuItems.PAGE_NEXT_STACK, page, maxPage));
         ItemUtils.replaceMenuItem(menu,
                 getPagePrevious(), MenuItems.withPageLabel(MenuItems.PAGE_PREVIOUS_STACK, page, maxPage));
+    }
+
+    /** 排序方式名称，与 {@link #int2Sort(int)} 保持一致。 */
+    private static String sortName(int sortId) {
+        return switch (sortId) {
+            case 1 -> "数量排序";
+            case 2 -> "材质排序";
+            default -> "名称排序";
+        };
+    }
+
+    /** 生成带当前排序方式 lore 的排序按钮，模板按 sortId 缓存，返回副本避免菜单间共享实例。 */
+    private static ItemStack sortButtonStack(int sortId) {
+        return sortButtonCache.computeIfAbsent(sortId, id -> {
+            ItemStack item = new ItemStack(MenuItems.CHANGE_SORT_STACK);
+            ItemMeta meta = item.getItemMeta();
+            if (meta != null) {
+                List<String> lore = new ArrayList<>();
+                lore.add("");
+                lore.add(ColorService.asLegacyString("&7当前排序方式: &b" + sortName(id)));
+                meta.setLore(ColorService.asLegacyString(lore));
+                item.setItemMeta(meta);
+            }
+            return item;
+        }).clone();
+    }
+
+    /** 更新排序按钮的当前排序方式显示，未变化时跳过菜单替换。 */
+    protected void updateSortButton(@Nonnull BlockMenu menu, int sortId) {
+        if (Integer.valueOf(sortId).equals(sortButtonState.get(menu.getLocation()))) return;
+        sortButtonState.put(menu.getLocation(), sortId);
+        ItemUtils.replaceMenuItem(menu, getChangeSort(), sortButtonStack(sortId));
     }
 
     @Override
@@ -304,6 +342,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         updateFilterButton(blockMenu, filter);
         String sortKey = StorageCacheUtils.getData(block.getLocation(), SORT_KEY);
         int sortId = (sortKey != null) ? Integer.parseInt(sortKey) : 0;
+        updateSortButton(blockMenu, sortId);
 
         // F7: 检查排序结果缓存（使用 StorageCollection 的 O(1) 内容指纹做脏检测，
         // 避免每 tick 对整网存储做全量遍历）
@@ -512,14 +551,16 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
             return false;
         });
 
-        menu.replaceExistingItem(getChangeSort(), MenuItems.CHANGE_SORT_STACK);
+        sortButtonState.remove(menu.getLocation());
+        menu.replaceExistingItem(getChangeSort(), sortButtonStack(0));
         menu.addMenuClickHandler(getChangeSort(), (player, i, cursor, clickAction) -> {
             String value = StorageCacheUtils.getData(block.getLocation(), SORT_KEY);
             if (value == null) {
                 setSort(block, 0);
-                return false;
+            } else {
+                setSort(block, Integer.parseInt(value) + 1);
             }
-            setSort(block, Integer.parseInt(value) + 1);
+            updateGui(block);
             return false;
         });
 
@@ -622,8 +663,18 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         return ALPHABETICAL_SORT;
     }
 
+    /** 取物品的中文排序键；CollationKey 生成需同步 Collator，缓存命中时无锁。 */
+    private static java.text.CollationKey getSortCollationKey(ItemStack item) {
+        return sortKeyCache.computeIfAbsent(item, k -> {
+            String name = ColorService.stripColor(ItemUtils.getItemName(k));
+            synchronized (CHINA_COLLATOR) {
+                return CHINA_COLLATOR.getCollationKey(name);
+            }
+        });
+    }
+
     public static String getSortKey(ItemStack item) {
-        return sortKeyCache.computeIfAbsent(item, k -> ColorService.stripColor(ItemUtils.getItemName(k)));
+        return getSortCollationKey(item).getSourceString();
     }
 
     protected boolean doFilterNoJEG(Map.Entry<ItemStack, Long> x, String filter) {
@@ -709,6 +760,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         sortedItemsCacheMap.remove(loc);
         displaySlotCacheMap.remove(loc);
         lastFilterDisplayMap.remove(loc);
+        sortButtonState.remove(loc);
         for (java.util.function.Consumer<Location> hook : CACHE_CLEAR_HOOKS) hook.accept(loc);
     }
 
@@ -719,6 +771,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         sortedItemsCacheMap.clear();
         displaySlotCacheMap.clear();
         lastFilterDisplayMap.clear();
+        sortButtonState.clear();
         for (java.util.function.Consumer<Location> hook : CACHE_CLEAR_HOOKS) hook.accept(null);
         sortKeyCache.clear();
         clearSearchCache();
@@ -737,8 +790,6 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         final boolean isCreative;
         final List<Map.Entry<ItemStack, Long>> items;
         final int pinnedCount;
-        final long createTime;
-        private static final long CACHE_TTL = 500; // 500ms 缓存超时
 
         SortedItemsCache(
                 String filter,
@@ -755,11 +806,10 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
             this.isCreative = isCreative;
             this.items = items;
             this.pinnedCount = pinnedCount;
-            this.createTime = System.currentTimeMillis();
         }
 
+        /** 仅按内容与视图签名失效，不再用固定 TTL 强制全量重排。 */
         boolean isValid(String filter, int sortId, String storageSignature, boolean isCreative, ViewerState viewer) {
-            if (System.currentTimeMillis() - createTime > CACHE_TTL) return false;
             return this.viewer.equals(viewer) && this.filter.equals(filter)
                     && this.sortId == sortId
                     && this.storageSignature.equals(storageSignature)

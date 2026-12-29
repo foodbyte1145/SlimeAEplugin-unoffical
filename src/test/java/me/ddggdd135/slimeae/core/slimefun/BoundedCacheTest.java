@@ -27,4 +27,16 @@ class BoundedCacheTest {
         assertFalse(cache.containsKey("a"));
         assertTrue(cache.size() <= 3);
     }
+
+    @Test void protectedEldestDoesNotBlockEvictionOfOtherColdCells() {
+        var cache = BoundedCache.<Integer, Integer>create(3, key -> key == 0 || key == 1);
+        for (int i = 0; i < 100; i++) cache.put(i, i);
+        assertEquals(java.util.Set.of(0, 1, 99), cache.keySet());
+    }
+
+    @Test void allExistingCellsProtectedStillAllowsNewCellToBeMounted() {
+        var cache = BoundedCache.<Integer, Integer>create(2, key -> key == 0 || key == 1);
+        for (int i = 0; i < 100; i++) cache.put(i, i);
+        assertEquals(java.util.Set.of(0, 1, 99), cache.keySet());
+    }
 }

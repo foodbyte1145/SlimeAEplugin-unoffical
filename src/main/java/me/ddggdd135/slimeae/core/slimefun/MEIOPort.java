@@ -45,7 +45,7 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
         BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
         if (blockMenu == null) return;
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-        if (info == null) return;
+        if (info == null || !info.isPowered()) return;
         boolean changed = false;
 
         IStorage networkStorage = info.getStorage();
@@ -233,6 +233,7 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
 
     @Override
     public void onNetworkTimeConsumingTick(Block block, NetworkInfo networkInfo) {
+        if (!networkInfo.isPowered()) return;
         BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
         if (blockMenu == null) return;
 

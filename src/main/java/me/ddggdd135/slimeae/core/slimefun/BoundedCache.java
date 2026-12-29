@@ -19,7 +19,17 @@ public final class BoundedCache {
         return Collections.synchronizedMap(new LinkedHashMap<K, V>(16, 0.75f, true) {
             @Override
             protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
-                return size() > limit && !protectedKey.test(eldest.getKey());
+                if (size() <= limit) return false;
+                if (!protectedKey.test(eldest.getKey())) return true;
+                // 最老项可能是常驻的网络元件。继续找可淘汰的旧条目，保留刚发布、尚未挂网的新盘。
+                var it = entrySet().iterator();
+                it.next();
+                while (size() > limit && it.hasNext()) {
+                    K candidate = it.next().getKey();
+                    if (!it.hasNext()) break;
+                    if (!protectedKey.test(candidate)) it.remove();
+                }
+                return false;
             }
         });
     }

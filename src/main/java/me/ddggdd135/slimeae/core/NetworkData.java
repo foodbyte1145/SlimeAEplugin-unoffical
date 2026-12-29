@@ -297,7 +297,7 @@ public class NetworkData {
 
     /** 使用调用方提供的绝对帧截止时间，使多个网络共享同一帧预算。 */
     public boolean tickStorageRefreshUntil(@Nonnull NetworkInfo info, long deadlineNanos) {
-        if (info.isDisposed()) return true;
+        if (info.isDisposed() || !info.isPowered()) return true;
 
         NetworkInfo.StorageRefreshState state = info.getStorageRefreshState();
         if (state == null) {
@@ -318,8 +318,7 @@ public class NetworkData {
             }
             IMEStorageObject slimefunItem = AllStorageObjects.get(location);
 
-            // MEDrive 的每个元件槽位都可能触发一次完整 loadData（DB 查询 + 模板反序列化），
-            // 因此按槽位细分让出，避免单个驱动器占满一帧。
+            // 按槽分帧，冷盘由后台读取。当前扫描已引用的盘也要保护，直到整网发布或扫描作废。
             if (slimefunItem instanceof MEDrive drive) {
                 if (!location.equals(state.currentDrive)) {
                     state.currentDrive = location;
@@ -334,26 +333,17 @@ public class NetworkData {
                     state.slotIndex = 0;
                     continue;
                 }
-                    int[] slots = state.currentSlots;
-                    while (state.slotIndex < slots.length) {
-                        int slot = state.slotIndex++;
-                        ItemStack itemStack = blockMenu.getItemInSlot(slots[slot]);
-                        if (MEItemStorageCell.isStorageCell(itemStack)
-                                && MEItemStorageCell.isCurrentServer(itemStack)) {
-                            if (!MEStorageCellCache.preloadAsync(itemStack,
-                                    () -> blockMenu.getItemInSlot(slots[slot]),
-                                    () -> { if (!info.isDisposed()) info.setNeedsStorageUpdate(true); })) {
-                                // 冷加载在后台线程进行或失败退避中，禁止发布残缺快照。
-                                info.setNeedsStorageUpdate(true);
-                                return false;
-                            }
+                int[] slots = state.currentSlots;
+                while (state.slotIndex < slots.length) {
+                    ItemStack itemStack = blockMenu.getItemInSlot(slots[state.slotIndex]);
+                    if (MEItemStorageCell.isStorageCell(itemStack) && MEItemStorageCell.isCurrentServer(itemStack)) {
                         MEStorageCellCache result = MEItemStorageCell.getStorageFast(itemStack);
-                        if (result == null) {
-                            info.setNeedsStorageUpdate(true);
-                            return false;
-                        }
+                        // 保留游标，下帧重读同一槽位。换盘和拓扑变化仍通过 setNeedsStorageUpdate(true) 作废扫描。
+                        if (result == null) return false;
+                        result.retainFor(state);
                         state.storageNoNetworks.addStorage(result);
                     }
+                    state.slotIndex++;
                     if (System.nanoTime() >= deadline) return false;
                 }
                 state.index++;
@@ -397,7 +387,6 @@ public class NetworkData {
                 if (cell.getUuid() != null) activeUuids.add(cell.getUuid());
             }
         }
-        MEStorageCellCache.replaceActiveCells(activeUuids);
         if (warmCache) {
             // 同步兼容入口（无帧预算）才主动加载；帧预算内由首次读取或 Networks 主线程回调按需构建。
             storageNoNetworks.getStorageUnsafe();
@@ -408,6 +397,7 @@ public class NetworkData {
         storageCollection.addStorage(state.networksStorage);
         StorageCollection.linkViews(storageCollection, storageNoNetworks, storageCells);
         info.setStorage(storageCollection);
+        MEStorageCellCache.replaceActiveCells(info, activeUuids);
     }
 
     /**

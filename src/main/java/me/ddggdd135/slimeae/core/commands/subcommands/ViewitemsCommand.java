@@ -54,9 +54,10 @@ public class ViewitemsCommand extends SubCommand {
     }
 
     public static void stopAllInputTasks() {
-        for (BukkitTask task : List.copyOf(INPUT_TASKS.values())) {
+        INPUT_TASKS.forEach((menu, task) -> {
             task.cancel();
-        }
+            MEStorageCellCache.releaseCells(menu);
+        });
         INPUT_TASKS.clear();
     }
 
@@ -96,85 +97,107 @@ public class ViewitemsCommand extends SubCommand {
                 return false;
             }
 
-            MEStorageCellCache data = MEItemStorageCell.getStorage(itemStack);
-            if (data == null) {
+            MEItemStorageCell.cancelWait(player);
+            UUID uuid = MEStorageCellCache.identifyCell(itemStack);
+            if (uuid == null) {
                 commandSender.sendMessage(ColorService.component("&e你确定你拿着存储元件？"));
                 return false;
             }
-
-            UUID cellUuid = data.getUuid();
-            ViewState state = state(cellUuid);
-            state.filter = "";
-            state.sort = 0;
-            state.page = 0;
-
-            AEMenu menu = new AEMenu("&e存储元件 " + cellUuid);
-            menu.setPlayerInventoryClickable(true);
-            menu.setEmptySlotsClickable(true);
-            for (int slot : getBorderSlots()) {
-                menu.addItem(slot, ChestMenuUtils.getBackground());
-                menu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
+            MEStorageCellCache data = MEItemStorageCell.getStorageFast(itemStack);
+            if (data != null) {
+                openMenu(player, data);
+            } else {
+                player.sendMessage(ColorService.component("&e正在读取元件，请保持手持该元件。"));
+                Inventory previous = player.getOpenInventory().getTopInventory();
+                MEItemStorageCell.awaitStorage(player, uuid, () -> {
+                    if (!player.isOnline() || !player.hasPermission("slimeae.viewitems")
+                            || !previous.equals(player.getOpenInventory().getTopInventory())) return null;
+                    return player.getInventory().getItemInMainHand();
+                }, loaded -> openMenu(player, loaded),
+                        () -> player.sendMessage(ColorService.component("&c元件读取失败，请稍后重试或联系管理员。")));
             }
-            menu.setSize(54);
-            menu.addMenuCloseHandler(p -> stopInputTask(menu));
+        }
+        return false;
+    }
 
-            menu.replaceExistingItem(getPageNext(), MenuItems.PAGE_NEXT_STACK);
-            menu.addMenuClickHandler(getPageNext(), (ignore, i, cursor, clickAction) -> {
-                state.page++;
-                updateGui(menu, data);
-                return false;
-            });
+    private static boolean isCurrent(MEStorageCellCache data) {
+        return MEStorageCellCache.getMEStorageCellCache(data.getUuid()) == data;
+    }
 
-            menu.replaceExistingItem(getPagePrevious(), MenuItems.PAGE_PREVIOUS_STACK);
-            menu.addMenuClickHandler(getPagePrevious(), (ignore, i, cursor, clickAction) -> {
-                state.page--;
-                updateGui(menu, data);
-                return false;
-            });
+    private void openMenu(Player player, MEStorageCellCache data) {
+        UUID cellUuid = data.getUuid();
+        ViewState state = state(cellUuid);
+        state.filter = "";
+        state.sort = 0;
+        state.page = 0;
 
-            menu.replaceExistingItem(getChangeSort(), MenuItems.CHANGE_SORT_STACK);
-            menu.addMenuClickHandler(getChangeSort(), (ignore, i, cursor, clickAction) -> {
-                Comparator<Map.Entry<ItemStack, Long>> sort = METerminal.int2Sort(state.sort);
-                state.sort = sort == ALPHABETICAL_SORT ? 1 : 0;
-                updateGui(menu, data);
-                return false;
-            });
+        AEMenu menu = new AEMenu("&e存储元件 " + cellUuid);
+        menu.setPlayerInventoryClickable(true);
+        menu.setEmptySlotsClickable(true);
+        for (int slot : getBorderSlots()) {
+            menu.addItem(slot, ChestMenuUtils.getBackground());
+            menu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
+        }
+        menu.setSize(54);
+        menu.addMenuCloseHandler(p -> stopInputTask(menu));
 
-            menu.replaceExistingItem(getFilter(), MenuItems.FILTER_STACK);
-            menu.addMenuClickHandler(getFilter(), (ignore, i, cursor, clickAction) -> {
-                if (clickAction.isRightClicked()) {
-                    state.filter = "";
-                    state.page = 0;
-                    updateGui(menu, data);
-                } else {
-                    player.closeInventory();
-                    player.sendMessage(ChatColor.YELLOW + "请输入你想要过滤的物品名称(显示名)或类型");
-                    ChatUtils.awaitInput(player, filter -> {
-                        if (filter.isBlank() || !player.isOnline()) {
-                            return;
-                        }
-                        state.filter = filter.toLowerCase(Locale.ROOT);
-                        state.page = 0;
-                        player.sendMessage(ChatColor.GREEN + "已启用过滤器");
-                        updateGui(menu, data);
-                        menu.open(player);
-                        startInputTask(menu, data);
-                    });
-                }
-                return false;
-            });
-
-            for (int slot : getDisplaySlots()) {
-                menu.replaceExistingItem(slot, MenuItems.EMPTY);
-                menu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
-            }
-
+        menu.replaceExistingItem(getPageNext(), MenuItems.PAGE_NEXT_STACK);
+        menu.addMenuClickHandler(getPageNext(), (ignore, i, cursor, clickAction) -> {
+            state.page++;
             updateGui(menu, data);
-            menu.open(player);
-            startInputTask(menu, data);
+            return false;
+        });
+
+        menu.replaceExistingItem(getPagePrevious(), MenuItems.PAGE_PREVIOUS_STACK);
+        menu.addMenuClickHandler(getPagePrevious(), (ignore, i, cursor, clickAction) -> {
+            state.page--;
+            updateGui(menu, data);
+            return false;
+        });
+
+        menu.replaceExistingItem(getChangeSort(), MenuItems.CHANGE_SORT_STACK);
+        menu.addMenuClickHandler(getChangeSort(), (ignore, i, cursor, clickAction) -> {
+            Comparator<Map.Entry<ItemStack, Long>> sort = METerminal.int2Sort(state.sort);
+            state.sort = sort == ALPHABETICAL_SORT ? 1 : 0;
+            updateGui(menu, data);
+            return false;
+        });
+
+        menu.replaceExistingItem(getFilter(), MenuItems.FILTER_STACK);
+        menu.addMenuClickHandler(getFilter(), (ignore, i, cursor, clickAction) -> {
+            if (clickAction.isRightClicked()) {
+                state.filter = "";
+                state.page = 0;
+                updateGui(menu, data);
+            } else {
+                player.closeInventory();
+                player.sendMessage(ChatColor.YELLOW + "请输入你想要过滤的物品名称(显示名)或类型");
+                ChatUtils.awaitInput(player, filter -> Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
+                    if (filter.isBlank() || !player.isOnline() || !player.hasPermission("slimeae.viewitems")
+                            || !isCurrent(data)) {
+                        return;
+                    }
+                    ItemStack held = player.getInventory().getItemInMainHand();
+                    if (!MEItemStorageCell.isStorageCell(held) || MEItemStorageCell.getStorageFast(held) != data) return;
+                    state.filter = filter.toLowerCase(Locale.ROOT);
+                    state.page = 0;
+                    player.sendMessage(ChatColor.GREEN + "已启用过滤器");
+                    menu.open(player);
+                    updateGui(menu, data);
+                    startInputTask(menu, data);
+                }));
+            }
+            return false;
+        });
+
+        for (int slot : getDisplaySlots()) {
+            menu.replaceExistingItem(slot, MenuItems.EMPTY);
+            menu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
         }
 
-        return false;
+        menu.open(player);
+        updateGui(menu, data);
+        startInputTask(menu, data);
     }
 
     @Override
@@ -186,13 +209,15 @@ public class ViewitemsCommand extends SubCommand {
     private void stopInputTask(AEMenu menu) {
         BukkitTask task = INPUT_TASKS.remove(menu);
         if (task != null) task.cancel();
+        MEStorageCellCache.releaseCells(menu);
     }
 
     /** 每个打开的菜单只保留一个主线程任务，关闭/插件停用时立即取消。 */
     private void startInputTask(AEMenu menu, MEStorageCellCache data) {
         if (INPUT_TASKS.containsKey(menu)) return;
+        data.retainFor(menu);
         BukkitTask task = Bukkit.getScheduler().runTaskTimer(SlimeAEPlugin.getInstance(), () -> {
-            if (menu.getInventory().getViewers().isEmpty()) {
+            if (menu.getInventory().getViewers().isEmpty() || !isCurrent(data)) {
                 stopInputTask(menu);
                 return;
             }
@@ -208,6 +233,7 @@ public class ViewitemsCommand extends SubCommand {
     }
 
     private void updateGui(AEMenu menu, MEStorageCellCache data) {
+        if (!isCurrent(data)) return;
         Player viewer = null;
         for (HumanEntity entity : menu.getInventory().getViewers()) {
             if (entity instanceof Player p && p.isOnline()) {
@@ -290,6 +316,7 @@ public class ViewitemsCommand extends SubCommand {
                     int i,
                     ItemStack cursor,
                     ClickAction clickAction) {
+                if (!isCurrent(data)) return false;
                 Inventory playerInventory = player.getInventory();
                 ItemStack itemStack = menu.getItemInSlot(i);
                 if (itemStack != null
@@ -298,14 +325,18 @@ public class ViewitemsCommand extends SubCommand {
                     ItemStack template = display.asQuantity(display.getMaxStackSize());
                     if (clickAction.isShiftClicked()) {
                         ItemStack expected = template.asQuantity(template.getMaxStackSize());
-                        if (TerminalTransfer.tryInsert(playerInventory, expected)) {
+                        // 预检不能向背包发放样板。库存随时可能变化，只交付实际取出的数量。
+                        if (TerminalTransfer.fits(playerInventory, expected)) {
                             ItemStack[] gotten = data.takeItem(
                                             new ItemRequest(new ItemKey(template), template.getMaxStackSize()))
                                     .toItemStacks();
-                            if (gotten.length == 1 && template.isSimilar(gotten[0])) {
-                                playerInventory.addItem(gotten[0]);
-                            } else {
-                                for (ItemStack stack : gotten) data.pushItem(stack);
+                            if (gotten.length != 1 || !template.isSimilar(gotten[0])
+                                    || !TerminalTransfer.tryInsert(playerInventory, gotten[0])) {
+                                for (ItemStack stack : gotten) {
+                                    data.pushItem(stack);
+                                    // 取出后过滤条件可能不允许回存。剩余实物退还玩家，不能直接丢弃。
+                                    if (stack.getAmount() > 0) player.getWorld().dropItem(player.getLocation(), stack);
+                                }
                             }
                         }
                     } else if (TerminalTransfer.canMerge(cursor, template.asQuantity(1))) {

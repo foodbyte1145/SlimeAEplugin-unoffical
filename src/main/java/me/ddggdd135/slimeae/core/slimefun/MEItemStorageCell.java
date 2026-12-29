@@ -9,9 +9,13 @@ import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.core.attributes.NotPlaceable;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import java.util.logging.Level;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.libs.gugulib.GuguLibSupport;
@@ -22,6 +26,7 @@ import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.scheduler.BukkitRunnable;
 
 /**
  * ME物品存储元件类
@@ -31,6 +36,7 @@ public class MEItemStorageCell extends SlimefunItem implements NotPlaceable {
     public static final String UUID_KEY = "uuid";
     public static final String SERVER_UUID_KEY = "server_uuid";
     private static String lorePrefix = "<#EEDC82>";
+    private static final Map<Object, BukkitRunnable> waiters = new IdentityHashMap<>();
     private long size;
 
     public static void reloadConfig() {
@@ -89,7 +95,7 @@ public class MEItemStorageCell extends SlimefunItem implements NotPlaceable {
     /** 返回 false 时驱动器应在后续 tick 复核同一槽位，期间不要发布残缺的网络快照。 */
     public static boolean preloadStorage(@Nonnull ItemStack itemStack) {
         return isCreativeCellItem(itemStack) || !isStorageCell(itemStack) || !isCurrentServer(itemStack)
-                || MEStorageCellCache.preload(itemStack);
+                || MEStorageCellCache.preloadAsync(itemStack) != null;
     }
 
     /** 冷加载完成后在主线程执行回调（用于刷新工作台等等待中的界面）。 */
@@ -100,13 +106,59 @@ public class MEItemStorageCell extends SlimefunItem implements NotPlaceable {
         MEStorageCellCache.whenReady(uuid, callback);
     }
 
-    @Nullable public static MEStorageCellCache getStorageFast(@Nonnull ItemStack itemStack) {
-        if (isCreativeCellItem(itemStack)) return MEStorageCellCache.getCreativeInstance();
-        if (!isStorageCell(itemStack)) return null;
-        if (!isCurrentServer(itemStack)) return null;
-        return MEStorageCellCache.getMEStorageCellCache(itemStack);
+    /**
+     * 工作台和手持菜单没有固定的网络 tick。每个菜单/玩家仅保留一个等待任务，重试时先复核槽位。
+     * 命令最多等待 30 秒，工作台只要仍有人查看就继续等待数据库恢复。
+     */
+    public static void awaitStorage(
+            @Nonnull Object owner, @Nonnull UUID uuid, @Nonnull Supplier<ItemStack> current,
+            @Nonnull Consumer<MEStorageCellCache> ready, @Nullable Runnable timeout) {
+        cancelWait(owner);
+        BukkitRunnable waiter = new BukkitRunnable() {
+            private int attempts;
+
+            @Override
+            public void run() {
+                try {
+                    ItemStack stack = current.get();
+                    if (!isStorageCell(stack) || !isCurrentServer(stack) || isCreativeCellItem(stack)
+                            || !uuid.equals(MEStorageCellCache.uuidOf(stack))) {
+                        cancelWait(owner);
+                        return;
+                    }
+                    MEStorageCellCache cell = getStorageFast(stack);
+                    if (cell != null) {
+                        cancelWait(owner);
+                        ready.accept(cell);
+                    } else if (timeout != null && (++attempts >= 120 || MEStorageCellCache.isOversized(stack))) {
+                        cancelWait(owner);
+                        timeout.run();
+                    }
+                } catch (RuntimeException | LinkageError e) {
+                    cancelWait(owner);
+                    SlimeAEPlugin.getInstance().getLogger().log(Level.WARNING, "Cell waiter failed for " + uuid, e);
+                }
+            }
+        };
+        waiter.runTaskTimer(SlimeAEPlugin.getInstance(), 1L, 5L);
+        waiters.put(owner, waiter);
     }
 
+    public static void cancelWait(@Nonnull Object owner) {
+        BukkitRunnable waiter = waiters.remove(owner);
+        if (waiter != null) waiter.cancel();
+    }
+
+    public static void cancelAllWaits() {
+        waiters.values().forEach(BukkitRunnable::cancel);
+        waiters.clear();
+    }
+
+    @Nullable public static MEStorageCellCache getStorageFast(@Nonnull ItemStack itemStack) {
+        return MEStorageCellCache.preloadAsync(itemStack);
+    }
+
+    /** 冷盘返回 null，后续 tick 再读，禁止在主线程同步回退。 */
     @Nullable public static MEStorageCellCache getStorage(@Nonnull ItemStack itemStack) {
         return getStorageFast(itemStack);
     }

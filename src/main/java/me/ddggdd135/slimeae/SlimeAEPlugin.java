@@ -271,6 +271,8 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
         }
 
         // onEnable 可能在数据库初始化前失败；此时没有可关闭的资源，避免二次 NPE。
+        me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell.cancelAllWaits();
+        me.ddggdd135.slimeae.api.items.MEStorageCellCache.shutdown();
         if (v3DatabaseManager != null) v3DatabaseManager.shutdown();
 
         SlimefunItemUtils.unregisterItemGroups(this);

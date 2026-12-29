@@ -22,6 +22,7 @@ import me.ddggdd135.slimeae.api.interfaces.IDisposable;
 import me.ddggdd135.slimeae.api.interfaces.IStorage;
 import me.ddggdd135.slimeae.api.items.ItemRequest;
 import me.ddggdd135.slimeae.api.items.ItemStorage;
+import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
 import me.ddggdd135.slimeae.api.items.StorageCollection;
 import me.ddggdd135.slimeae.integrations.networks.QuantumStorage;
 import me.ddggdd135.slimeae.utils.ItemUtils;
@@ -201,6 +202,9 @@ public class NetworkInfo implements IDisposable {
     }
 
     public void setStorageRefreshState(@Nullable StorageRefreshState state) {
+        if (storageRefreshState != null && storageRefreshState != state) {
+            MEStorageCellCache.releaseCells(storageRefreshState);
+        }
         this.storageRefreshState = state;
     }
 
@@ -411,7 +415,7 @@ public class NetworkInfo implements IDisposable {
         // 网络销毁后丢弃未完成的分帧重建，避免残留状态被后续误用
         topologyRefresh = null;
         recipeRefreshState = null;
-        storageRefreshState = null;
+        setStorageRefreshState(null);
 
         // 取消待执行的优先级重启，避免网络销毁后定时器仍触发任务 start
         synchronized (priorityRestartLock) {
@@ -443,6 +447,7 @@ public class NetworkInfo implements IDisposable {
         }
 
         disposed = true;
+        MEStorageCellCache.releaseCells(this);
 
         NetworkData networkData = SlimeAEPlugin.getNetworkData();
         networkData.AllNetworkData.remove(this);
@@ -481,7 +486,7 @@ public class NetworkInfo implements IDisposable {
         this.needsRecipeUpdate = true;
         // 拓扑变化后正在进行的分帧快照的 children/holder 列表已失效，丢弃重来
         this.recipeRefreshState = null;
-        this.storageRefreshState = null;
+        setStorageRefreshState(null);
     }
 
     public boolean needsStorageUpdate() {
@@ -490,7 +495,7 @@ public class NetworkInfo implements IDisposable {
 
     public void setNeedsStorageUpdate(boolean value) {
         // 扫描开始后槽位仍可能变化，旧的分帧快照不能发布。
-        if (value) storageRefreshState = null;
+        if (value) setStorageRefreshState(null);
         this.needsStorageUpdate = value;
     }
 
@@ -626,6 +631,7 @@ public class NetworkInfo implements IDisposable {
     }
 
     public void setPowered(boolean powered) {
+        if (!powered) setStorageRefreshState(null);
         this.powered = powered;
     }
 

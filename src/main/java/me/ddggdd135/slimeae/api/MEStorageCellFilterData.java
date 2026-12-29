@@ -1,22 +1,17 @@
 package me.ddggdd135.slimeae.api;
 
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashSet;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.items.ItemType;
 import de.tr7zw.changeme.nbtapi.NBT;
-import de.tr7zw.changeme.nbtapi.NBTType;
-import me.ddggdd135.slimeae.SlimeAEPlugin;
+import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
 import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
 import org.bukkit.inventory.ItemStack;
 
 public class MEStorageCellFilterData {
-    private static final Map<UUID, MEStorageCellFilterData> cache =
-            me.ddggdd135.slimeae.core.slimefun.BoundedCache.create(
-                    16384, me.ddggdd135.slimeae.api.items.MEStorageCellCache::isProtected);
     private volatile UUID uuid;
     private volatile ItemHashSet filters = new ItemHashSet();
     private volatile Set<ItemType> filterItemTypes = new HashSet<>();
@@ -117,35 +112,13 @@ public class MEStorageCellFilterData {
     }
 
     @Nullable public static MEStorageCellFilterData getMEStorageCellFilterData(@Nonnull UUID uuid) {
-        return cache.getOrDefault(uuid, null);
+        MEStorageCellCache cell = MEStorageCellCache.getMEStorageCellCache(uuid);
+        return cell == null ? null : cell.getFilterData();
     }
 
     @Nullable public static MEStorageCellFilterData getMEStorageCellFilterData(@Nonnull ItemStack itemStack) {
-        if (!MEItemStorageCell.isCurrentServer(itemStack)) {
-            return null;
-        }
-
-        UUID uuid = UUID.randomUUID();
-        if (!NBT.get(itemStack, x -> {
-            return x.hasTag(MEItemStorageCell.UUID_KEY, NBTType.NBTTagIntArray);
-        })) {
-            UUID finalUuid = uuid;
-            NBT.modify(itemStack, x -> {
-                x.setUUID(MEItemStorageCell.UUID_KEY, finalUuid);
-            });
-        } else {
-            uuid = NBT.get(itemStack, x -> {
-                return x.getUUID(MEItemStorageCell.UUID_KEY);
-            });
-            if (getMEStorageCellFilterData(uuid) != null) return getMEStorageCellFilterData(uuid);
-        }
-
-        MEStorageCellFilterData loaded = SlimeAEPlugin.getStorageCellFilterDataController().loadData(itemStack);
-        if (loaded == null) return null;
-        MEStorageCellFilterData canonical = cache.get(loaded.getUuid());
-        if (canonical != null) return canonical;
-        cache.putIfAbsent(loaded.getUuid(), loaded);
-        return cache.getOrDefault(loaded.getUuid(), loaded);
+        MEStorageCellCache cell = MEStorageCellCache.preloadAsync(itemStack);
+        return cell == null ? null : cell.getFilterData();
     }
 
     public boolean isFuzzy() {

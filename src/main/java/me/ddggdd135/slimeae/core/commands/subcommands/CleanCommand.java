@@ -7,7 +7,6 @@ import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.utils.ColorService;
 import de.tr7zw.changeme.nbtapi.NBT;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
-import me.ddggdd135.slimeae.api.MEStorageCellStorageData;
 import me.ddggdd135.slimeae.api.SubCommand;
 import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
 import me.ddggdd135.slimeae.core.NetworkInfo;
@@ -101,7 +100,6 @@ public class CleanCommand extends SubCommand {
 
     private void finishClean(@Nonnull Player player, @Nonnull UUID uuid, int removed) {
         MEStorageCellCache.clearCache(uuid);
-        MEStorageCellStorageData.clearCache(uuid);
         // 清理期间玩家可能已换手或下线：仅当仍手持同一元件时才更新 lore
         if (player.isOnline()) {
             ItemStack held = player.getInventory().getItemInMainHand();

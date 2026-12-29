@@ -1,24 +1,18 @@
 package me.ddggdd135.slimeae.api;
 
-import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import de.tr7zw.changeme.nbtapi.NBT;
-import de.tr7zw.changeme.nbtapi.NBTType;
-import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.items.CreativeItemMap;
+import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
 import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
 import org.bukkit.inventory.ItemStack;
 
 public class MEStorageCellStorageData {
-    private static final Map<UUID, MEStorageCellStorageData> cache =
-            me.ddggdd135.slimeae.core.slimefun.BoundedCache.create(
-                    16384, me.ddggdd135.slimeae.api.items.MEStorageCellCache::isProtected);
     private volatile UUID uuid;
     private volatile ItemHashMap<Long> storages;
     private volatile long stored;
@@ -89,39 +83,17 @@ public class MEStorageCellStorageData {
     }
 
     @Nullable public static MEStorageCellStorageData getMEStorageCellStorageData(@Nonnull UUID uuid) {
-        return cache.getOrDefault(uuid, null);
+        MEStorageCellCache cell = MEStorageCellCache.getMEStorageCellCache(uuid);
+        return cell == null ? null : cell.getStorageData();
     }
 
     public static void clearCache(@Nonnull UUID uuid) {
-        cache.remove(uuid);
+        MEStorageCellCache.clearCache(uuid);
     }
 
     @Nullable public static MEStorageCellStorageData getMEStorageCellStorageData(@Nonnull ItemStack itemStack) {
-        if (!MEItemStorageCell.isCurrentServer(itemStack)) {
-            return null;
-        }
-
-        UUID uuid = UUID.randomUUID();
-        if (!NBT.get(itemStack, x -> {
-            return x.hasTag(MEItemStorageCell.UUID_KEY, NBTType.NBTTagIntArray);
-        })) {
-            UUID finalUuid = uuid;
-            NBT.modify(itemStack, x -> {
-                x.setUUID(MEItemStorageCell.UUID_KEY, finalUuid);
-            });
-        } else {
-            uuid = NBT.get(itemStack, x -> {
-                return x.getUUID(MEItemStorageCell.UUID_KEY);
-            });
-            if (getMEStorageCellStorageData(uuid) != null) return getMEStorageCellStorageData(uuid);
-        }
-
-        MEStorageCellStorageData loaded = SlimeAEPlugin.getStorageCellStorageDataController().loadData(itemStack);
-        if (loaded == null) return null;
-        MEStorageCellStorageData canonical = cache.get(loaded.getUuid());
-        if (canonical != null) return canonical;
-        cache.putIfAbsent(loaded.getUuid(), loaded);
-        return cache.getOrDefault(loaded.getUuid(), loaded);
+        MEStorageCellCache cell = MEStorageCellCache.preloadAsync(itemStack);
+        return cell == null ? null : cell.getStorageData();
     }
 
     @Override

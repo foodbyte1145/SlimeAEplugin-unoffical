@@ -6,9 +6,7 @@ import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.api.SubCommand;
 import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
-import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.TextComponent;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import org.bukkit.command.Command;
@@ -53,15 +51,15 @@ public class UuidCommand extends SubCommand {
                 return false;
             }
 
-            MEStorageCellCache data = MEItemStorageCell.getStorage(itemStack);
-            if (data == null) {
+            var uuid = MEStorageCellCache.identifyCell(itemStack);
+            if (uuid == null) {
                 commandSender.sendMessage(ColorService.component("&e你确定你拿着存储元件？"));
                 return false;
             }
 
-            Component textComponent = ColorService.component("&eUUID: " + data.getUuid().toString())
+            Component textComponent = ColorService.component("&eUUID: " + uuid.toString())
                     .clickEvent(ClickEvent.clickEvent(
-                            ClickEvent.Action.COPY_TO_CLIPBOARD, data.getUuid().toString()))
+                            ClickEvent.Action.COPY_TO_CLIPBOARD, uuid.toString()))
                     .hoverEvent(HoverEvent.showText(ColorService.component("&e点击复制")));
             commandSender.sendMessage(textComponent);
         }

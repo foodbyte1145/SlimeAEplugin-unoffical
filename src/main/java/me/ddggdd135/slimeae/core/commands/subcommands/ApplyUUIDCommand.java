@@ -9,7 +9,6 @@ import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.utils.ColorService;
 import de.tr7zw.changeme.nbtapi.NBT;
 import me.ddggdd135.slimeae.api.SubCommand;
-import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
 import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
@@ -56,8 +55,8 @@ public class ApplyUUIDCommand extends SubCommand {
                 return false;
             }
 
-            MEStorageCellCache data = MEItemStorageCell.getStorage(itemStack);
-            if (data == null) {
+            if (!MEItemStorageCell.isStorageCell(itemStack) || !MEItemStorageCell.isCurrentServer(itemStack)
+                    || MEItemStorageCell.getSize(itemStack) <= 0) {
                 commandSender.sendMessage(ColorService.component("&e你确定你拿着存储元件？"));
                 return false;
             }

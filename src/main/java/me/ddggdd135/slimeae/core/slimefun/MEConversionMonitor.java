@@ -1,7 +1,7 @@
 package me.ddggdd135.slimeae.core.slimefun;
 
 import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
-import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
+import me.ddggdd135.slimeae.utils.NetworkUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
@@ -54,13 +54,21 @@ public class MEConversionMonitor extends SlimefunItem implements IMEObject, Holo
     }
 
     @Override
-    public void onNetworkTick(Block block, NetworkInfo networkInfo) {}
+    public void onNetworkTick(Block block, NetworkInfo networkInfo) {
+        if (waitingForData.containsKey(block.getLocation())) updateHologram(block);
+    }
+
+    private final java.util.Map<org.bukkit.Location, Boolean> waitingForData = BoundedCache.create(4096);
+
+    @Nullable private SlimefunBlockData ready(Block block) {
+        SlimefunBlockData data = NetworkUtils.loadedBlock(block.getLocation());
+        return data != null && getId().equals(data.getSfId()) ? data : null;
+    }
 
     @Nullable public ItemStack getItem(@Nonnull Block block) {
-        SlimefunBlockData data = StorageCacheUtils.getBlock(block.getLocation());
+        SlimefunBlockData data = ready(block);
 
         if (data == null) return null;
-        Slimefun.getDatabaseManager().getBlockDataController().loadBlockData(data);
 
         String item = data.getData(ITEM_KEY);
         if (item == null) return null;
@@ -69,10 +77,9 @@ public class MEConversionMonitor extends SlimefunItem implements IMEObject, Holo
     }
 
     public void setItem(@Nonnull Block block, @Nullable ItemStack itemStack) {
-        SlimefunBlockData data = StorageCacheUtils.getBlock(block.getLocation());
+        SlimefunBlockData data = ready(block);
 
         if (data == null) return;
-        Slimefun.getDatabaseManager().getBlockDataController().loadBlockData(data);
         if (itemStack == null || itemStack.getType().isAir()) {
             data.removeData(ITEM_KEY);
             return;
@@ -82,10 +89,9 @@ public class MEConversionMonitor extends SlimefunItem implements IMEObject, Holo
     }
 
     public boolean isLocked(@Nonnull Block block) {
-        SlimefunBlockData data = StorageCacheUtils.getBlock(block.getLocation());
+        SlimefunBlockData data = ready(block);
 
-        if (data == null || data.isPendingRemove()) return false;
-        Slimefun.getDatabaseManager().getBlockDataController().loadBlockData(data);
+        if (data == null) return false;
 
         String locked = data.getData(LOCKED_KEY);
         if (locked == null) return false;
@@ -94,10 +100,9 @@ public class MEConversionMonitor extends SlimefunItem implements IMEObject, Holo
     }
 
     public void setLocked(@Nonnull Block block, boolean locked) {
-        SlimefunBlockData data = StorageCacheUtils.getBlock(block.getLocation());
+        SlimefunBlockData data = ready(block);
 
-        if (data == null || data.isPendingRemove()) return;
-        Slimefun.getDatabaseManager().getBlockDataController().loadBlockData(data);
+        if (data == null) return;
 
         data.setData(LOCKED_KEY, SerializeUtils.boolToString(locked));
     }
@@ -114,8 +119,14 @@ public class MEConversionMonitor extends SlimefunItem implements IMEObject, Holo
                 return;
             }
 
+            // 未加载不能解释为未锁定。只刷新全息文字，不重放可能已换手的点击。
+            if (ready(block) == null) {
+                waitingForData.put(block.getLocation(), true);
+                e.getPlayer().sendMessage(ColorService.component("&e监视器数据加载中，请稍后再试"));
+                return;
+            }
             ItemStack hand = e.getItem();
-            ItemStack item = getItem(e.getClickedBlock().get());
+            ItemStack item = getItem(block);
             Inventory playerInventory = e.getPlayer().getInventory();
 
             NetworkInfo networkInfo = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
@@ -173,6 +184,7 @@ public class MEConversionMonitor extends SlimefunItem implements IMEObject, Holo
             @Override
             public void onLeftClick(PlayerInteractEvent e) {
                 Block block = e.getClickedBlock();
+                if (block == null) return;
 
                 if (!(e.getPlayer().hasPermission("slimefun.inventory.bypass")
                         || Slimefun.getProtectionManager()
@@ -181,8 +193,8 @@ public class MEConversionMonitor extends SlimefunItem implements IMEObject, Holo
                     return;
                 }
 
-                ItemStack hand = e.getItem();
-                ItemStack item = getItem(e.getClickedBlock());
+                if (ready(block) == null) return;
+                ItemStack item = getItem(block);
                 Inventory playerInventory = e.getPlayer().getInventory();
 
                 if (item == null || item.getType().isAir()) return;
@@ -224,6 +236,7 @@ public class MEConversionMonitor extends SlimefunItem implements IMEObject, Holo
                 setItem(b, null);
                 setLocked(b, false);
 
+                waitingForData.remove(b.getLocation());
                 removeHologram(b);
             }
         };
@@ -239,6 +252,11 @@ public class MEConversionMonitor extends SlimefunItem implements IMEObject, Holo
     }
 
     public void updateHologram(@Nonnull Block block) {
+        if (ready(block) == null) {
+            waitingForData.put(block.getLocation(), true);
+            return;
+        }
+        waitingForData.remove(block.getLocation());
         NetworkInfo networkInfo = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
         if (networkInfo == null) {
             updateHologram(block, ColorService.asLegacyString("&c未连接到控制器"));

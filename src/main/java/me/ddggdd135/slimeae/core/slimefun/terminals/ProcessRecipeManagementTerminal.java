@@ -7,7 +7,7 @@ import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.core.handlers.BlockBreakHandler;
-import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
+import me.ddggdd135.slimeae.utils.NetworkUtils;
 import io.github.thebusybiscuit.slimefun4.implementation.handlers.SimpleBlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.ArrayList;
@@ -143,8 +143,7 @@ public class ProcessRecipeManagementTerminal extends METerminal {
     private List<InterfaceEntry> collectInterfaces(NetworkInfo info) {
         List<InterfaceEntry> result = new ArrayList<>();
         for (Location holderLoc : info.getCraftingHolders()) {
-            SlimefunBlockData blockData =
-                    Slimefun.getDatabaseManager().getBlockDataController().getBlockData(holderLoc);
+            SlimefunBlockData blockData = NetworkUtils.loadedBlock(holderLoc);
             if (blockData == null) continue;
             SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
             if (!(sfItem instanceof MEPatternInterface)) continue;
@@ -210,8 +209,14 @@ public class ProcessRecipeManagementTerminal extends METerminal {
     private ChestMenu.MenuClickHandler handleClick(
             InterfaceEntry entry, NetworkInfo info) {
         return (player, slot, cursor, action) -> {
-            BlockMenu holderMenu = StorageCacheUtils.getMenu(entry.location);
-            if (holderMenu == null) {
+            if (!info.isCurrentNetwork() || !info.isPowered()
+                    || SlimeAEPlugin.getNetworkData().getNetworkInfo(entry.location) != info) return false;
+            SlimefunBlockData current = NetworkUtils.loadedBlock(entry.location);
+            if (current == null || !(SlimefunItem.getById(current.getSfId()) instanceof MEPatternInterface)) {
+                return false;
+            }
+            BlockMenu holderMenu = current.getBlockMenu();
+            if (holderMenu == null || holderMenu.locked()) {
                 player.sendMessage(ColorService.component("&c该样板接口已不存在"));
                 return false;
             }

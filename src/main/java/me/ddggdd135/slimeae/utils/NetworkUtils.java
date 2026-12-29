@@ -31,6 +31,18 @@ public class NetworkUtils {
 
     private record PendingCraft(NetworkInfo info, CraftingRecipe recipe) {}
 
+    /** 只访问已加载区块的 Slimefun 缓存。数据尚未就绪时交由 Slimefun 合并请求，调用者下次再复核。 */
+    @Nullable public static SlimefunBlockData loadedBlock(@Nonnull Location location) {
+        if (!location.isChunkLoaded()) return null;
+        SlimefunBlockData data = StorageCacheUtils.getBlock(location);
+        if (data == null || data.isPendingRemove()) return null;
+        if (!data.isDataLoaded()) {
+            StorageCacheUtils.requestLoad(data);
+            return null;
+        }
+        return data;
+    }
+
     private static boolean loadNetworkObject(@Nonnull Location location) {
         if (!location.isChunkLoaded()) return false;
         SlimefunBlockData blockData = StorageCacheUtils.getBlock(location);

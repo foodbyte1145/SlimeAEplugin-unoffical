@@ -325,14 +325,17 @@ public class NetworkData {
                     state.currentSlots = drive.getMEItemStorageCellSlots();
                     state.slotIndex = 0;
                 }
-                BlockMenu blockMenu = StorageCacheUtils.getMenu(location);
-                if (blockMenu == null) {
+                SlimefunBlockData data = StorageCacheUtils.getBlock(location);
+                if (data == null || data.isPendingRemove() || !drive.getId().equals(data.getSfId())) {
                     state.index++;
                     state.currentDrive = null;
                     state.currentSlots = null;
                     state.slotIndex = 0;
                     continue;
                 }
+                // 区块已登记但菜单仍在异步加载时，保持当前游标和上一份完整库存。
+                BlockMenu blockMenu = StorageCacheUtils.getMenu(location);
+                if (blockMenu == null || blockMenu.locked()) return false;
                 int[] slots = state.currentSlots;
                 while (state.slotIndex < slots.length) {
                     ItemStack itemStack = blockMenu.getItemInSlot(slots[state.slotIndex]);
@@ -428,10 +431,8 @@ public class NetworkData {
                         Location location = state.children.get(state.scanIndex++);
                         IMEObject obj = AllNetworkBlocks.get(location);
                         if (obj instanceof IMECraftDevice) {
-                            SlimefunBlockData bd = Slimefun.getDatabaseManager()
-                                    .getBlockDataController()
-                                    .getBlockData(location);
-                            if (bd != null) {
+                            SlimefunBlockData bd = StorageCacheUtils.getBlock(location);
+                            if (bd != null && !bd.isPendingRemove()) {
                                 SlimefunItem si = SlimefunItem.getById(bd.getSfId());
                                 if (si instanceof IMEVirtualCraftDevice vcd) {
                                     state.networkWideSupportedTypes.addAll(vcd.getSupportedCraftTypes());
@@ -445,7 +446,7 @@ public class NetworkData {
                 }
                 case HOLDERS -> {
                     if (state.holderIndex < state.holders.size()) {
-                        if (!processHolderStep(state, deadline)) break;
+                        if (!processHolderStep(state, deadline)) return false;
                         state.holderIndex++;
                         state.slotIndex = 0;
                         state.currentHolderRecipes = null;
@@ -459,10 +460,8 @@ public class NetworkData {
                         Location location = state.children.get(state.speedIndex++);
                         IMEObject obj = AllNetworkBlocks.get(location);
                         if (obj instanceof IMECraftDevice) {
-                            SlimefunBlockData bd = Slimefun.getDatabaseManager()
-                                    .getBlockDataController()
-                                    .getBlockData(location);
-                            if (bd != null) {
+                            SlimefunBlockData bd = StorageCacheUtils.getBlock(location);
+                            if (bd != null && !bd.isPendingRemove()) {
                                 SlimefunItem si = SlimefunItem.getById(bd.getSfId());
                                 if (si instanceof IMEVirtualCraftDevice device) {
                                     int speed = device.getSpeed(location.getBlock());
@@ -547,7 +546,12 @@ public class NetworkData {
             holderRecipes = holder.getSupportedRecipes(block);
         } else {
             BlockMenu menu = StorageCacheUtils.getMenu(location);
-            if (menu == null) {
+            if (menu == null || menu.locked()) {
+                SlimefunBlockData data = StorageCacheUtils.getBlock(location);
+                if (data != null && !data.isPendingRemove() && SlimefunItem.getById(data.getSfId()) == holder) {
+                    // getMenu 已请求后台加载。本帧直接让出，不能空转或将临时空菜单发布给合成终端。
+                    return false;
+                }
                 holderRecipes = new CraftingRecipe[0];
             } else {
                 // 逐槽解析：单个样板接口最多 54 槽，每次只解析到预算耗尽为止
@@ -572,10 +576,8 @@ public class NetworkData {
         state.allHolderRecipes.addAll(Arrays.asList(holderRecipes));
         Set<CraftingRecipe> supported = new HashSet<>();
         for (Block device : devices) {
-            SlimefunBlockData blockData = Slimefun.getDatabaseManager()
-                    .getBlockDataController()
-                    .getBlockData(device.getLocation());
-            if (blockData == null) continue;
+            SlimefunBlockData blockData = StorageCacheUtils.getBlock(device.getLocation());
+            if (blockData == null || blockData.isPendingRemove()) continue;
             SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
             if (sfItem instanceof IMECraftDevice craftDevice) {
                 for (CraftingRecipe recipe : holderRecipes) {

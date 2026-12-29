@@ -6,7 +6,7 @@ import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
-import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
+import me.ddggdd135.slimeae.utils.NetworkUtils;
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.ArrayList;
@@ -196,8 +196,7 @@ public class MEPatternManagementTerminal extends METerminal {
         sig = sig * 31 + info.getCraftingHolders().size();
         sig = sig * 31 + System.identityHashCode(info.getRecipes());
         for (Location holderLoc : info.getCraftingHolders()) {
-            SlimefunBlockData blockData =
-                    Slimefun.getDatabaseManager().getBlockDataController().getBlockData(holderLoc);
+            SlimefunBlockData blockData = NetworkUtils.loadedBlock(holderLoc);
             int[] slots = blockData == null ? null : patternSlotsOf(SlimefunItem.getById(blockData.getSfId()));
             if (slots == null) {
                 sig = sig * 31 + 1;
@@ -227,8 +226,7 @@ public class MEPatternManagementTerminal extends METerminal {
     private List<PatternEntry> collectPatterns(NetworkInfo info) {
         List<PatternEntry> result = new ArrayList<>();
         for (Location holderLoc : info.getCraftingHolders()) {
-            SlimefunBlockData blockData =
-                    Slimefun.getDatabaseManager().getBlockDataController().getBlockData(holderLoc);
+            SlimefunBlockData blockData = NetworkUtils.loadedBlock(holderLoc);
             if (blockData == null) continue;
             int[] patternSlots = patternSlotsOf(SlimefunItem.getById(blockData.getSfId()));
             if (patternSlots == null) continue;
@@ -251,7 +249,9 @@ public class MEPatternManagementTerminal extends METerminal {
                     }
                     ItemStack output = recipe.getOutput()[0];
                     result.add(new PatternEntry(holderLoc, slot, patternItem, output, recipe));
-                } catch (Exception ignored) {
+                } catch (Exception error) {
+                    SlimeAEPlugin.getInstance().getLogger().log(java.util.logging.Level.WARNING,
+                            "无法读取样板 " + holderLoc + " 槽位 " + slot, error);
                 }
             }
         }
@@ -310,11 +310,14 @@ public class MEPatternManagementTerminal extends METerminal {
                 return false;
             }
 
-            SlimefunBlockData blockData =
-                    Slimefun.getDatabaseManager().getBlockDataController().getBlockData(entry.holderLocation);
+            if (!info.isCurrentNetwork() || !info.isPowered()
+                    || SlimeAEPlugin.getNetworkData().getNetworkInfo(entry.holderLocation) != info) return false;
+            SlimefunBlockData blockData = NetworkUtils.loadedBlock(entry.holderLocation);
             if (blockData == null) return false;
+            int[] slots = patternSlotsOf(SlimefunItem.getById(blockData.getSfId()));
+            if (slots == null || java.util.Arrays.stream(slots).noneMatch(i -> i == entry.slotInHolder)) return false;
             BlockMenu holderMenu = blockData.getBlockMenu();
-            if (holderMenu == null) return false;
+            if (holderMenu == null || holderMenu.locked()) return false;
 
             ItemStack patternItem = holderMenu.getInventory().getItem(entry.slotInHolder);
             if (patternItem == null
@@ -326,7 +329,7 @@ public class MEPatternManagementTerminal extends METerminal {
                 return false;
             }
 
-            if (!player.getInventory().addItem(patternItem.clone()).isEmpty()) {
+            if (!TerminalTransfer.tryInsert(player.getInventory(), patternItem)) {
                 player.sendMessage(ColorService.component("&c背包已满"));
                 return false;
             }
@@ -360,15 +363,14 @@ public class MEPatternManagementTerminal extends METerminal {
         try {
             if (Pattern.getRecipe(pattern) == null) return false;
         } catch (Exception e) {
+            SlimeAEPlugin.getInstance().getLogger().log(java.util.logging.Level.WARNING, "无法读取待分发样板", e);
             return false;
         }
 
         for (Location holderLoc : info.getCraftingHolders()) {
             // 流程接口不接收样板管理器的分发（ME_INTERFACE 与 ME_PATTERN_INTERFACE 统一覆盖）
-            if (isAllocatorBoundInterface(holderLoc.getBlock())) continue;
-            SlimefunBlockData blockData =
-                    Slimefun.getDatabaseManager().getBlockDataController().getBlockData(holderLoc);
-            if (blockData == null) continue;
+            SlimefunBlockData blockData = NetworkUtils.loadedBlock(holderLoc);
+            if (blockData == null || isAllocatorBoundInterface(holderLoc.getBlock())) continue;
             SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
             int[] patternSlots = patternSlotsOf(sfItem);
             if (patternSlots == null || sfItem == null) continue;

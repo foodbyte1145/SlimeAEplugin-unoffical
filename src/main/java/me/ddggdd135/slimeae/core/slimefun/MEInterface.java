@@ -7,7 +7,6 @@ import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.core.handlers.BlockBreakHandler;
-import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import io.github.thebusybiscuit.slimefun4.implementation.handlers.SimpleBlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.libraries.dough.collections.Pair;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
@@ -190,9 +189,8 @@ public class MEInterface extends TickingBlock
         List<Block> result = new ArrayList<>();
         for (BlockFace blockFace : VaildBlockFace) {
             Block relative = block.getRelative(blockFace);
-            SlimefunBlockData blockData =
-                    Slimefun.getDatabaseManager().getBlockDataController().getBlockData(relative.getLocation());
-            if (blockData == null) continue;
+            SlimefunBlockData blockData = StorageCacheUtils.getBlock(relative.getLocation());
+            if (blockData == null || blockData.isPendingRemove()) continue;
             SlimefunItem slimefunItem = SlimefunItem.getById(blockData.getSfId());
             if (slimefunItem instanceof IMECraftDevice) result.add(relative);
         }
@@ -205,9 +203,8 @@ public class MEInterface extends TickingBlock
         Set<CraftingRecipe> result = new HashSet<>();
         Block[] devices = getCraftingDevices(block);
         for (Block device : devices) {
-            SlimefunBlockData blockData =
-                    Slimefun.getDatabaseManager().getBlockDataController().getBlockData(device.getLocation());
-            if (blockData == null) continue;
+            SlimefunBlockData blockData = StorageCacheUtils.getBlock(device.getLocation());
+            if (blockData == null || blockData.isPendingRemove()) continue;
             SlimefunItem slimefunItem = SlimefunItem.getById(blockData.getSfId());
             if (slimefunItem instanceof IMECraftDevice IMECraftDevice) {
                 for (CraftingRecipe recipe : getRecipes(block)) {

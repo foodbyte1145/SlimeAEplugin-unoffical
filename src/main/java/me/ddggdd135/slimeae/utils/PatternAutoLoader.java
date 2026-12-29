@@ -3,7 +3,6 @@ package me.ddggdd135.slimeae.utils;
 import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
-import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.ArrayList;
 import java.util.List;
@@ -85,8 +84,7 @@ public final class PatternAutoLoader {
     private static List<FreeSlot> collectFreeSlots(@Nonnull NetworkInfo info) {
         List<FreeSlot> result = new ArrayList<>();
         for (Location holderLoc : info.getCraftingHolders()) {
-            SlimefunBlockData blockData =
-                    Slimefun.getDatabaseManager().getBlockDataController().getBlockData(holderLoc);
+            SlimefunBlockData blockData = NetworkUtils.loadedBlock(holderLoc);
             if (blockData == null) continue;
             SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
             if (sfItem == null) continue;

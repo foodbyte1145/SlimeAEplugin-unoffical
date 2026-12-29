@@ -1,7 +1,6 @@
 package me.ddggdd135.slimeae.core.slimefun.terminals;
 
 import com.balugaq.jeg.api.groups.SearchGroup;
-import com.balugaq.jeg.implementation.JustEnoughGuide;
 import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
@@ -71,8 +70,6 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
     private static final long SEARCH_CACHE_TTL = 5000; // 5秒缓存生存期
     private static final int SEARCH_CACHE_MAX_SIZE = 50; // 最多缓存50个不同的filter
 
-    // === F7: 排序结果缓存（每个终端位置一份） ===
-    private static final Map<Location, SortedItemsCache> sortedItemsCacheMap = new ConcurrentHashMap<>();
     /** 翻页按钮页码标签缓存，避免同一页面每 tick 重复克隆 ItemMeta。 */
     private static final Map<Location, String> pageLabelCache = BoundedCache.create(4096);
     /** 排序按钮模板：按排序方式缓存带 lore 的按钮，避免每 tick 重复克隆 ItemMeta。 */
@@ -94,9 +91,10 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
     }
 
     protected record PageKey(String storage, long recipeRevision, String filter, int sort, ViewerState viewer) {
-        static PageKey capture(NetworkInfo info, String filter, int sort, Player player) {
-            return new PageKey(info.getStorage().getContentFingerprint(), info.getRecipeRevision(),
-                    filter, sort, ViewerState.capture(player, filter));
+        // 库存一直变动时允许继续使用上次的顺序，数量在渲染本页时复核。其它变化必须丢弃旧页。
+        boolean sameView(PageKey other) {
+            return other != null && recipeRevision == other.recipeRevision && sort == other.sort
+                    && filter.equals(other.filter) && viewer.equals(other.viewer);
         }
     }
 
@@ -312,148 +310,85 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         StorageCacheUtils.setData(block.getLocation(), FILTER_KEY, filter);
     }
 
-    public void updateGui(@Nonnull Block block) {
-        BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
-        if (blockMenu == null) return;
-        if (!blockMenu.hasViewer()) return;
+    TerminalQuery.Mode queryMode() {
+        return TerminalQuery.Mode.STORAGE;
+    }
 
-        NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
+    void clearQuerySlots(BlockMenu menu) {
+        displaySlotCacheMap.remove(menu.getLocation());
+        for (int slot : getDisplaySlots()) {
+            ItemUtils.replaceMenuItem(menu, slot, MenuItems.EMPTY);
+            menu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
+        }
+    }
+
+    public void updateGui(@Nonnull Block block) {
+        Location location = block.getLocation();
+        BlockMenu menu = StorageCacheUtils.getMenu(location);
+        if (menu == null || !menu.hasViewer() || menu.locked()) return;
+        NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(location);
         if (info == null || !info.isPowered()) {
-            // 无网络或亏电休眠：清空物品与可下单样板展示
-            clearSortedItemsCache(block.getLocation());
-            for (int slot : getDisplaySlots()) {
-                ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
-                blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
-            }
+            clearSortedItemsCache(location);
+            clearQuerySlots(menu);
             return;
         }
+        var viewers = menu.getInventory().getViewers();
+        if (viewers.isEmpty() || !(viewers.getFirst() instanceof Player viewer)) return;
+
+        String filter = getFilter(block).toLowerCase(Locale.ROOT);
+        String sortKey = StorageCacheUtils.getData(location, SORT_KEY);
+        int sort = sortKey == null ? 0 : Integer.parseInt(sortKey);
+        updateFilterButton(menu, filter);
+        updateSortButton(menu, sort);
 
         StorageCollection networkStorage = info.getStorage();
-        Location loc = block.getLocation();
-        String storageSignature = networkStorage.getContentFingerprint();
+        String signature = networkStorage.getContentFingerprint();
         ItemHashMap<Long> storage = networkStorage.getStorageUnsafe();
+        long recipes = queryMode() == TerminalQuery.Mode.STORAGE ? 0L : info.getRecipeRevision();
+        PageKey key = new PageKey(signature, recipes, filter, sort, ViewerState.capture(viewer, filter));
+        TerminalViews.Page view = TerminalViews.request(this, menu, info, key, viewer, storage);
+        if (view == null) return;
 
-        List<?> viewers = blockMenu.getInventory().getViewers();
-        if (viewers.isEmpty()) return;
-        Player player = (Player) viewers.get(0);
-
-        // 获取过滤器
-        String filter = getFilter(block).toLowerCase(Locale.ROOT);
-        updateFilterButton(blockMenu, filter);
-        String sortKey = StorageCacheUtils.getData(block.getLocation(), SORT_KEY);
-        int sortId = (sortKey != null) ? Integer.parseInt(sortKey) : 0;
-        updateSortButton(blockMenu, sortId);
-
-        // F7: 检查排序结果缓存（使用 StorageCollection 的 O(1) 内容指纹做脏检测，
-        // 避免每 tick 对整网存储做全量遍历）
-        ViewerState viewer = ViewerState.capture(player, filter);
-        SortedItemsCache cachedResult = sortedItemsCacheMap.get(loc);
-        List<Map.Entry<ItemStack, Long>> items;
-        int pinnedCount = 0;
-
-        if (cachedResult != null
-                && cachedResult.isValid(filter, sortId, storageSignature, storage instanceof CreativeItemMap, viewer)) {
-            // F5+F7: 缓存命中，数据未变化，复用上次的过滤+排序结果
-            items = cachedResult.items;
-            pinnedCount = cachedResult.pinnedCount;
-        } else {
-            // 过滤和排序逻辑
-            items = new ArrayList<>(storage.entrySet());
-            if (!filter.isEmpty()) {
-                if (!SlimeAEPlugin.getJustEnoughGuideIntegration().isLoaded())
-                    items.removeIf(x -> doFilterNoJEG(x, filter));
-                else {
-                    boolean isPinyinSearch = JustEnoughGuide.getConfigManager().isPinyinSearch();
-                    // F1: 使用缓存的搜索结果
-                    List<SlimefunItem> slimefunItemsList = getCachedFilterItems(player, filter, isPinyinSearch);
-                    // F4: List→HashSet 优化 contains 查找为 O(1)
-                    Set<SlimefunItem> slimefunItemSet = new HashSet<>(slimefunItemsList);
-                    items.removeIf(x -> doFilterWithJEG(x, slimefunItemSet, filter));
-                }
-            }
-
-            if (storage instanceof CreativeItemMap) items.sort(MATERIAL_SORT);
-            else items.sort(getSort(block));
-
-            if (filter.isEmpty()) {
-                for (ItemStack pinned : viewer.pinned()) {
-                    if (!storage.containsKey(pinned)) continue;
-                    items.add(0, new AbstractMap.SimpleEntry<>(pinned, storage.get(pinned)));
-                    pinnedCount++;
-                }
-            }
-
-            // 更新缓存
-            sortedItemsCacheMap.put(
-                    loc,
-                    new SortedItemsCache(
-                            filter,
-                            sortId,
-                            storageSignature,
-                            viewer,
-                            storage instanceof CreativeItemMap,
-                            items,
-                            pinnedCount));
-        }
-
-        // 计算分页
+        int[] slots = getDisplaySlots();
+        List<TerminalQuery.Row> rows = view.result().rows();
         int page = getPage(block);
-        int maxPage = (int) Math.max(0, Math.ceil(items.size() / (double) getDisplaySlots().length) - 1);
+        int maxPage = Math.max(0, (rows.size() - 1) / slots.length);
         if (page > maxPage) {
             page = maxPage;
             setPage(block, page);
         }
-        updatePageButtons(blockMenu, page, maxPage);
-
-        // 显示当前页的物品
-        int startIndex = page * getDisplaySlots().length;
-        int endIndex = startIndex + getDisplaySlots().length;
-
-        if (startIndex == endIndex) {
-            for (int slot : getDisplaySlots()) {
-                ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
-                blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
+        updatePageButtons(menu, page, maxPage);
+        DisplaySlotCache cache = displaySlotCacheMap.computeIfAbsent(location, k -> new DisplaySlotCache());
+        for (int i = 0; i < slots.length; i++) {
+            int slot = slots[i];
+            int index = page * slots.length + i;
+            if (index < rows.size()) {
+                TerminalQuery.Row row = rows.get(index);
+                TerminalSnapshot.Template template = view.templates().get(row.index());
+                // 创造模式的一体化终端仍以静态表为准，表外可合成物品只显示配方。
+                long amount = storage instanceof CreativeItemMap ? row.amount() : storage.getOrDefault(template.key(), 0L);
+                if (hasItem(template.stack()) && (amount > 0 || row.craftable() || row.missingDevice() != null)) {
+                    boolean pinned = index < view.result().pinnedCount();
+                    if (queryMode() == TerminalQuery.Mode.PLANNING
+                            || !cache.isUnchanged(slot, template.stack(), amount, pinned, row.craftable(), row.missingDevice())) {
+                        renderSlot(block, menu, info, storage, slot, template, row, amount, pinned);
+                        cache.update(slot, template.stack(), amount, pinned, row.craftable(), row.missingDevice());
+                    }
+                    continue;
+                }
+            }
+            if (!cache.isEmptySlot(slot)) {
+                ItemUtils.replaceMenuItem(menu, slot, MenuItems.EMPTY);
+                menu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
+                cache.markEmpty(slot);
             }
         }
+    }
 
-        // F8: 获取或创建当前位置的显示槽位缓存
-        DisplaySlotCache slotCache = displaySlotCacheMap.computeIfAbsent(loc, k -> new DisplaySlotCache());
-
-        for (int i = 0; i < getDisplaySlots().length && (i + startIndex) < endIndex; i++) {
-            int slot = getDisplaySlots()[i];
-            if (i + startIndex >= items.size()) {
-                // F8: 检查是否已经是空槽
-                if (!slotCache.isEmptySlot(slot)) {
-                    ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
-                    blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
-                    slotCache.markEmpty(slot);
-                }
-                continue;
-            }
-            Map.Entry<ItemStack, Long> entry = items.get(i + startIndex);
-            ItemStack itemStack = entry.getKey();
-
-            if (itemStack == null || itemStack.getType().isAir()) {
-                if (!slotCache.isEmptySlot(slot)) {
-                    ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
-                    blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
-                    slotCache.markEmpty(slot);
-                }
-                continue;
-            }
-
-            boolean isPinned = i < pinnedCount - page * getDisplaySlots().length;
-            long amount = entry.getValue();
-
-            // F8: 检查此槽位的物品和数量是否有变化
-            if (slotCache.isUnchanged(slot, itemStack, amount, isPinned)) {
-                continue; // 跳过未变化的槽位
-            }
-
-            ItemUtils.replaceMenuItem(blockMenu, slot, ItemUtils.createDisplayItem(itemStack, amount, true, isPinned));
-            blockMenu.addMenuClickHandler(slot, handleGuiClick(block, blockMenu, itemStack));
-            slotCache.update(slot, itemStack, amount, isPinned);
-        }
+    void renderSlot(Block block, BlockMenu menu, NetworkInfo info, ItemHashMap<Long> storage, int slot,
+                    TerminalSnapshot.Template template, TerminalQuery.Row row, long amount, boolean pinned) {
+        ItemUtils.replaceMenuItem(menu, slot, ItemUtils.createDisplayItem(template.stack(), amount, true, pinned));
+        menu.addMenuClickHandler(slot, handleGuiClick(block, menu, template.stack()));
     }
 
     private ChestMenu.AdvancedMenuClickHandler handleGuiClick(Block block, BlockMenu menu, ItemStack display) {
@@ -466,7 +401,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
                     ItemStack cursor,
                     ClickAction clickAction) {
                 NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-                if (info == null) return false;
+                if (!TerminalViews.canClick(menu, info)) return false;
                 ItemStack itemStack = menu.getInventory().getItem(i);
                 if (itemStack != null
                         && !itemStack.getType().isAir()
@@ -486,9 +421,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
 
                     TerminalTransfer.withdraw(info, player, cursor, template, clickAction.isShiftClicked());
                 }
-                // 性能优化：不再在每次点击后立即调用 updateGui，
-                // 让 tick 循环自然刷新 GUI，避免快速点击导致的 TPS 骤降
-                clearSortedItemsCache(block.getLocation());
+                // 库存指纹会触发重排，连续取物期间仍能使用当前页。
                 return false;
             }
 
@@ -745,10 +678,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         searchCacheTime.clear();
     }
 
-    /**
-     * 清空指定位置的排序结果缓存和显示槽位缓存
-     */
-    /** 子类终端可注册自己的额外缓存清理器（如 MEAllInOneTerminal 的整页缓存）。 */
+    /** 子类终端可注册自己的额外缓存清理器。 */
     private static final java.util.List<java.util.function.Consumer<Location>> CACHE_CLEAR_HOOKS =
             new java.util.concurrent.CopyOnWriteArrayList<>();
 
@@ -757,7 +687,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
     }
 
     public static void clearSortedItemsCache(@Nonnull Location loc) {
-        sortedItemsCacheMap.remove(loc);
+        TerminalViews.invalidate(loc);
         displaySlotCacheMap.remove(loc);
         lastFilterDisplayMap.remove(loc);
         sortButtonState.remove(loc);
@@ -768,53 +698,14 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
      * 清空所有排序结果缓存和显示槽位缓存
      */
     public static void clearAllSortedItemsCache() {
-        sortedItemsCacheMap.clear();
+        TerminalViews.clear();
+        pageLabelCache.clear();
         displaySlotCacheMap.clear();
         lastFilterDisplayMap.clear();
         sortButtonState.clear();
         for (java.util.function.Consumer<Location> hook : CACHE_CLEAR_HOOKS) hook.accept(null);
         sortKeyCache.clear();
         clearSearchCache();
-    }
-
-    /**
-     * F5+F7: 排序结果缓存内部类
-     * 存储上一次的过滤、排序、置顶结果，避免每 tick 重复计算
-     * 使用 storage size + total amount + filter + sort 作为脏检测条件
-     */
-    private static class SortedItemsCache {
-        final String filter;
-        final int sortId;
-        final String storageSignature;
-        final ViewerState viewer;
-        final boolean isCreative;
-        final List<Map.Entry<ItemStack, Long>> items;
-        final int pinnedCount;
-
-        SortedItemsCache(
-                String filter,
-                int sortId,
-                String storageSignature,
-                ViewerState viewer,
-                boolean isCreative,
-                List<Map.Entry<ItemStack, Long>> items,
-                int pinnedCount) {
-            this.filter = filter;
-            this.sortId = sortId;
-            this.storageSignature = storageSignature;
-            this.viewer = viewer;
-            this.isCreative = isCreative;
-            this.items = items;
-            this.pinnedCount = pinnedCount;
-        }
-
-        /** 仅按内容与视图签名失效，不再用固定 TTL 强制全量重排。 */
-        boolean isValid(String filter, int sortId, String storageSignature, boolean isCreative, ViewerState viewer) {
-            return this.viewer.equals(viewer) && this.filter.equals(filter)
-                    && this.sortId == sortId
-                    && this.storageSignature.equals(storageSignature)
-                    && this.isCreative == isCreative;
-        }
     }
 
     /**

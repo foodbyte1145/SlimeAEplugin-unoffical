@@ -1,28 +1,20 @@
 package me.ddggdd135.slimeae.core.slimefun.terminals;
 
-import com.balugaq.jeg.implementation.JustEnoughGuide;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
-import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.utils.ChatUtils;
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.*;
-import java.util.HashSet;
-import java.util.concurrent.ConcurrentHashMap;
-import javax.annotation.Nonnull;
-import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
-import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.AutoCraftingTask;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
 import me.ddggdd135.slimeae.api.exceptions.NoEnoughMaterialsException;
-import me.ddggdd135.slimeae.api.interfaces.IStorage;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
 import me.ddggdd135.slimeae.core.items.SlimeAEItems;
@@ -37,124 +29,21 @@ import org.bukkit.inventory.meta.ItemMeta;
 
 public class MECraftPlanningTerminal extends METerminal {
 
-    /**
-     * 全量配方列表缓存（过滤 + 排序 + 置顶后，不含分页）。
-     * 签名不变时直接复用，避免每 tick 对所有配方输出构造 ItemKey（asOne 深拷贝）与全量排序。
-     */
-    private static final Map<org.bukkit.Location, CachedRecipeEntries> RECIPE_ENTRIES_CACHE =
-            new ConcurrentHashMap<>();
-
-    static {
-        addCacheClearHook(loc -> {
-            if (loc == null) RECIPE_ENTRIES_CACHE.clear();
-            else RECIPE_ENTRIES_CACHE.remove(loc);
-        });
-    }
-
-    private static final class CachedRecipeEntries {
-        final PageKey signature;
-        final List<RecipeEntry> entries;
-
-        CachedRecipeEntries(PageKey signature, List<RecipeEntry> entries) {
-            this.signature = signature;
-            this.entries = entries;
-        }
-    }
-
     public MECraftPlanningTerminal(
             ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {
         super(itemGroup, item, recipeType, recipe);
     }
 
     @Override
-    public void updateGui(@Nonnull Block block) {
-        BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
-        if (blockMenu == null) return;
-
-        NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-        if (info == null || !info.isPowered()) {
-            // 无网络或亏电休眠：清空可下单样板显示槽
-            for (int slot : getDisplaySlots()) {
-                ItemUtils.replaceMenuItem(blockMenu, slot, MenuItems.EMPTY);
-                blockMenu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
-            }
-            return;
-        }
-
-        List<?> viewers = blockMenu.getInventory().getViewers();
-        if (viewers.isEmpty()) return;
-        Player player = (Player) viewers.get(0);
-
-        IStorage networkStorage = info.getStorage();
-        ItemHashMap<Long> storage = networkStorage.getStorageUnsafe();
-
-        String filter = getFilter(block).toLowerCase(Locale.ROOT);
-        updateFilterButton(blockMenu, filter);
-        int sortId = getSortId(block);
-        updateSortButton(blockMenu, sortId);
-
-        PageKey signature = PageKey.capture(info, filter, sortId, player);
-        CachedRecipeEntries cached = RECIPE_ENTRIES_CACHE.get(block.getLocation());
-        List<RecipeEntry> recipeEntries;
-        if (cached != null && cached.signature.equals(signature)) {
-            recipeEntries = cached.entries;
-        } else {
-            Set<CraftingRecipe> recipes = info.getRecipes();
-            // 缺少装配室的配方同样显示为产物按钮（带红色提示），但不可下单。
-            Set<CraftingRecipe> recipesWithoutDevice = info.getRecipesWithoutDevice();
-            ArrayList<RecipeEntry> built = createRecipeEntries(recipes, recipesWithoutDevice, storage);
-            filterRecipeEntries(built, player, filter);
-            built.sort(Comparator.comparing(RecipeEntry::getItemStack, getSort(block)));
-            if (filter.isEmpty()) applyPinnedItems(player, built);
-            recipeEntries = built;
-            RECIPE_ENTRIES_CACHE.put(block.getLocation(), new CachedRecipeEntries(signature, built));
-        }
-
-        int page = fuckPage(block, recipeEntries.size());
-        int maxPage = (int) Math.max(
-                0, Math.ceil(recipeEntries.size() / (double) getDisplaySlots().length) - 1);
-        updatePageButtons(blockMenu, page, maxPage);
-        displayPage(blockMenu, recipeEntries, page, info, block, storage);
+    TerminalQuery.Mode queryMode() {
+        return TerminalQuery.Mode.PLANNING;
     }
 
-    /** 读取当前排序方式 id（与父类 updateGui 保持一致）。 */
-    private int getSortId(Block block) {
-        String value = StorageCacheUtils.getData(block.getLocation(), SORT_KEY);
-        return value != null ? Integer.parseInt(value) : 0;
-    }
-
-
-    private void displayPage(
-            BlockMenu menu,
-            List<RecipeEntry> entries,
-            int page,
-            NetworkInfo info,
-            Block block,
-            ItemHashMap<Long> storage) {
-        int slotPerPage = getDisplaySlots().length;
-        int start = page * slotPerPage;
-        int end = Math.min(start + slotPerPage, entries.size());
-
-        for (int i = 0; i < slotPerPage; i++) {
-            int slot = getDisplaySlots()[i];
-            int entryIndex = start + i;
-
-            if (entryIndex >= end) {
-                ItemUtils.replaceMenuItem(menu, slot, MenuItems.EMPTY);
-                menu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
-                continue;
-            }
-            RecipeEntry entry = entries.get(entryIndex);
-            setupDisplayItem(menu, slot, entry, info, block, storage);
-        }
-    }
-
-    private void setupDisplayItem(
-            BlockMenu menu, int slot, RecipeEntry entry, NetworkInfo info, Block block, ItemHashMap<Long> storage) {
-        ItemStack itemStack = entry.getItemStack().getKey();
-        if (itemStack == null || itemStack.getType().isAir()) return;
-        CraftingRecipe recipe = entry.getRecipe();
-        long stock = entry.getItemStack().getValue();
+    @Override
+    void renderSlot(Block block, BlockMenu menu, NetworkInfo info, ItemHashMap<Long> storage, int slot,
+                    TerminalSnapshot.Template template, TerminalQuery.Row row, long stock, boolean pinned) {
+        ItemStack itemStack = template.stack();
+        CraftingRecipe recipe = template.recipe();
         ItemStack displayItem = ItemUtils.createDisplayItem(itemStack, stock, false, false);
         ItemMeta meta = displayItem.getItemMeta();
         ArrayList<String> lore = new ArrayList<>();
@@ -162,17 +51,17 @@ public class MECraftPlanningTerminal extends METerminal {
         lore.add("");
         setRecipeLore(recipe, lore, storage);
         lore.add("");
-        if (entry.getMissingDevice() != null) {
-            lore.add("&4缺少 " + entry.getMissingDevice() + "！");
+        if (row.missingDevice() != null) {
+            lore.add("&4缺少 " + row.missingDevice() + "！");
         } else {
             lore.add("  &e可合成");
         }
-        if (entry.isPinned()) lore.add("&e===已置顶===");
+        if (pinned) lore.add("&e===已置顶===");
         meta.setLore(ColorService.asLegacyString(lore));
         displayItem.setItemMeta(meta);
         ItemUtils.replaceMenuItem(menu, slot, displayItem);
         menu.addMenuClickHandler(slot, (p, slot1, item, action) -> {
-            handleItemClick(p, entry, info, block);
+            if (TerminalViews.canClick(menu, info)) handleItemClick(p, template, row.missingDevice(), info, block);
             return false;
         });
     }
@@ -200,15 +89,15 @@ public class MECraftPlanningTerminal extends METerminal {
         }
     }
 
-    private void handleItemClick(Player player, RecipeEntry recipeEntry, NetworkInfo info, Block block) {
+    private void handleItemClick(Player player, TerminalSnapshot.Template entry, String missingDevice, NetworkInfo info, Block block) {
         // 缺少对应装配室/设备：仅展示，拦截下单并提示所需设备
-        if (recipeEntry.getMissingDevice() != null) {
+        if (missingDevice != null) {
             player.sendMessage(ColorService.component(
-                    "&4缺少 " + recipeEntry.getMissingDevice() + "，无法下单！"));
+                    "&4缺少 " + missingDevice + "，无法下单！"));
             return;
         }
         if (SlimefunUtils.isItemSimilar(player.getItemOnCursor(), SlimeAEItems.AE_TERMINAL_TOPPER, true, false)) {
-            ItemStack template = recipeEntry.getItemStack().getKey().asOne();
+            ItemStack template = entry.stack().asOne();
             PinnedManager pinnedManager = SlimeAEPlugin.getPinnedManager();
             List<ItemStack> pinned = pinnedManager.getPinnedItems(player);
             if (pinned == null) pinned = new ArrayList<>();
@@ -220,8 +109,11 @@ public class MECraftPlanningTerminal extends METerminal {
         player.closeInventory();
         player.sendMessage(ColorService.component("&e输入合成数量 &7(输入cancel取消)"));
         ChatUtils.awaitInput(player, msg -> {
-            if (!SlimeAEPlugin.getNetworkData().AllNetworkData.contains(info)) return;
             Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
+                if (!player.isOnline() || !info.isCurrentNetwork() || !info.isPowered()
+                        || SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation()) != info
+                        || !info.getRecipes().contains(entry.recipe())) return;
+                player.sendMessage(ColorService.component("&a&l计算中..."));
                 try {
                     int amount = Integer.parseInt(msg);
                     if (amount > NetworkInfo.getMaxCraftingAmount()) {
@@ -238,7 +130,7 @@ public class MECraftPlanningTerminal extends METerminal {
 
                     AutoCraftingTask.createAsync(
                             info,
-                            recipeEntry.getRecipe(),
+                            entry.recipe(),
                             amount,
                             task -> {
                                 if (!player.isOnline()) {
@@ -253,7 +145,6 @@ public class MECraftPlanningTerminal extends METerminal {
                     reopenTerminal(player, block);
                 }
             });
-            player.sendMessage(ColorService.component("&a&l计算中..."));
         });
     }
 
@@ -321,137 +212,5 @@ public class MECraftPlanningTerminal extends METerminal {
                 menu.open(player);
             }
         });
-    }
-
-    private int fuckPage(Block block, int totalSize) {
-        int page = getPage(block);
-        if (page > Math.ceil((double) totalSize / getDisplaySlots().length) - 1) {
-            page = (int) (Math.ceil((double) totalSize / getDisplaySlots().length) - 1);
-            if (page < 0) page = 0;
-            setPage(block, page);
-        }
-        return page;
-    }
-
-    private void applyPinnedItems(Player player, List<RecipeEntry> entries) {
-        List<ItemStack> pinnedItems = SlimeAEPlugin.getPinnedManager().getPinnedItems(player);
-        if (pinnedItems == null || pinnedItems.isEmpty()) return;
-        HashSet<ItemStack> pinnedSet = new HashSet<>(pinnedItems);
-
-        ArrayList<RecipeEntry> pinnedEntries = new ArrayList<>();
-
-        for (RecipeEntry entry : entries) {
-            if (pinnedSet.contains(entry.getItemStack().getKey().asOne())) {
-                RecipeEntry pinned = new RecipeEntry(
-                        entry.getItemStack().getKey(),
-                        entry.getRecipe(),
-                        entry.getItemStack().getValue(),
-                        entry.getMissingDevice(),
-                        true);
-                pinnedEntries.add(pinned);
-            }
-        }
-
-        // 仅显示置顶物品，而不再多余显示在原位置。
-        // Iterator<RecipeEntry> iterator = entries.iterator();
-        // while (iterator.hasNext()) {
-        //     RecipeEntry entry = iterator.next();
-        //     if (pinnedSet.contains(entry.getItemStack().getKey().asOne())) {
-        //         RecipeEntry pinned = new RecipeEntry(entry.getItemStack().getKey(), entry.getRecipe(), true);
-        //         pinnedEntries.add(pinned);
-        //         iterator.remove();
-        //     }
-        // }
-        entries.addAll(0, pinnedEntries);
-    }
-
-    private void filterRecipeEntries(ArrayList<RecipeEntry> entries, Player player, String filter) {
-        if (filter.isEmpty()) return;
-        if (SlimeAEPlugin.getJustEnoughGuideIntegration().isLoaded()) {
-            boolean isPinyinSearch = JustEnoughGuide.getConfigManager().isPinyinSearch();
-            // F1: 使用缓存的搜索结果
-            List<SlimefunItem> slimefunItemsList = getCachedFilterItems(player, filter, isPinyinSearch);
-            // F4: List→HashSet 优化 contains 查找为 O(1)
-            Set<SlimefunItem> slimefunItemSet = new HashSet<>(slimefunItemsList);
-            entries.removeIf(entry -> doFilterWithJEG(entry.getItemStack(), slimefunItemSet, filter));
-        } else {
-            entries.removeIf(entry -> doFilterNoJEG(entry.getItemStack(), filter));
-        }
-    }
-
-    private ArrayList<RecipeEntry> createRecipeEntries(
-            Set<CraftingRecipe> recipes, Set<CraftingRecipe> recipesWithoutDevice, ItemHashMap<Long> storage) {
-        ArrayList<RecipeEntry> entries = new ArrayList<>();
-        for (CraftingRecipe recipe : recipes) {
-            ItemStack output = recipe.getOutput()[0];
-            Long stock = storage.get(output);
-            entries.add(new RecipeEntry(output, recipe, stock != null ? stock : 0L, null));
-        }
-        // 缺少装配室的配方：产物按钮仍展示，但附带警示 lore 并禁止下单。
-        // 若同一产物已有可下单配方，则不重复添加一条"缺设备"按钮。
-        Set<ItemKey> craftableOutputs = new HashSet<>();
-        for (CraftingRecipe recipe : recipes) {
-            craftableOutputs.add(new ItemKey(recipe.getOutput()[0]));
-        }
-        for (CraftingRecipe recipe : recipesWithoutDevice) {
-            ItemStack output = recipe.getOutput()[0];
-            if (craftableOutputs.contains(new ItemKey(output))) continue;
-            Long stock = storage.get(output);
-            entries.add(new RecipeEntry(
-                    output,
-                    recipe,
-                    stock != null ? stock : 0L,
-                    recipe.getCraftType().getRequiredDeviceName()));
-        }
-        return entries;
-    }
-
-    /**
-     * 一个用映射配方和 DisplayItem 的类
-     */
-    private static class RecipeEntry {
-        private final AbstractMap.SimpleEntry<ItemStack, Long> itemStack;
-        private final CraftingRecipe recipe;
-        /** 缺少的设备名称；非 null 表示该配方无法下单，仅作展示。 */
-        private final String missingDevice;
-        private boolean isPinned = false;
-
-        private RecipeEntry(ItemStack itemStack, CraftingRecipe recipe, long stock, String missingDevice) {
-            this.itemStack = new AbstractMap.SimpleEntry<>(itemStack, stock);
-            this.recipe = recipe;
-            this.missingDevice = missingDevice;
-        }
-
-        private RecipeEntry(ItemStack itemStack, CraftingRecipe recipe, long stock, boolean isPinned) {
-            this(itemStack, recipe, stock, null, isPinned);
-        }
-
-        private RecipeEntry(ItemStack itemStack, CraftingRecipe recipe, long stock, String missingDevice, boolean isPinned) {
-            this.itemStack = new AbstractMap.SimpleEntry<>(itemStack, stock);
-            this.recipe = recipe;
-            this.missingDevice = missingDevice;
-            this.isPinned = isPinned;
-        }
-
-        public AbstractMap.SimpleEntry<ItemStack, Long> getItemStack() {
-            return itemStack;
-        }
-
-        public CraftingRecipe getRecipe() {
-            return recipe;
-        }
-
-        @Nullable public String getMissingDevice() {
-            return missingDevice;
-        }
-
-        public boolean isPinned() {
-            return isPinned;
-        }
-    }
-
-    @Override
-    public boolean fastInsert() {
-        return super.fastInsert();
     }
 }

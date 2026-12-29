@@ -221,6 +221,7 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
             world.getPopulators().removeIf(x -> x instanceof SlimefunBlockPopulator);
         }
 
+        me.ddggdd135.slimeae.core.slimefun.terminals.METerminal.clearAllSortedItemsCache();
         if (networkTicker != null) {
             networkTicker.setPaused(true);
             networkTicker.halt();

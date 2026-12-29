@@ -37,13 +37,27 @@ final class TerminalViews {
     private TerminalSnapshot capture;
     private CompletableFuture<TerminalQuery.Result> future;
     private Page page;
+    /** 视图重建期间用于占位的上一页，仅参与显示，不参与点击校验。 */
+    private Page stale;
 
-    private TerminalViews(Location location, METerminal terminal, NetworkInfo network, BlockMenu menu, boolean creative) {
+    private TerminalViews(
+            Location location, METerminal terminal, NetworkInfo network, BlockMenu menu, boolean creative, Page stale) {
         this.location = location;
         this.terminal = terminal;
         this.network = network;
         this.menu = menu;
         this.creative = creative;
+        this.stale = stale;
+    }
+
+    /** 同一终端、菜单、网络下可继续显示的旧页面；视图身份已失效时不能复用。 */
+    private static Page reusablePage(
+            TerminalViews old, METerminal terminal, BlockMenu menu, NetworkInfo network, boolean creative) {
+        if (old == null || old.terminal != terminal || old.menu != menu || old.network != network
+                || old.creative != creative) {
+            return null;
+        }
+        return old.page != null ? old.page : old.stale;
     }
 
     static Page request(METerminal terminal, BlockMenu menu, NetworkInfo network, PageKey key, Player viewer,
@@ -53,11 +67,14 @@ final class TerminalViews {
         boolean creative = storage instanceof CreativeItemMap;
         if (view == null || view.terminal != terminal || view.menu != menu || view.network != network
                 || view.creative != creative || !key.sameView(view.requested)) {
+            // 保留旧页面占位，后台重建完成前不清空展示槽，避免打开或切换视图时物品闪一下。
+            Page fallback = reusablePage(view, terminal, menu, network, creative);
+            if (QUEUE.size() >= MAX_PENDING) return fallback;
             VIEWS.remove(location);
-            terminal.clearQuerySlots(menu);
-            if (QUEUE.size() >= MAX_PENDING) return null;
-            view = new TerminalViews(location, terminal, network, menu, creative);
+            view = new TerminalViews(location, terminal, network, menu, creative, fallback);
             VIEWS.put(location, view);
+        } else if (view.page != null) {
+            view.stale = null;
         }
         // 自动化网络可能每帧改变数量。完成当前排序后立即追赶最新版本，显示数量始终从当前页实时核对。
         if (view.capture == null && (view.page == null || !key.equals(view.page.key))
@@ -69,7 +86,7 @@ final class TerminalViews {
                 pump = Bukkit.getScheduler().runTaskTimer(SlimeAEPlugin.getInstance(), TerminalViews::tick, 1L, 1L);
             }
         }
-        return view.page;
+        return view.page != null ? view.page : view.stale;
     }
 
     static boolean canClick(BlockMenu menu, NetworkInfo network) {
@@ -145,6 +162,7 @@ final class TerminalViews {
             return;
         }
         page = new Page(requested, capture.templates, result);
+        stale = null;
         capture = null;
         future = null;
         // 统一入口重新验证网络身份、供电、配方版本、当前玩家/置顶、搜索及排序，再渲染最新页码。

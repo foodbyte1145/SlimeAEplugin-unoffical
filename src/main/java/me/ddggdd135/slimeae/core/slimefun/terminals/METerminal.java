@@ -78,7 +78,8 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
     private static final Map<Location, Integer> sortButtonState = BoundedCache.create(4096);
 
     // === F8: 每个槽位的上一次显示状态缓存（子类 MEAllInOneTerminal 复用同一套 diff 机制） ===
-    static final Map<Location, DisplaySlotCache> displaySlotCacheMap = new ConcurrentHashMap<>();
+    // 关闭菜单时保留缓存以便再次打开即时显示，因此使用有界 LRU 防止位置累积泄漏。
+    static final Map<Location, DisplaySlotCache> displaySlotCacheMap = BoundedCache.create(4096);
 
     private static final Map<ItemStack, java.text.CollationKey> sortKeyCache = BoundedCache.create(20_000);
 
@@ -456,7 +457,8 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
     @OverridingMethodsMustInvokeSuper
     public void newInstance(@Nonnull BlockMenu menu, @Nonnull Block block) {
         menu.addMenuCloseHandler(player -> {
-            clearSortedItemsCache(block.getLocation());
+            // 保留已发布的视图和展示槽缓存：再次打开时先显示旧页（数量按实时库存核对），
+            // 后台同时追赶最新数据，避免异步重建造成的“闪一下”。
             pageLabelCache.remove(block.getLocation());
         });
         menu.addMenuOpeningHandler(player -> {
@@ -467,7 +469,6 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
                 info.setNeedsStorageUpdate(true);
                 info.setNeedsRecipeUpdate(true);
             }
-            clearSortedItemsCache(block.getLocation());
         });
 
         menu.replaceExistingItem(getPageNext(), MenuItems.PAGE_NEXT_STACK);
@@ -797,7 +798,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         return 17;
     }
 
-    private static final Map<Location, String> lastFilterDisplayMap = new ConcurrentHashMap<>();
+    private static final Map<Location, String> lastFilterDisplayMap = BoundedCache.create(4096);
 
     protected void updateFilterButton(BlockMenu blockMenu, String filter) {
         Location loc = blockMenu.getLocation();

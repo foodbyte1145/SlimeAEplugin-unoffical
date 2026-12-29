@@ -1,17 +1,15 @@
 package me.ddggdd135.slimeae.api.database.v3;
 
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import javax.annotation.Nonnull;
 
 public class DirtyTracker {
-    private final AtomicReference<ConcurrentHashMap<UUID, ConcurrentHashMap<Long, DirtyEntry>>> dirtyMapRef =
-            new AtomicReference<>(new ConcurrentHashMap<>());
+    // 这两个批次的读写与切换都持有 flushLock。摘取后的批次只读，可在锁外编码。
+    private Map<UUID, Map<Long, DirtyEntry>> dirtyMap = new HashMap<>();
+    private Map<UUID, Map<Long, DirtyEntry>> pendingFlush;
     private final AtomicLong fallbackSequence = new AtomicLong();
-    private volatile Map<UUID, Map<Long, DirtyEntry>> pendingFlush = null;
     private final ReentrantLock flushLock = new ReentrantLock();
 
     public record DirtyEntry(char op, long newAmount, long timestamp, long sequence) {}
@@ -22,12 +20,9 @@ public class DirtyTracker {
 
     public void record(@Nonnull UUID cellUUID, long tplId, long newAmount, char op, long sequence) {
         DirtyEntry entry = new DirtyEntry(op, newAmount, System.currentTimeMillis(), sequence);
-        // 与 drainPhase1/drainCell 的 map 切换/移除共用 flushLock，避免记录落入已被取走但尚未拷贝的旧 map
         flushLock.lock();
         try {
-            dirtyMapRef
-                    .get()
-                    .computeIfAbsent(cellUUID, k -> new ConcurrentHashMap<>())
+            dirtyMap.computeIfAbsent(cellUUID, k -> new HashMap<>())
                     .merge(tplId, entry, DirtyTracker::newerEntry);
         } finally {
             flushLock.unlock();
@@ -35,32 +30,29 @@ public class DirtyTracker {
     }
 
     public void recordDeleteCell(@Nonnull UUID cellUUID) {
-        ConcurrentHashMap<Long, DirtyEntry> cellMap = new ConcurrentHashMap<>();
+        Map<Long, DirtyEntry> cellMap = new HashMap<>();
         cellMap.put(-1L, new DirtyEntry('D', 0, System.currentTimeMillis(), fallbackSequence.incrementAndGet()));
         flushLock.lock();
         try {
-            dirtyMapRef.get().put(cellUUID, cellMap);
+            dirtyMap.put(cellUUID, cellMap);
         } finally {
             flushLock.unlock();
         }
     }
 
     public List<JournalRow> drainPhase1() {
+        Map<UUID, Map<Long, DirtyEntry>> snapshot;
         flushLock.lock();
         try {
             if (pendingFlush != null) throw new IllegalStateException("Journal flush already in progress");
-            ConcurrentHashMap<UUID, ConcurrentHashMap<Long, DirtyEntry>> dirtyMap =
-                    dirtyMapRef.getAndSet(new ConcurrentHashMap<>());
             if (dirtyMap.isEmpty()) return Collections.emptyList();
-            Map<UUID, Map<Long, DirtyEntry>> snapshot = new HashMap<>();
-            for (var entry : dirtyMap.entrySet()) {
-                snapshot.put(entry.getKey(), new HashMap<>(entry.getValue()));
-            }
+            snapshot = dirtyMap;
+            dirtyMap = new HashMap<>();
             pendingFlush = snapshot;
-            return toJournalRows(snapshot);
         } finally {
             flushLock.unlock();
         }
+        return toJournalRows(snapshot);
     }
 
     public void commitFlush() {
@@ -78,12 +70,12 @@ public class DirtyTracker {
             if (pendingFlush == null) return;
             for (var cellEntry : pendingFlush.entrySet()) {
                 UUID cellUUID = cellEntry.getKey();
-                ConcurrentHashMap<Long, DirtyEntry> cellMap =
-                        dirtyMapRef.get().computeIfAbsent(cellUUID, k -> new ConcurrentHashMap<>());
+                Map<Long, DirtyEntry> cellMap = dirtyMap.computeIfAbsent(cellUUID, k -> new HashMap<>());
                 // 写入期间的新清盘已取代整个旧快照。没有新清盘时保留清盘后的新值。
                 if (cellMap.containsKey(-1L)) continue;
                 for (var itemEntry : cellEntry.getValue().entrySet()) {
-                    cellMap.merge(itemEntry.getKey(), itemEntry.getValue(), DirtyTracker::newerEntry);
+                    // 同批序号与时间戳完全相同时，保留摘取之后写入的当前值。
+                    cellMap.merge(itemEntry.getKey(), itemEntry.getValue(), (current, old) -> newerEntry(old, current));
                 }
             }
             pendingFlush = null;
@@ -92,22 +84,46 @@ public class DirtyTracker {
         }
     }
 
-    public boolean hasPendingChanges(UUID cellUUID) {
-        var inFlight = pendingFlush;
-        return dirtyMapRef.get().containsKey(cellUUID) || (inFlight != null && inFlight.containsKey(cellUUID));
-    }
-
-    public List<JournalRow> drainCell(UUID cellUUID) {
+    /** 返回本次冷读需要覆盖到持久化视图上的绝对数量。摘取中的旧批次先于当前批次。 */
+    Map<Long, DirtyEntry> pendingSnapshot(UUID uuid) {
         flushLock.lock();
         try {
-            if (pendingFlush != null) throw new IllegalStateException("Journal flush already in progress");
-            ConcurrentHashMap<Long, DirtyEntry> cellMap = dirtyMapRef.get().remove(cellUUID);
-            if (cellMap == null) return Collections.emptyList();
-            pendingFlush = Map.of(cellUUID, new HashMap<>(cellMap));
-            return toJournalRows(pendingFlush);
+            var current = dirtyMap.get(uuid);
+            var writing = pendingFlush == null ? null : pendingFlush.get(uuid);
+            if (current == null && writing == null) return Map.of();
+            Map<Long, DirtyEntry> result = new HashMap<>();
+            if (writing != null && (current == null || !current.containsKey(-1L))) result.putAll(writing);
+            if (current != null) result.putAll(current);
+            return result;
         } finally {
             flushLock.unlock();
         }
+    }
+
+    public boolean hasPendingChanges(UUID cellUUID) {
+        // 与摘取原子化，防止换表和发布 pendingFlush 之间误判为可淘汰。
+        flushLock.lock();
+        try {
+            return dirtyMap.containsKey(cellUUID)
+                    || (pendingFlush != null && pendingFlush.containsKey(cellUUID));
+        } finally {
+            flushLock.unlock();
+        }
+    }
+
+    public List<JournalRow> drainCell(UUID cellUUID) {
+        Map<UUID, Map<Long, DirtyEntry>> snapshot;
+        flushLock.lock();
+        try {
+            if (pendingFlush != null) throw new IllegalStateException("Journal flush already in progress");
+            Map<Long, DirtyEntry> cellMap = dirtyMap.remove(cellUUID);
+            if (cellMap == null) return Collections.emptyList();
+            snapshot = Map.of(cellUUID, cellMap);
+            pendingFlush = snapshot;
+        } finally {
+            flushLock.unlock();
+        }
+        return toJournalRows(snapshot);
     }
 
     private static DirtyEntry newerEntry(DirtyEntry a, DirtyEntry b) {

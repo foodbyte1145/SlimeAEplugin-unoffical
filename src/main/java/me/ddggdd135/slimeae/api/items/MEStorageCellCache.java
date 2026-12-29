@@ -393,7 +393,8 @@ public class MEStorageCellCache implements IStorage {
         if (activeCells.contains(uuid)) return true;
         var db = SlimeAEPlugin.getV3DatabaseManager();
         if (db == null) return false;
-        if (db.getDirtyTracker() != null && db.getDirtyTracker().hasPendingChanges(uuid)) return true;
+        var storageController = db.getStorageController();
+        if (storageController != null && storageController.hasPendingChanges(uuid)) return true;
         var filterController = db.getFilterController();
         return filterController != null && filterController.hasPendingChanges(uuid);
     }

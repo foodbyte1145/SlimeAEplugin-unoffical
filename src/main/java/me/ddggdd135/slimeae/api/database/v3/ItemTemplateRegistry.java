@@ -305,7 +305,8 @@ public class ItemTemplateRegistry {
                 }
             }
         } catch (SQLException e) {
-            logger.log(Level.WARNING, "Load template error: " + e.getMessage(), e);
+            // null 会进入缺失模板负缓存。暂时性连接失败必须让冷加载退避重试。
+            throw new IllegalStateException("Failed to load item template " + tplId, e);
         }
         return null;
     }

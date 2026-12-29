@@ -150,8 +150,10 @@ public class V3DatabaseManager {
 
     /** 立即落盘 journal 并应用 checkpoint，供管理命令清理后即时生效。 */
     public void forceCheckpoint() {
-        storageController.flushPendingDirty();
-        journalWriter.flush();
+        boolean queuesFlushed = storageController.flushPendingDirty() & filterController.flush();
+        if (journalWriter.flushAndReport() < 0 || !queuesFlushed) {
+            throw new IllegalStateException("Failed to flush all cell changes before checkpoint");
+        }
         checkpointTask.doCheckpoint();
     }
 
@@ -204,15 +206,18 @@ public class V3DatabaseManager {
             checkpointExecutor.shutdownNow();
             try {
                 checkpointExecutor.awaitTermination(5, TimeUnit.SECONDS);
-            } catch (InterruptedException ignored) {
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                logger.log(Level.WARNING, "Interrupted while shutting down checkpoint executor", e);
             }
         }
-        storageController.flushPendingDirty();
-        filterController.flush();
-        journalWriter.flush();
-        checkpointTask.doCheckpoint();
+        // 控制器关闭时还会排空重试队列，最后的 journal 必须在此之后写入。
         storageController.shutdown();
         filterController.shutdown();
+        if (journalWriter.flushAndReport() < 0) {
+            logger.severe("Failed to flush remaining cell changes during shutdown");
+        }
+        checkpointTask.doCheckpoint();
         reskinController.shutdown();
         switchOwnerRegistry.shutdown();
         connMgr.shutdown();

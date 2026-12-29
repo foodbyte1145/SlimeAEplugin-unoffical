@@ -23,7 +23,8 @@ public class MEStorageCellStorageData {
     private volatile ItemHashMap<Long> storages;
     private volatile long stored;
     private volatile long size;
-    private final AtomicLong dirtySequence = new AtomicLong();
+    // 强制失效并重载同一 UUID 后，新实例的写入也必须晚于上一实例尚未落盘的记录。
+    private static final AtomicLong DIRTY_SEQUENCE = new AtomicLong();
 
     public MEStorageCellStorageData() {}
 
@@ -84,7 +85,7 @@ public class MEStorageCellStorageData {
     }
 
     public long nextDirtySequence() {
-        return dirtySequence.incrementAndGet();
+        return DIRTY_SEQUENCE.incrementAndGet();
     }
 
     @Nullable public static MEStorageCellStorageData getMEStorageCellStorageData(@Nonnull UUID uuid) {

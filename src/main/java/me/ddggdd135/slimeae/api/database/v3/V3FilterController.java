@@ -8,7 +8,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
@@ -31,6 +30,9 @@ public class V3FilterController {
     private final java.util.concurrent.ScheduledExecutorService saveExecutor;
     private final Map<UUID, FilterSnapshot> pendingSaves = new ConcurrentHashMap<>();
     private final AtomicBoolean saveScheduled = new AtomicBoolean(false);
+
+    // 删除和保存共用同一有序队列，允许后来的新设置替代尚未开始的删除。
+    private static final FilterSnapshot DELETE = new FilterSnapshot(List.of(), false, false);
 
     /** 入队时固定不可变快照，避免后台读取被主线程继续修改的对象。 */
     private record FilterSnapshot(List<ItemKey> filters, boolean reversed, boolean fuzzy) {
@@ -78,6 +80,14 @@ public class V3FilterController {
     }
 
     @Nonnull private MEStorageCellFilterData loadDataByUuid(@Nonnull UUID uuid, @Nonnull MEStorageCellFilterData filterData) {
+        FilterSnapshot pending = pendingSaves.get(uuid);
+        if (pending != null) {
+            filterData.getFilters().addAll(pending.filters());
+            filterData.setReversed(pending.reversed());
+            filterData.setFuzzy(pending.fuzzy());
+            filterData.updateItemTypes();
+            return filterData;
+        }
         String cellUuid = uuid.toString();
 
         String sql = "SELECT filter_json FROM ae_v3_cell_meta WHERE cell_uuid = ?";
@@ -121,6 +131,7 @@ public class V3FilterController {
                 else saveExecutor.schedule(this::drainSaves, delayMillis, TimeUnit.MILLISECONDS);
             } catch (RejectedExecutionException e) {
                 saveScheduled.set(false);
+                logger.log(Level.WARNING, "Failed to schedule filter persistence", e);
             }
         }
     }
@@ -129,12 +140,22 @@ public class V3FilterController {
         boolean failed = false;
         try {
             for (Map.Entry<UUID, FilterSnapshot> entry : pendingSaves.entrySet()) {
-                if (pendingSaves.remove(entry.getKey(), entry.getValue())) {
-                    if (!saveMeta(entry.getKey(), entry.getValue())) {
-                        // 写库失败：保留待写快照，退避后重试，避免无限原地循环。
-                        pendingSaves.putIfAbsent(entry.getKey(), entry.getValue());
-                        failed = true;
-                    }
+                UUID uuid = entry.getKey();
+                FilterSnapshot snapshot = entry.getValue();
+                boolean saved;
+                try {
+                    saved = snapshot == DELETE ? deleteMeta(uuid.toString()) : saveMeta(uuid, snapshot);
+                } catch (RuntimeException e) {
+                    // 单个过滤器序列化失败也需要退避，并继续处理其他元件。
+                    logger.log(Level.WARNING, "Failed to persist filter for " + uuid, e);
+                    failed = true;
+                    continue;
+                }
+                if (saved) {
+                    // 完成之前保留在途快照；值相同的新设置和删除也必须按不同请求处理。
+                    pendingSaves.computeIfPresent(uuid, (key, latest) -> latest == snapshot ? null : latest);
+                } else {
+                    failed = true;
                 }
             }
         } finally {
@@ -151,13 +172,14 @@ public class V3FilterController {
             future.get(15, TimeUnit.SECONDS);
             return pendingSaves.isEmpty();
         } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             logger.log(Level.WARNING, "Failed to flush pending filter saves: " + e.getMessage(), e);
             return false;
         }
     }
 
     public void shutdown() {
-        flush();
+        if (!flush()) logger.severe("There are unsaved cell filters at shutdown");
         saveExecutor.shutdownNow();
     }
 
@@ -166,9 +188,8 @@ public class V3FilterController {
     }
 
     public void delete(@Nonnull UUID uuid) {
-        // 丢弃排队中的旧过滤器保存，避免删盘后又被异步写回。
-        pendingSaves.remove(uuid);
-        deleteMeta(uuid.toString());
+        pendingSaves.put(uuid, DELETE);
+        scheduleSave();
     }
 
     private boolean saveMeta(@Nonnull UUID cellUuid, @Nonnull FilterSnapshot snapshot) {
@@ -206,13 +227,15 @@ public class V3FilterController {
         }
     }
 
-    private void deleteMeta(String cellUuid) {
+    private boolean deleteMeta(String cellUuid) {
         try (Connection conn = connMgr.getWriteConnection();
                 PreparedStatement ps = conn.prepareStatement("DELETE FROM ae_v3_cell_meta WHERE cell_uuid = ?")) {
             ps.setString(1, cellUuid);
             ps.executeUpdate();
+            return true;
         } catch (SQLException e) {
             logger.log(Level.WARNING, "Delete filter meta error: " + e.getMessage(), e);
+            return false;
         }
     }
 

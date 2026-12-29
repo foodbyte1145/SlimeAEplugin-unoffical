@@ -2,8 +2,9 @@ package me.ddggdd135.slimeae.utils;
 
 import com.github.houbb.pinyin.constant.enums.PinyinStyleEnum;
 import com.github.houbb.pinyin.util.PinyinHelper;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Map;
 import javax.annotation.Nonnull;
+import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
 
 /**
  * 拼音转换结果全局缓存
@@ -11,8 +12,8 @@ import javax.annotation.Nonnull;
  * 在 Minecraft 场景下，物品名称是有限集合，缓存命中率接近 100%。
  */
 public final class PinyinCache {
-    private static final ConcurrentHashMap<String, String> pinyinFullCache = new ConcurrentHashMap<>(512);
-    private static final ConcurrentHashMap<String, String> pinyinFirstLetterCache = new ConcurrentHashMap<>(512);
+    private static final Map<String, String> pinyinFullCache = BoundedCache.create(100_000);
+    private static final Map<String, String> pinyinFirstLetterCache = BoundedCache.create(100_000);
 
     private PinyinCache() {}
 

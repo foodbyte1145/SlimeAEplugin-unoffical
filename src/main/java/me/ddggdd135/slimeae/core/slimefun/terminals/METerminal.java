@@ -1,6 +1,7 @@
 package me.ddggdd135.slimeae.core.slimefun.terminals;
 
 import com.balugaq.jeg.api.groups.SearchGroup;
+import com.balugaq.jeg.implementation.JustEnoughGuide;
 import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
@@ -64,11 +65,10 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
     public static final String SORT_KEY = "sort";
     public static final String FILTER_KEY = "filter";
 
-    // === F1: 搜索结果缓存 ===
-    private static final Map<String, List<SlimefunItem>> searchCache = new ConcurrentHashMap<>();
-    private static final Map<String, Long> searchCacheTime = new ConcurrentHashMap<>();
-    private static final long SEARCH_CACHE_TTL = 5000; // 5秒缓存生存期
-    private static final int SEARCH_CACHE_MAX_SIZE = 50; // 最多缓存50个不同的filter
+    // === 搜索结果缓存：按拼音开关与关键词全局共享，避免同词重复全量查询 JEG ===
+    private static final Map<String, Set<String>> GUIDE_MATCHES = BoundedCache.create(512);
+    private static final Map<String, Long> GUIDE_MATCHES_TIME = BoundedCache.create(512);
+    private static final long GUIDE_MATCHES_TTL = 60_000L;
 
     /** 翻页按钮页码标签缓存，避免同一页面每 tick 重复克隆 ItemMeta。 */
     private static final Map<Location, String> pageLabelCache = BoundedCache.create(4096);
@@ -76,6 +76,9 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
     private static final Map<Integer, ItemStack> sortButtonCache = new ConcurrentHashMap<>();
     /** 排序按钮显示状态缓存，避免排序方式未变化时每 tick 替换菜单项。 */
     private static final Map<Location, Integer> sortButtonState = BoundedCache.create(4096);
+    /** 打开菜单时触发整网存储/配方重扫的节流时间戳，避免搜索输入后重开叠加整网刷新。 */
+    private static final Map<Location, Long> lastOpenRefresh = BoundedCache.create(4096);
+    private static final long OPEN_REFRESH_INTERVAL = 10_000L;
 
     // === F8: 每个槽位的上一次显示状态缓存（子类 MEAllInOneTerminal 复用同一套 diff 机制） ===
     // 关闭菜单时保留缓存以便再次打开即时显示，因此使用有界 LRU 防止位置累积泄漏。
@@ -466,8 +469,13 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
             if (info != null) {
                 info.getStorage().invalidateStorageCache();
                 info.getStorage().clearTakeAndPushCache();
-                info.setNeedsStorageUpdate(true);
-                info.setNeedsRecipeUpdate(true);
+                long now = System.currentTimeMillis();
+                Long last = lastOpenRefresh.get(block.getLocation());
+                if (last == null || now - last >= OPEN_REFRESH_INTERVAL) {
+                    lastOpenRefresh.put(block.getLocation(), now);
+                    info.setNeedsStorageUpdate(true);
+                    info.setNeedsRecipeUpdate(true);
+                }
             }
         });
 
@@ -645,38 +653,41 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
     }
 
     /**
-     * F1: 获取缓存的搜索结果。
-     * 以 filter 字符串为 key，缓存 filterItems() 返回的 List<SlimefunItem>。
-     * 当过滤器未变化时（TTL 内），直接复用缓存。
+     * 解析 JEG 命中的 Slimefun 物品 ID 集合。SearchGroup 构造函数内已执行 filterItems，
+     * 直接读取 slimefunItemList，避免旧实现再调用一次 filterItems 造成重复全量过滤与相关度排序。
+     * 终端只用它筛选本地库存，不展示 JEG 菜单，因此结果可按关键词跨玩家共享。
      */
-    protected List<SlimefunItem> getCachedFilterItems(Player player, String filter, boolean isPinyinSearch) {
+    @javax.annotation.Nullable
+    public static Set<String> resolveGuideMatches(Player player, String filter) {
+        if (filter.isEmpty() || !SlimeAEPlugin.getJustEnoughGuideIntegration().isLoaded()) return null;
+        boolean pinyin = JustEnoughGuide.getConfigManager().isPinyinSearch();
+        String cacheKey = pinyin + "|" + filter;
         long now = System.currentTimeMillis();
-        String cacheKey = player.getUniqueId() + "|" + isPinyinSearch + "|" + filter;
-        Long cachedTime = searchCacheTime.get(cacheKey);
-        if (cachedTime != null && (now - cachedTime) < SEARCH_CACHE_TTL) {
-            List<SlimefunItem> cached = searchCache.get(cacheKey);
-            if (cached != null) return cached;
+        Long cachedTime = GUIDE_MATCHES_TIME.get(cacheKey);
+        if (cachedTime != null && now - cachedTime < GUIDE_MATCHES_TTL) {
+            return GUIDE_MATCHES.get(cacheKey);
         }
 
-        SearchGroup group = new SearchGroup(null, player, filter, isPinyinSearch);
-        List<SlimefunItem> result = group.filterItems(player, filter, isPinyinSearch);
-
-        // 缓存大小限制，防止内存泄漏
-        if (searchCache.size() >= SEARCH_CACHE_MAX_SIZE) {
-            clearSearchCache();
-        }
-
-        searchCache.put(cacheKey, result);
-        searchCacheTime.put(cacheKey, now);
+        SearchGroup group = new SearchGroup(null, player, filter, pinyin);
+        Set<String> ids = new HashSet<>(group.slimefunItemList.size());
+        for (SlimefunItem item : group.slimefunItemList) ids.add(item.getId());
+        Set<String> result = Set.copyOf(ids);
+        GUIDE_MATCHES.put(cacheKey, result);
+        GUIDE_MATCHES_TIME.put(cacheKey, now);
         return result;
+    }
+
+    /** 兼容旧子类的搜索入口：只执行一次 JEG 过滤。 */
+    protected List<SlimefunItem> getCachedFilterItems(Player player, String filter, boolean isPinyinSearch) {
+        return new SearchGroup(null, player, filter, isPinyinSearch).slimefunItemList;
     }
 
     /**
      * 清空搜索缓存
      */
     public static void clearSearchCache() {
-        searchCache.clear();
-        searchCacheTime.clear();
+        GUIDE_MATCHES.clear();
+        GUIDE_MATCHES_TIME.clear();
     }
 
     /** 子类终端可注册自己的额外缓存清理器。 */
@@ -692,6 +703,7 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         displaySlotCacheMap.remove(loc);
         lastFilterDisplayMap.remove(loc);
         sortButtonState.remove(loc);
+        lastOpenRefresh.remove(loc);
         for (java.util.function.Consumer<Location> hook : CACHE_CLEAR_HOOKS) hook.accept(loc);
     }
 

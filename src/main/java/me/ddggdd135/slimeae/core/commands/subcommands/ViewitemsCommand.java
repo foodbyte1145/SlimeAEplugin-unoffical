@@ -2,8 +2,6 @@ package me.ddggdd135.slimeae.core.commands.subcommands;
 
 import static me.ddggdd135.slimeae.core.slimefun.terminals.METerminal.*;
 
-import com.balugaq.jeg.api.groups.SearchGroup;
-import com.balugaq.jeg.implementation.JustEnoughGuide;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.utils.ChatUtils;
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
@@ -24,6 +22,7 @@ import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
 import me.ddggdd135.slimeae.core.items.MenuItems;
 import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
 import me.ddggdd135.slimeae.core.slimefun.terminals.METerminal;
+import me.ddggdd135.slimeae.core.slimefun.terminals.TerminalSearchIndex;
 import me.ddggdd135.slimeae.core.slimefun.terminals.TerminalTransfer;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ChestMenu;
@@ -247,28 +246,26 @@ public class ViewitemsCommand extends SubCommand {
         ViewState state = state(data.getUuid());
         String filter = state.filter.toLowerCase(Locale.ROOT);
 
-        List<Map.Entry<ItemStack, Long>> items = new ArrayList<>(storage.entrySet());
-        if (!filter.isEmpty()) {
-            if (!SlimeAEPlugin.getJustEnoughGuideIntegration().isLoaded())
-                items.removeIf(x -> {
-                    String itemType = x.getKey().getType().toString().toLowerCase(Locale.ROOT);
-                    if (itemType.startsWith(filter)) {
-                        return false;
-                    }
-                    String name = ColorService.stripColor(
-                            ItemUtils.getItemName(x.getKey()).toLowerCase(Locale.ROOT));
-
-                    return !name.contains(filter);
-                });
-            else {
-                boolean isPinyinSearch = JustEnoughGuide.getConfigManager().isPinyinSearch();
-                SearchGroup group = new SearchGroup(null, viewer, filter, isPinyinSearch);
-                List<SlimefunItem> slimefunItems = group.filterItems(viewer, filter, isPinyinSearch);
-                items.removeIf(x -> {
-                    SlimefunItem slimefunItem = SlimefunItem.getByItem(x.getKey());
-                    if (slimefunItem == null) return true;
-                    return !slimefunItems.contains(slimefunItem);
-                });
+        List<Map.Entry<ItemStack, Long>> items;
+        if (filter.isEmpty()) {
+            items = new ArrayList<>(storage.entrySet());
+        } else {
+            // 与终端搜索共享字符倒排索引和 JEG 命中缓存，避免每 3 tick 全量扫描元件与重复查询 JEG。
+            TerminalSearchIndex index = TerminalSearchIndex.instance();
+            if (!index.covers(storage)) {
+                for (ItemKey key : storage.sourceKeySet()) index.ensureIndexed(key, key.getItemStack());
+            }
+            Set<String> guideMatches = METerminal.resolveGuideMatches(viewer, filter);
+            items = new ArrayList<>();
+            for (ItemKey key : index.candidates(filter, guideMatches)) {
+                Long amount = storage.getKey(key);
+                if (amount == null || amount <= 0) continue;
+                ItemStack stack = key.getItemStack();
+                if (guideMatches != null) {
+                    SlimefunItem slimefunItem = SlimefunItem.getByItem(stack);
+                    if (slimefunItem == null || !guideMatches.contains(slimefunItem.getId())) continue;
+                }
+                items.add(Map.entry(stack, amount));
             }
         }
 

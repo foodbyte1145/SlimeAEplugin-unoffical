@@ -1,8 +1,7 @@
 package me.ddggdd135.slimeae.core.slimefun.terminals;
 
-import com.balugaq.jeg.implementation.JustEnoughGuide;
-import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import java.util.*;
+import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
 import me.ddggdd135.slimeae.api.items.CreativeItemMap;
@@ -13,8 +12,6 @@ import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
 import me.ddggdd135.slimeae.core.slimefun.terminals.TerminalQuery.*;
 import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.utils.ItemUtils;
-import net.guizhanss.minecraft.guizhanlib.gugu.minecraft.helpers.inventory.ItemStackHelper;
-import org.bukkit.ChatColor;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
@@ -23,44 +20,53 @@ final class TerminalSnapshot {
     record Template(ItemKey key, ItemStack stack, CraftingRecipe recipe) {}
 
     private static final Map<ItemKey, String> NAMES = BoundedCache.create(100_000);
-    private static final Map<ItemKey, String> DISPLAY_NAMES = BoundedCache.create(100_000);
 
     static void clear() {
         NAMES.clear();
-        DISPLAY_NAMES.clear();
+        TerminalSearchIndex.instance().clear();
     }
 
     private final Mode mode;
     private final int sort;
     private final String filter;
-    private final Set<String> guideMatches;
+    @Nullable private final Set<String> guideMatches;
+    private final TerminalSearchIndex searchIndex;
     private final ItemHashMap<Long> storage;
     private final Iterator<CraftingRecipe> recipes;
     private final Iterator<CraftingRecipe> missing;
-    private final Iterator<Map.Entry<ItemKey, Long>> stock;
+    private final Iterator<ItemKey> stock;
+    private final boolean fullScan;
     private final Map<ItemKey, Identity> identities = new HashMap<>();
     private final List<Input> inputs = new ArrayList<>();
     final List<Template> templates = new ArrayList<>();
 
-    TerminalSnapshot(METerminal terminal, NetworkInfo info, METerminal.PageKey key, Player viewer,
-                     ItemHashMap<Long> storage) {
+    TerminalSnapshot(
+            METerminal terminal,
+            NetworkInfo info,
+            METerminal.PageKey key,
+            Player viewer,
+            ItemHashMap<Long> storage,
+            @Nullable Set<String> guideMatches) {
         this.storage = storage;
+        this.searchIndex = TerminalSearchIndex.instance();
+        this.guideMatches = guideMatches;
         mode = terminal.queryMode();
         sort = storage instanceof CreativeItemMap && mode != Mode.PLANNING ? 2 : key.sort();
         filter = key.filter();
-        if (!filter.isEmpty() && SlimeAEPlugin.getJustEnoughGuideIntegration().isLoaded()) {
-            // JEG 查询依赖玩家和 Slimefun 注册表，后台仅比较已解析的 ID。
-            guideMatches = new HashSet<>();
-            boolean pinyin = JustEnoughGuide.getConfigManager().isPinyinSearch();
-            for (SlimefunItem item : terminal.getCachedFilterItems(viewer, filter, pinyin)) {
-                guideMatches.add(item.getId());
-            }
-        } else {
-            guideMatches = null;
-        }
         recipes = mode == Mode.STORAGE ? Collections.emptyIterator() : info.getRecipes().iterator();
         missing = mode == Mode.STORAGE ? Collections.emptyIterator() : info.getRecipesWithoutDevice().iterator();
-        stock = mode == Mode.PLANNING ? Collections.emptyIterator() : storage.keyEntrySet().iterator();
+
+        // 索引已覆盖当前全部 ItemKey 时直接走字符倒排候选集，采集量随命中数而非库存总量缩放；
+        // 否则单遍扫描全库补齐索引并完成预筛（仅首次或出现新物品时）。
+        boolean searchable = !filter.isEmpty() && mode != Mode.PLANNING && !(storage instanceof CreativeItemMap);
+        if (searchable && searchIndex.covers(storage)) {
+            stock = searchIndex.candidates(filter, guideMatches).iterator();
+            fullScan = false;
+        } else {
+            stock = mode == Mode.PLANNING ? Collections.emptyIterator() : storage.sourceKeySet().iterator();
+            fullScan = searchable;
+        }
+
         for (ItemStack pin : key.viewer().pinned()) {
             ItemKey item = new ItemKey(pin);
             int index = inputs.size();
@@ -77,12 +83,16 @@ final class TerminalSnapshot {
         } else if (missing.hasNext()) {
             addRecipe(missing.next(), Kind.MISSING);
         } else if (stock.hasNext()) {
-            var entry = stock.next();
-            ItemKey key = entry.getKey();
-            // 库存键本身唯一，仅需与置顶和配方对齐，无需再复制整张物品表。
+            ItemKey key = stock.next();
+            if (fullScan) {
+                TerminalSearchIndex.SearchText text = searchIndex.ensureIndexed(key, key.getItemStack());
+                if (!TerminalSearchIndex.isCandidate(text, filter, guideMatches)) return true;
+            }
+            Long amount = storage.getKey(key);
+            if (amount == null || amount <= 0) return true;
             Identity id = identities.get(key);
             if (id == null) id = new Identity(-1 - inputs.size(), key.hashCode());
-            add(key, key.getItemStack(), null, id, Kind.STOCK, entry.getValue(), null);
+            add(key, key.getItemStack(), null, id, Kind.STOCK, amount, null);
         } else {
             return false;
         }
@@ -103,6 +113,10 @@ final class TerminalSnapshot {
         for (ItemStack output : outputs) {
             if (output == null || output.getType().isAir()) continue;
             ItemKey key = new ItemKey(output);
+            if (!filter.isEmpty()) {
+                TerminalSearchIndex.SearchText text = searchIndex.ensureIndexed(key, output);
+                if (!TerminalSearchIndex.isCandidate(text, filter, guideMatches)) continue;
+            }
             boolean planning = mode == Mode.PLANNING;
             add(key, planning ? output : key.getItemStack(), recipe, identity(key), kind,
                     planning ? storage.getOrDefault(key, 0L) : 0L, device);
@@ -116,21 +130,8 @@ final class TerminalSnapshot {
         templates.add(new Template(key, stack, recipe));
         String name = sort == 1 || sort == 2 ? null
                 : NAMES.computeIfAbsent(key, k -> ColorService.stripColor(ItemUtils.getItemName(stack)));
-        String type = null;
-        String display = null;
-        String sfId = null;
-        if (!filter.isEmpty()) {
-            if (guideMatches == null) {
-                type = stack.getType().toString().toLowerCase(Locale.ROOT);
-            } else {
-                sfId = SlimefunItem.getOptionalByItem(stack).map(SlimefunItem::getId).orElse(null);
-            }
-            if (guideMatches == null || (sfId == null && stack.getType().isItem())) {
-                display = DISPLAY_NAMES.computeIfAbsent(key, k ->
-                        ChatColor.stripColor(ItemStackHelper.getDisplayName(stack)).toLowerCase(Locale.ROOT));
-            }
-        }
-        Text text = new Text(stack.getType().ordinal(), type, name, display, sfId);
-        inputs.add(new Input(index, id, kind, amount, text, device));
+        TerminalSearchIndex.SearchText text = searchIndex.ensureIndexed(key, stack);
+        inputs.add(new Input(index, id, kind, amount,
+                new Text(stack.getType().ordinal(), text.material(), name, text.display(), text.sfId()), device));
     }
 }

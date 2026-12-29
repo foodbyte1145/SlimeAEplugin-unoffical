@@ -4,6 +4,7 @@ import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.logging.Level;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
@@ -80,7 +81,8 @@ final class TerminalViews {
         if (view.capture == null && (view.page == null || !key.equals(view.page.key))
                 && QUEUE.size() < MAX_PENDING) {
             view.requested = key;
-            view.capture = new TerminalSnapshot(terminal, network, key, viewer, storage);
+            Set<String> guideMatches = key.filter().isEmpty() ? null : terminal.resolveGuideMatches(viewer, key.filter());
+            view.capture = new TerminalSnapshot(terminal, network, key, viewer, storage, guideMatches);
             QUEUE.addLast(view);
             if (pump == null) {
                 pump = Bukkit.getScheduler().runTaskTimer(SlimeAEPlugin.getInstance(), TerminalViews::tick, 1L, 1L);

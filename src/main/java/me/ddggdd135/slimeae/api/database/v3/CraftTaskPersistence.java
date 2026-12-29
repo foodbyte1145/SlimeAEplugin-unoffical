@@ -3,18 +3,21 @@ package me.ddggdd135.slimeae.api.database.v3;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.*;
-import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
@@ -28,6 +31,7 @@ import me.ddggdd135.slimeae.api.autocraft.*;
 import me.ddggdd135.slimeae.api.items.ItemStorage;
 import me.ddggdd135.slimeae.api.items.StorageCollection;
 import me.ddggdd135.slimeae.core.NetworkInfo;
+import me.ddggdd135.slimeae.libs.gugulib.GuguLibSupport;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import org.bukkit.Location;
 
@@ -37,7 +41,16 @@ public class CraftTaskPersistence {
     private static final byte[] PENDING_REFUND_MARKER = new byte[] {'R', 'E', 'F', 'U', 'N', 'D'};
     private final ConnectionManager connMgr;
     private final boolean mysql;
-    private final ExecutorService writeExecutor;
+    private final ScheduledExecutorService writeExecutor;
+    // 从接收入队起到写入确认止持有快照。关机超时时也能找回排队中及正在写入的任务。
+    private final Map<UUID, Suspension> outstanding = new ConcurrentHashMap<>();
+    // 只由单写线程访问。恢复不会越过同一控制器尚未提交的记录。
+    private final Map<UUID, Suspension> failed = new LinkedHashMap<>();
+    private final Set<UUID> recovering = new HashSet<>();
+    private final Set<UUID> quarantined = new HashSet<>();
+    private final Path recoveryRoot;
+    private volatile CraftTaskRecovery recovery;
+    private boolean recoveryUnavailable;
     private final ExecutorService readExecutor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "SlimeAE-CraftTaskRestore");
         t.setDaemon(true);
@@ -46,40 +59,51 @@ public class CraftTaskPersistence {
     private final AtomicLong persistenceVersion = new AtomicLong();
 
     public CraftTaskPersistence(V3DatabaseManager dbManager) {
-        this(dbManager.getConnectionManager());
+        this(dbManager.getConnectionManager(), SlimeAEPlugin.getInstance().getDataFolder().toPath()
+                .resolve("pending-crafts").resolve(GuguLibSupport.getServerUUID().toString()));
     }
 
     public CraftTaskPersistence(ConnectionManager connMgr) {
+        this(connMgr, null);
+    }
+
+    CraftTaskPersistence(ConnectionManager connMgr, @Nullable Path recoveryRoot) {
+        this.recoveryRoot = recoveryRoot;
         this.connMgr = connMgr;
         this.mysql = connMgr.isMysql();
-        this.writeExecutor = Executors.newSingleThreadExecutor(r -> {
+        this.writeExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "SlimeAE-CraftTaskSave");
             t.setDaemon(true);
             return t;
         });
-    }
-
-    private boolean submitWrite(Callable<Boolean> write) {
-        // 主线程最长等待 5 秒，低于 Paper 10 秒 watchdog；超时返回 false 由调用方保留内存任务。
-        try {
-            return writeExecutor.submit(write).get(5, TimeUnit.SECONDS);
-        } catch (RejectedExecutionException e) {
-            logger.log(Level.WARNING, "Craft task writer already stopped", e);
-            return false;
-        } catch (Exception e) {
-            logger.log(Level.WARNING, "Craft task persistence write failed", e);
-            return false;
-        }
+        writeExecutor.scheduleWithFixedDelay(() -> retryFailed(null), 10, 10, TimeUnit.SECONDS);
     }
 
     public void shutdown() {
         readExecutor.shutdownNow();
+        if (writeExecutor.isShutdown()) return;
+        writeExecutor.execute(() -> retryFailed(null));
         writeExecutor.shutdown();
         try {
-            writeExecutor.awaitTermination(10, TimeUnit.SECONDS);
+            if (!writeExecutor.awaitTermination(10, TimeUnit.SECONDS)) {
+                logger.severe("Timed out draining craft task writes");
+            }
             readExecutor.awaitTermination(5, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            logger.log(Level.WARNING, "Interrupted while draining craft task writes", e);
+        } finally {
+            // 仅在停服且写库失败或超时时做应急保存。此时不再有恢复/退款，迟到写入按版本去重。
+            for (Suspension item : List.copyOf(outstanding.values())) {
+                try {
+                    if (recovery == null) throw new IOException("No recovery directory available");
+                    recovery.store(item);
+                    logger.warning("Saved unconfirmed craft task " + item.snapshot().taskId()
+                            + " for recovery in " + recovery.directory());
+                } catch (IOException | RuntimeException e) {
+                    logger.log(Level.SEVERE, "Cannot preserve unconfirmed craft task " + item.snapshot().taskId(), e);
+                }
+            }
         }
     }
 
@@ -204,18 +228,21 @@ public class CraftTaskPersistence {
             if (rs.next()) {
                 persistenceVersion.set(Math.max(0L, rs.getLong(1)));
             }
+            if (recoveryRoot != null) writeExecutor.execute(this::recoverSuspensions);
         } catch (SQLException e) {
-            logger.log(Level.WARNING, "Failed to initialize craft task state version", e);
+            recoveryUnavailable = recoveryRoot != null;
+            logger.log(Level.SEVERE, "Failed to initialize craft task state version or recovery directory", e);
         }
     }
 
+    // INSERT 和 UPDATE 复用 bindTask，task_id 在两条语句中均为第 20 个参数。
     private static final String TASK_COLUMNS =
-            "(task_id, controller_world, controller_x, controller_y, controller_z, "
+            "(controller_world, controller_x, controller_y, controller_z, "
                     + "recipe_data, task_count, steps_data, deps_data, completed_idx, "
                     + "storage_data, global_fail, cancel_fail, is_cancelling, is_suspended, "
-                    + "created_at, suspended_at, player_uuid, submitted_at, state_version)";
+                    + "created_at, suspended_at, player_uuid, submitted_at, state_version, task_id)";
 
-    private record TaskSnapshot(
+    record TaskSnapshot(
             UUID taskId,
             ControllerKey controller,
             byte[] recipeData,
@@ -260,9 +287,10 @@ public class CraftTaskPersistence {
             if (task.getTaskState() != TaskState.RUNNING) return;
             try {
                 TaskSnapshot snap = TaskSnapshot.capture(task);
+                long version = persistenceVersion.incrementAndGet();
                 writeExecutor.execute(() -> {
                     try {
-                        writeTask(snap, false, persistenceVersion.incrementAndGet());
+                        writeTask(snap, false, version);
                     } catch (Exception e) {
                         logger.log(Level.WARNING, "Failed to save craft task " + snap.taskId(), e);
                     }
@@ -273,18 +301,82 @@ public class CraftTaskPersistence {
         }
     }
 
-    /** 挂起必须得到数据库确认；失败时返回 false，调用方保留内存任务。 */
+    /** true 表示快照已交给写队列。提交后由队列保留并重试，调用者不可再退款或修改任务。 */
     public boolean saveSuspended(AutoCraftingTask task) {
-        // 调用方（suspend）已持有 task 监视器：快照必须在调用线程捕获，
-        // 否则后台写线程执行 TaskSnapshot.capture 的 synchronized(task) 会与主线程 future.get() 死锁。
-        TaskSnapshot snap;
+        // 调用线程持有 task 监视器，写线程只接收序列化后的数据，不再访问任务或 Bukkit。
         try {
-            snap = TaskSnapshot.capture(task);
+            return enqueueSuspension(TaskSnapshot.capture(task));
         } catch (Exception e) {
             logger.log(Level.WARNING, "Failed to capture suspended craft task " + task.getTaskId(), e);
             return false;
         }
-        return submitWrite(() -> writeTask(snap, true, persistenceVersion.incrementAndGet()));
+    }
+
+    record Suspension(TaskSnapshot snapshot, long version) {}
+
+    boolean enqueueSuspension(TaskSnapshot snap) {
+        Suspension entry = new Suspension(snap, persistenceVersion.incrementAndGet());
+        outstanding.put(snap.taskId(), entry);
+        try {
+            writeExecutor.execute(() -> persistSuspension(entry));
+            return true;
+        } catch (RejectedExecutionException e) {
+            outstanding.remove(snap.taskId(), entry);
+            logger.log(Level.WARNING, "Craft task writer already stopped", e);
+            return false;
+        }
+    }
+
+    private void recoverSuspensions() {
+        try {
+            try (Connection conn = connMgr.getReadConnection()) {
+                recovery = CraftTaskRecovery.forDatabase(recoveryRoot, conn);
+            }
+            recovery.load(entry -> {
+                UUID id = entry.snapshot().taskId();
+                persistenceVersion.accumulateAndGet(entry.version(), Math::max);
+                recovering.add(id);
+                outstanding.putIfAbsent(id, entry);
+                persistSuspension(entry);
+            }, (id, error) -> {
+                quarantined.add(id);
+                logger.log(Level.SEVERE, "Quarantined unreadable craft recovery file for " + id, error);
+            });
+        } catch (IOException | SQLException | RuntimeException e) {
+            // 无法枚举应急目录时不能让网络误用数据库中的旧行。
+            recoveryUnavailable = true;
+            logger.log(Level.SEVERE, "Cannot read pending craft tasks under " + recoveryRoot, e);
+        }
+    }
+
+    private void retryFailed(@Nullable ControllerKey controller) {
+        for (Suspension entry : List.copyOf(failed.values())) {
+            if (controller == null || controller.equals(entry.snapshot().controller())) persistSuspension(entry);
+        }
+    }
+
+    private void persistSuspension(Suspension entry) {
+        UUID id = entry.snapshot().taskId();
+        try {
+            if (writeTask(entry.snapshot(), true, entry.version())) {
+                // 必须先移除应急文件，再开放恢复。否则已取走材料的任务可能在下次启动时被重新插入。
+                confirmSuspension(entry);
+                return;
+            }
+        } catch (IOException | RuntimeException e) {
+            logger.log(Level.SEVERE, "Failed to commit suspended craft task " + id, e);
+        }
+        failed.put(id, entry);
+    }
+
+    private void confirmSuspension(Suspension entry) throws IOException {
+        UUID id = entry.snapshot().taskId();
+        if (recovering.contains(id)) {
+            recovery.remove(id);
+            recovering.remove(id);
+        }
+        failed.remove(id);
+        outstanding.remove(id, entry);
     }
 
     private boolean writeTask(TaskSnapshot snap, boolean suspended, long version) {
@@ -301,14 +393,21 @@ public class CraftTaskPersistence {
             int updated;
             try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
                 bindTask(ps, snap, suspended, now, version);
-                ps.setString(20, snap.taskId().toString());
                 ps.setLong(21, version);
                 updated = ps.executeUpdate();
             }
             if (updated > 0) return true;
             try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
                 bindTask(ps, snap, suspended, now, version);
-                return ps.executeUpdate() > 0;
+                if (ps.executeUpdate() > 0) return true;
+            }
+            // 连接在提交后中断，或重放停服超时留下的快照时，数据库可能已有同一版本或更新版本。
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT state_version FROM ae_v3_craft_tasks WHERE task_id = ?")) {
+                ps.setString(1, snap.taskId().toString());
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() && rs.getLong(1) >= version;
+                }
             }
         } catch (SQLException e) {
             logger.log(Level.SEVERE, "Failed to save craft task " + snap.taskId(), e);
@@ -338,6 +437,7 @@ public class CraftTaskPersistence {
         ps.setString(17, snap.playerUuid());
         ps.setLong(18, snap.submittedAt());
         ps.setLong(19, version);
+        ps.setString(20, snap.taskId().toString());
     }
 
     /** 网络销毁后仍有放不回网络的余量时，持久化为待领取记录，重启后自动回填。 */
@@ -345,37 +445,12 @@ public class CraftTaskPersistence {
         if (remainder.isEmpty()) return;
         ControllerKey key = ControllerKey.of(controller);
         byte[] storageData = CraftTaskSerializer.serializeStorage(new ItemStorage(new ItemHashMap<>(remainder)));
-        writeExecutor.execute(() -> {
-            long version = persistenceVersion.incrementAndGet();
-            String insertSql = (mysql ? "INSERT IGNORE INTO " : "INSERT OR IGNORE INTO ")
-                    + "ae_v3_craft_tasks " + TASK_COLUMNS + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
-            try (Connection conn = connMgr.getWriteConnection();
-                    PreparedStatement ps = conn.prepareStatement(insertSql)) {
-                ps.setString(1, UUID.randomUUID().toString());
-                ps.setString(2, key.world());
-                ps.setInt(3, key.x());
-                ps.setInt(4, key.y());
-                ps.setInt(5, key.z());
-                ps.setBytes(6, PENDING_REFUND_MARKER);
-                ps.setLong(7, 0);
-                ps.setBytes(8, new byte[0]);
-                ps.setBytes(9, new byte[0]);
-                ps.setString(10, "");
-                ps.setBytes(11, storageData);
-                ps.setInt(12, 0);
-                ps.setInt(13, 0);
-                ps.setInt(14, 0);
-                ps.setInt(15, 1);
-                ps.setLong(16, System.currentTimeMillis());
-                ps.setLong(17, System.currentTimeMillis());
-                ps.setString(18, null);
-                ps.setLong(19, 0);
-                ps.setLong(20, version);
-                ps.executeUpdate();
-            } catch (SQLException e) {
-                logger.log(Level.SEVERE, "Failed to save pending craft refund at " + key, e);
-            }
-        });
+        // 退款和普通挂起共享重试、关机保护和恢复屏障。同一次重试必须复用同一个 UUID。
+        TaskSnapshot refund = new TaskSnapshot(UUID.randomUUID(), key, PENDING_REFUND_MARKER, 0,
+                new byte[0], new byte[0], "", storageData, 0, 0, 0, System.currentTimeMillis(), null, 0);
+        if (!enqueueSuspension(refund)) {
+            throw new RejectedExecutionException("Cannot queue pending craft refund at " + key);
+        }
     }
 
     public void saveAllSync(Collection<AutoCraftingTask> tasks) {
@@ -396,6 +471,16 @@ public class CraftTaskPersistence {
 
     private void enqueueDelete(UUID taskId, @Nullable Long version) {
         writeExecutor.execute(() -> {
+            // 取消同一条失败写入的后续重试，旧版本的条件删除不能取消新的挂起。
+            Suspension previous = failed.get(taskId);
+            if (previous != null && (version == null || previous.version() == version)) {
+                try {
+                    confirmSuspension(previous);
+                } catch (IOException e) {
+                    logger.log(Level.SEVERE, "Failed to clear pending craft file for " + taskId, e);
+                    return;
+                }
+            }
             String sql = "DELETE FROM ae_v3_craft_tasks WHERE task_id = ?"
                     + (version == null ? "" : " AND is_suspended = 1 AND state_version = ?");
             try (Connection conn = connMgr.getWriteConnection();
@@ -485,8 +570,16 @@ public class CraftTaskPersistence {
 
     CompletableFuture<Deque<TaskRecord>> readSuspended(ControllerKey ctrl) {
         // 在写队列中插入屏障，确保先前挂起/退款/删除已提交。慢查询本身不占用写线程。
-        return CompletableFuture.supplyAsync(() -> ctrl, writeExecutor)
-                .thenApplyAsync(this::loadSuspended, readExecutor);
+        return CompletableFuture.supplyAsync(() -> {
+            if (recoveryUnavailable) throw new IllegalStateException("Pending craft recovery unavailable");
+            retryFailed(ctrl);
+            for (Suspension entry : failed.values()) {
+                if (ctrl.equals(entry.snapshot().controller())) {
+                    throw new IllegalStateException("Uncommitted craft task " + entry.snapshot().taskId());
+                }
+            }
+            return ctrl;
+        }, writeExecutor).thenApplyAsync(this::loadSuspended, readExecutor);
     }
 
     private Deque<TaskRecord> loadSuspended(ControllerKey ctrl) {
@@ -503,6 +596,7 @@ public class CraftTaskPersistence {
                     TaskRecord rec = new TaskRecord();
                     try {
                         rec.taskId = UUID.fromString(rs.getString("task_id"));
+                        if (quarantined.contains(rec.taskId)) continue;
                         String playerUuid = rs.getString("player_uuid");
                         rec.playerUuid = playerUuid != null && !playerUuid.isEmpty() ? UUID.fromString(playerUuid) : null;
                     } catch (IllegalArgumentException e) {

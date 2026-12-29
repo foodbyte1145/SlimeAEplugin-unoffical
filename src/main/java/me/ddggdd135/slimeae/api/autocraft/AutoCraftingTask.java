@@ -489,14 +489,14 @@ public class AutoCraftingTask implements IDisposable {
                 submittedAt);
     }
 
-    /** @return true 表示已落盘挂起并释放内存任务；false 表示写库失败，任务仍保持运行。 */
+    /** @return true 表示已挂起并移交快照，false 表示快照未入队，调用方仍负责任务及原料。 */
     public synchronized boolean suspend() {
         if (taskState != TaskState.RUNNING && taskState != TaskState.CANCELLING) return true;
 
-        // 先结算在制进度，再等待挂起记录落盘确认；写库失败时保持任务运行，避免内存与存档双丢失。
+        // 先结算在制进度，提交期间持锁排除备份。写入失败由队列重试，避免晚到的写入和退款并存。
         settleInProgress();
-        if (SlimeAEPlugin.getCraftTaskPersistence() != null
-                && !SlimeAEPlugin.getCraftTaskPersistence().saveSuspended(this)) {
+        if (SlimeAEPlugin.getCraftTaskPersistence() == null
+                || !SlimeAEPlugin.getCraftTaskPersistence().saveSuspended(this)) {
             SlimeAEPlugin.getInstance()
                     .getLogger()
                     .warning("Suspend persistence failed for craft task " + taskId + "; keeping it running");
@@ -508,7 +508,7 @@ public class AutoCraftingTask implements IDisposable {
     }
 
     /**
-     * 已通过 suspend() 写入挂起记录后，仅释放内存对象与菜单，
+     * 已通过 suspend() 移交快照后，仅释放内存对象与菜单，
      * 不删除挂起记录、也不把挂起记录里保存的 task storage 再次退回网络（否则形成复制）。
      */
     public synchronized void discardSuspended() {
@@ -666,7 +666,7 @@ public class AutoCraftingTask implements IDisposable {
      * 取消、挂起、失败重建等非正常结束路径不会调用此方法。
      */
     public synchronized void complete() {
-        if (taskState == TaskState.DISPOSED) return;
+        if (taskState == TaskState.DISPOSED || taskState == TaskState.SUSPENDED) return;
         if (!completionNotified) {
             completionNotified = true;
             try {
@@ -868,6 +868,7 @@ public class AutoCraftingTask implements IDisposable {
 
     /** 只在整轮完成后统计阻塞次数，预算耗尽不能触发失败重试。 */
     public synchronized boolean moveNextUntil(int maxDevices, long deadline) {
+        if (taskState == TaskState.DISPOSED || taskState == TaskState.SUSPENDED) return true;
         if (isCancelling) {
             pass = null;
             handleCancellation();
@@ -1350,6 +1351,7 @@ public class AutoCraftingTask implements IDisposable {
         if (cancelButton) {
             menu.replaceExistingItem(maxSize, MenuItems.CANCEL);
             menu.addMenuClickHandler(maxSize, (player, i1, itemStack, clickAction) -> {
+                if (taskState == TaskState.DISPOSED || taskState == TaskState.SUSPENDED) return false;
                 if (isCancelling) {
                     dispose();
                     player.sendMessage(ColorService.component("&a&l成功强制取消了合成任务"));
@@ -1368,6 +1370,7 @@ public class AutoCraftingTask implements IDisposable {
     }
 
     public boolean start() {
+        if (taskState == TaskState.DISPOSED || taskState == TaskState.SUSPENDED) return false;
         // NetworkInfo.equals 按坐标比较，原址重建后仍须核验是否是当前实例。
         if (!info.isCurrentNetwork()) return false;
 
@@ -1388,7 +1391,7 @@ public class AutoCraftingTask implements IDisposable {
 
     @Override
     public synchronized void dispose() {
-        if (taskState == TaskState.DISPOSED) return;
+        if (taskState == TaskState.DISPOSED || taskState == TaskState.SUSPENDED) return;
         taskState = TaskState.DISPOSED;
         pass = null;
 

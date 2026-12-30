@@ -24,13 +24,6 @@ SlimeAE 是一个 Slimefun 附属插件：新增完整的 ME 存储网络——�
 > 如果你遇到问题或者是有好的想法，可以在[反馈提交入口](https://github.com/foodbyte1145/SlimeAEplugin-unoffical/issues)提个issue
 > 当然如果你有能力，欢迎给本仓库提个pr。awa
 
-### 1.27 更新
-
-- 网络拓扑、设备和自动合成分帧处理。服务器平均 MSPT 达到 45 时缩短切片，繁忙时一轮网络任务可能跨多个服务器 tick。
-- 后台查询挂起任务并解析 JSON，主线程核对网络实例后恢复。清理记录时校验版本，防止误删后续挂起的任务。
-- 存储元件在读锁内获取总量和物品明细，显示时只选取排在前八的物品。
-- 构建与运行基线升至 Java 21。升级前请确认服务端运行环境。
-
 ### 新增功能、优化以及bug修复
 
 1. 大幅优化了机器性能。
@@ -51,6 +44,7 @@ SlimeAE 是一个 Slimefun 附属插件：新增完整的 ME 存储网络——�
 16. 修改了各种分子装配室的颜色，增加其辨识度。
 17. 新增配方预加载机制，提升性能。
 18. 解禁`me单元`，现在其功能与[网络单元](https://slimefun-addons-wiki.guizhanss.cn/networks/network-nodes/network-cell)类似。
+19. 新增耗电机制，各机器耗电均可在配置文件配置。机制**默认启用**！更新到1.35版本以上的服务器可以删除原配置文件重新生成即可使用耗电机制。
 
 ## 前置
 
@@ -61,9 +55,6 @@ SlimeAE 是一个 Slimefun 附属插件：新增完整的 ME 存储网络——�
 | [Slimefun4](https://resources.guizhanss.com/plugin/Slimefun4) | 必需 |
 | [鬼斩前置库 GuizhanLibPlugin](https://resources.guizhanss.com/plugin/GuizhanLibPlugin) | 必需 |
 | [网络扩展](https://resources.guizhanss.com/plugin/NetworksExpansion) | 可选 |
-
-> 原 GuguSlimefunLib 前置已内嵌进本插件（含 Item-NBT-API），不再需要单独安装；
-> `plugins/GuguSlimefunLib/server-uuid` 仍作为服务器身份文件沿用，以兼容既有存档与存储元件。
 
 ### 可联动扩展（可选）
 

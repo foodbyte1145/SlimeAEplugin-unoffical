@@ -216,10 +216,10 @@ public class SlimeAEItems {
     public static final SlimefunItemStack ENERGY_CELL = new SlimefunItemStack(
             "ME_ENERGY_CELL",
             new AdvancedCustomItemStack(
-                    Material.AMETHYST_BLOCK,
+                    VersionCompat.material("WAXED_OXIDIZED_COPPER_GRATE", "IRON_BLOCK"),
                     "&f能源元件 &7Ⅰ",
                     "",
-                    "&e接入 Slimefun 能源网为 AE 网络供能",
+                    "&7可以储存来自电网的电能供给AE网络使用",
                     "&b最大储电量: 1000",
                     "&7耗电系统已经完成，默认关闭",
                     "&7可以联系腐竹在配置文件中启用！",
@@ -227,42 +227,42 @@ public class SlimeAEItems {
     public static final SlimefunItemStack ENERGY_CELL_2 = new SlimefunItemStack(
             "ME_ENERGY_CELL_2",
             new AdvancedCustomItemStack(
-                    Material.AMETHYST_BLOCK,
+                    VersionCompat.material("WAXED_COPPER_GRATE", "GOLD_BLOCK"),
                     "&f能源元件 &7Ⅱ",
                     "",
-                    "&e接入 Slimefun 能源网为 AE 网络供能",
+                    "&7可以储存来自电网的电能供给AE网络使用",
                     "&b最大储电量: 10000"));
     public static final SlimefunItemStack ENERGY_CELL_3 = new SlimefunItemStack(
             "ME_ENERGY_CELL_3",
             new AdvancedCustomItemStack(
-                    Material.AMETHYST_BLOCK,
+                    VersionCompat.material("WAXED_OXIDIZED_CUT_COPPER"),
                     "&f能源元件 &7Ⅲ",
                     "",
-                    "&e接入 Slimefun 能源网为 AE 网络供能",
+                    "&7可以储存来自电网的电能供给AE网络使用",
                     "&b最大储电量: 100000"));
     public static final SlimefunItemStack ENERGY_CELL_4 = new SlimefunItemStack(
             "ME_ENERGY_CELL_4",
             new AdvancedCustomItemStack(
-                    Material.AMETHYST_BLOCK,
+                    VersionCompat.material("WAXED_CUT_COPPER"),
                     "&f能源元件 &7Ⅳ",
                     "",
-                    "&e接入 Slimefun 能源网为 AE 网络供能",
+                    "&7可以储存来自电网的电能供给AE网络使用",
                     "&b最大储电量: 1000000"));
     public static final SlimefunItemStack ENERGY_CELL_5 = new SlimefunItemStack(
             "ME_ENERGY_CELL_5",
             new AdvancedCustomItemStack(
-                    Material.AMETHYST_BLOCK,
+                    VersionCompat.material("WAXED_OXIDIZED_CHISELED_COPPER", "DIAMOND_BLOCK"),
                     "&f能源元件 &7Ⅴ",
                     "",
-                    "&e接入 Slimefun 能源网为 AE 网络供能",
+                    "&7可以储存来自电网的电能供给AE网络使用",
                     "&b最大储电量: 100000000"));
     public static final SlimefunItemStack ENERGY_CELL_6 = new SlimefunItemStack(
             "ME_ENERGY_CELL_6",
             new AdvancedCustomItemStack(
-                    Material.AMETHYST_BLOCK,
+                    VersionCompat.material("WAXED_CHISELED_COPPER","NETHERITE_BLOCK"),
                     "&f能源元件 &7Ⅵ",
                     "",
-                    "&e接入 Slimefun 能源网为 AE 网络供能",
+                    "&7可以储存来自电网的电能供给AE网络使用",
                     "&b最大储电量: 2147483647"));
     public static final SlimefunItemStack INSCRIBER = new SlimefunItemStack(
             "ME_INSCRIBER", new AdvancedCustomItemStack(Material.LODESTONE, "&f压印机", "", "<#3366ff>用<#337afd>于<#338ffa>生<#33a3f8>产<#33b8f5>板<#33ccf3>材"));
@@ -2506,7 +2506,7 @@ public class SlimeAEItems {
                 })
                 .register(plugin);
         new GenesisComputationUnit(
-                        SlimeAEItemGroups.MACHINE,
+                        SlimeAEItemGroups.ADVANCED_MACHINE,
                         GENESIS_COMPUTATION_UNIT,
                         RecipeType.NULL,
                         new ItemStack[] {

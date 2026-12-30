@@ -95,9 +95,9 @@ public final class PowerConfig {
         if (meta == null) return;
         List<String> lore = meta.getLore() == null ? new ArrayList<>() : new ArrayList<>(meta.getLore());
         if (ASSEMBLER_IDS.contains(stack.getItemId())) {
-            lore.add(ColorService.asLegacyString("&7每次合成耗电: &b" + per));
+            lore.add(ColorService.asLegacyString("⚡&7每次合成耗电: &b" + per + " &eJ"));
         } else {
-            lore.add(ColorService.asLegacyString("&b" + per + " &f/t"));
+            lore.add(ColorService.asLegacyString("⚡&b" + per + " &eJ&f/t"));
         }
         meta.setLore(lore);
         try {

@@ -3,10 +3,7 @@ package me.ddggdd135.slimeae.api.database.v3;
 import java.sql.*;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.logging.Logger;
-
 public class RepairTask {
-    private static final Logger logger = Logger.getLogger("SlimeAE-Repair");
     private final ConnectionManager connMgr;
     private final DDLProvider ddl;
     private final boolean dryRun;

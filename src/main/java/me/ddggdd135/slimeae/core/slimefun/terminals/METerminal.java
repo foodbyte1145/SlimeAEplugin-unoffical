@@ -33,17 +33,14 @@ import me.ddggdd135.slimeae.core.items.MenuItems;
 import me.ddggdd135.slimeae.core.items.SlimeAEItems;
 import me.ddggdd135.slimeae.core.managers.PinnedManager;
 import me.ddggdd135.slimeae.utils.ItemUtils;
-import me.ddggdd135.slimeae.utils.PinyinCache;
 import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ChestMenu;
 import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ClickAction;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenuPreset;
-import net.guizhanss.minecraft.guizhanlib.gugu.minecraft.helpers.inventory.ItemStackHelper;
 import org.bukkit.ChatColor;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
-import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.inventory.ItemFlag;
@@ -283,12 +280,6 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
             return;
         }
         StorageCacheUtils.setData(block.getLocation(), PAGE_KEY, String.valueOf(value));
-    }
-
-    public Comparator<Map.Entry<ItemStack, Long>> getSort(Block block) {
-        String value = StorageCacheUtils.getData(block.getLocation(), SORT_KEY);
-        if (value == null) return ALPHABETICAL_SORT;
-        return int2Sort(Integer.parseInt(value));
     }
 
     public void setSort(Block block, int value) {
@@ -615,43 +606,6 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         });
     }
 
-    public static String getSortKey(ItemStack item) {
-        return getSortCollationKey(item).getSourceString();
-    }
-
-    protected boolean doFilterNoJEG(Map.Entry<ItemStack, Long> x, String filter) {
-        String itemType = x.getKey().getType().toString().toLowerCase(Locale.ROOT);
-        if (itemType.startsWith(filter)) {
-            return false;
-        }
-        String displayName = ItemStackHelper.getDisplayName(x.getKey());
-        String cleanName = ChatColor.stripColor(displayName).toLowerCase(Locale.ROOT);
-
-        return !cleanName.contains(filter);
-    }
-
-    /**
-     * 使用 Set 参数的 JEG 过滤方法 (F4: HashSet 优化)
-     */
-    protected boolean doFilterWithJEG(Map.Entry<ItemStack, Long> x, Set<SlimefunItem> slimefunItems, String filter) {
-        ItemStack item = x.getKey();
-        if (item.getType().isItem() && SlimefunItem.getOptionalByItem(item).isEmpty()) {
-            String displayName = ItemStackHelper.getDisplayName(item);
-            String cleanName = ChatColor.stripColor(displayName).toLowerCase(Locale.ROOT);
-
-            // F2: 使用拼音缓存
-            String pyName = PinyinCache.toPinyinFull(cleanName);
-            String pyFirstLetter = PinyinCache.toPinyinFirstLetter(cleanName);
-            boolean matches = cleanName.contains(filter)
-                    || pyName.contains(filter.toLowerCase())
-                    || pyFirstLetter.contains(filter.toLowerCase());
-            return !matches;
-        }
-        Optional<SlimefunItem> sfItem = SlimefunItem.getOptionalByItem(item);
-        // F4: Set.contains() 是 O(1)
-        return sfItem.map(s -> !slimefunItems.contains(s)).orElse(true);
-    }
-
     /**
      * 解析 JEG 命中的 Slimefun 物品 ID 集合。SearchGroup 构造函数内已执行 filterItems，
      * 直接读取 slimefunItemList，避免旧实现再调用一次 filterItems 造成重复全量过滤与相关度排序。
@@ -675,11 +629,6 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         GUIDE_MATCHES.put(cacheKey, result);
         GUIDE_MATCHES_TIME.put(cacheKey, now);
         return result;
-    }
-
-    /** 兼容旧子类的搜索入口：只执行一次 JEG 过滤。 */
-    protected List<SlimefunItem> getCachedFilterItems(Player player, String filter, boolean isPinyinSearch) {
-        return new SearchGroup(null, player, filter, isPinyinSearch).slimefunItemList;
     }
 
     /**

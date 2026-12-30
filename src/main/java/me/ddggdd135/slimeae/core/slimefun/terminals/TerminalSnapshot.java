@@ -2,7 +2,6 @@ package me.ddggdd135.slimeae.core.slimefun.terminals;
 
 import java.util.*;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
 import me.ddggdd135.slimeae.api.items.CreativeItemMap;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;

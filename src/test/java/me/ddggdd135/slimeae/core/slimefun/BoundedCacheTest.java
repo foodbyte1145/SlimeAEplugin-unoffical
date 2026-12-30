@@ -32,11 +32,10 @@ class BoundedCacheTest {
         var cache = BoundedCache.<Integer, Integer>create(3, key -> key == 0 || key == 1);
         for (int i = 0; i < 100; i++) cache.put(i, i);
         assertEquals(java.util.Set.of(0, 1, 99), cache.keySet());
-    }
 
-    @Test void allExistingCellsProtectedStillAllowsNewCellToBeMounted() {
-        var cache = BoundedCache.<Integer, Integer>create(2, key -> key == 0 || key == 1);
-        for (int i = 0; i < 100; i++) cache.put(i, i);
-        assertEquals(java.util.Set.of(0, 1, 99), cache.keySet());
+        // 上限等于受保护条目数时，新挂载的冷条目仍应替换掉最老的冷条目
+        var tight = BoundedCache.<Integer, Integer>create(2, key -> key == 0 || key == 1);
+        for (int i = 0; i < 100; i++) tight.put(i, i);
+        assertEquals(java.util.Set.of(0, 1, 99), tight.keySet());
     }
 }

@@ -9,7 +9,6 @@ import me.ddggdd135.slimeae.api.exceptions.NoEnoughMaterialsException;
 import me.ddggdd135.slimeae.api.items.ItemRequest;
 import me.ddggdd135.slimeae.api.items.ItemStorage;
 import me.ddggdd135.slimeae.core.NetworkInfo;
-import org.bukkit.inventory.ItemStack;
 
 public class IterativeCraftCalculator {
     private static final long TIME_BUDGET_NS = 5_000_000L;

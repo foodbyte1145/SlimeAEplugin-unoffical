@@ -215,32 +215,6 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
         return amounts;
     }
 
-    @Nonnull
-    private Map<Integer, ItemStack> snapshotSlots(
-            @Nonnull BlockMenu blockMenu, @Nonnull ItemStack[] items, @Nonnull ItemTransportFlow flow) {
-        Map<Integer, ItemStack> snapshots = new HashMap<>();
-        for (ItemStack item : items) {
-            int[] slots = getTransportSlots(blockMenu, flow, item);
-            if (slots == null) continue;
-            for (int slot : slots) {
-                if (!snapshots.containsKey(slot)) {
-                    ItemStack current = blockMenu.getItemInSlot(slot);
-                    snapshots.put(slot, current == null ? null : current.clone());
-                }
-            }
-        }
-        return snapshots;
-    }
-
-    private void restoreSlots(@Nonnull BlockMenu blockMenu, @Nonnull Map<Integer, ItemStack> snapshots) {
-        for (Map.Entry<Integer, ItemStack> entry : snapshots.entrySet()) {
-            blockMenu.replaceExistingItem(
-                    entry.getKey(),
-                    entry.getValue() == null ? null : entry.getValue().clone());
-        }
-        blockMenu.markDirty();
-    }
-
     /**
      * 回滚已部分写入目标机器的输入。仅回收本次实际写入的数量，保留机器原有内容，
      * 避免旧实现用快照整体覆盖导致“已写入的输入凭空消失”。

@@ -9,7 +9,6 @@ import javax.annotation.Nonnull;
 import me.ddggdd135.slimeae.api.abstracts.BusTickContext;
 import me.ddggdd135.slimeae.api.abstracts.MEBus;
 import me.ddggdd135.slimeae.api.operations.ImportOperation;
-import me.ddggdd135.slimeae.core.NetworkInfo;
 import org.bukkit.block.Block;
 import org.bukkit.inventory.ItemStack;
 

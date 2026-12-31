@@ -1,11 +1,15 @@
 package me.ddggdd135.slimeae.api.database.v3;
 
+import com.google.gson.JsonArray;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import me.ddggdd135.slimeae.core.items.MenuItems;
 import me.ddggdd135.slimeae.libs.gugulib.GuguLibSupport;
 import me.ddggdd135.slimeae.utils.SerializeUtils;
 import org.bukkit.inventory.ItemStack;
@@ -90,18 +94,20 @@ public class MigrationV2ToV3 {
     public void migrate() {
         logger.info("Starting v2 -> v3 migration...");
         try {
-            backupV2Tables();
-            migrateStorageData();
-            migrateFilterData();
+            boolean hasFilters = backupV2Tables();
+            migrateStorageData(hasFilters ? readFilterData() : Map.of());
             migrateReskinData();
             renameV2Tables();
             logger.info("Migration v2 -> v3 completed successfully");
         } catch (Exception e) {
             logger.log(Level.SEVERE, "Migration failed: " + e.getMessage(), e);
+            // 调用方只有在迁移成功后才能标记 schema_version 并通知管理员。
+            throw new IllegalStateException("Migration failed: " + e.getMessage(), e);
         }
     }
 
-    private void backupV2Tables() {
+    /** 返回旧库是否包含过滤表，复用备份时的探测结果。 */
+    private boolean backupV2Tables() throws SQLException {
         logger.info("Creating backup of v2 tables...");
         try (Connection conn = connMgr.getWriteConnection();
                 var stmt = conn.createStatement()) {
@@ -110,7 +116,8 @@ public class MigrationV2ToV3 {
                 stmt.execute("CREATE TABLE ae_storagecell_data_v2_backup AS SELECT * FROM ae_storagecell_data");
                 logger.info("Backed up ae_storagecell_data -> ae_storagecell_data_v2_backup");
             }
-            if (tableExists("ae_storagecell_filter_data")) {
+            boolean hasFilters = tableExists("ae_storagecell_filter_data");
+            if (hasFilters) {
                 stmt.execute("DROP TABLE IF EXISTS ae_storagecell_filter_data_v2_backup");
                 stmt.execute(
                         "CREATE TABLE ae_storagecell_filter_data_v2_backup AS SELECT * FROM ae_storagecell_filter_data");
@@ -121,21 +128,18 @@ public class MigrationV2ToV3 {
                 stmt.execute("CREATE TABLE ae_reskin_data_v2_backup AS SELECT * FROM ae_reskin_data");
                 logger.info("Backed up ae_reskin_data -> ae_reskin_data_v2_backup");
             }
-        } catch (SQLException e) {
-            logger.log(Level.WARNING, "Backup of v2 tables failed: " + e.getMessage(), e);
+            return hasFilters;
         }
     }
 
-    private boolean tableExists(String tableName) {
+    private boolean tableExists(String tableName) throws SQLException {
         try (Connection conn = connMgr.getReadConnection();
                 var rs = conn.getMetaData().getTables(null, null, tableName, null)) {
             return rs.next();
-        } catch (SQLException e) {
-            return false;
         }
     }
 
-    private void renameV2Tables() {
+    private void renameV2Tables() throws SQLException {
         logger.info("Renaming original v2 tables...");
         try (Connection conn = connMgr.getWriteConnection();
                 var stmt = conn.createStatement()) {
@@ -152,12 +156,10 @@ public class MigrationV2ToV3 {
                 stmt.execute("DROP TABLE ae_reskin_data");
                 logger.info("Dropped original ae_reskin_data (backup preserved as ae_reskin_data_v2_backup)");
             }
-        } catch (SQLException e) {
-            logger.log(Level.WARNING, "Rename v2 tables failed: " + e.getMessage(), e);
         }
     }
 
-    private void migrateStorageData() throws SQLException {
+    private void migrateStorageData(Map<String, FilterInfo> filters) throws SQLException {
         String selectSql = "SELECT uuid, item_hash, item_base64, amount FROM ae_storagecell_data";
         String serverUuid = GuguLibSupport.getServerUUID().toString();
         long now = System.currentTimeMillis();
@@ -175,20 +177,24 @@ public class MigrationV2ToV3 {
             }
         }
 
-        java.util.Map<String, java.util.List<ItemRow>> cellMap = new java.util.LinkedHashMap<>();
-        int errorCount = 0;
-
+        Map<String, Map<Long, Long>> cellMap = new LinkedHashMap<>();
+        // 先解析全部正数库存。出错时保留原表，避免部分元件写入后 needsMigration 跳过重试。
         for (RawRow raw : rawRows) {
             try {
-                Object obj = SerializeUtils.string2Object(raw.base64);
-                if (!(obj instanceof ItemStack item) || item.getType().isAir()) continue;
+                Object obj = SerializeUtils.string2Object(raw.base64, cause -> {
+                    throw new IllegalStateException("Cannot decode v2 item", cause);
+                });
+                if (obj == null && raw.base64.startsWith("SLIMEFUN_")
+                        && raw.base64.equals("SLIMEFUN_" + MenuItems.EMPTY.getItemId())) continue;
+                if (!(obj instanceof ItemStack item)) throw new IllegalStateException("Unresolved v2 item");
+                if (item.getType().isAir()) continue;
                 long tplId = registry.getOrRegister(item);
-                cellMap.computeIfAbsent(raw.uuid, k -> new java.util.ArrayList<>())
-                        .add(new ItemRow(tplId, raw.amount));
-            } catch (Exception e) {
-                errorCount++;
-                logger.warning("Migration: failed to deserialize item in cell " + raw.uuid + ": " + e.getMessage());
+                // 单件归一化后，旧库中堆叠数不同的行可能指向同一个模板。直接 upsert 会丢失前一行。
+                cellMap.computeIfAbsent(raw.uuid, k -> new LinkedHashMap<>())
+                        .merge(tplId, raw.amount, Math::addExact);
+            } catch (RuntimeException | LinkageError e) {
                 logMigrationError(raw.uuid, raw.base64, e.getMessage());
+                throw new IllegalStateException("Cannot migrate item in cell " + raw.uuid, e);
             }
         }
 
@@ -200,14 +206,16 @@ public class MigrationV2ToV3 {
                     long totalStored = 0;
 
                     try (PreparedStatement ps = writeConn.prepareStatement(ddl.upsertCellItem())) {
-                        for (ItemRow row : entry.getValue()) {
+                        for (var row : entry.getValue().entrySet()) {
+                            long tplId = row.getKey();
+                            long amount = row.getValue();
                             ps.setString(1, cellUuid);
-                            ps.setLong(2, row.tplId);
-                            ps.setLong(3, row.amount);
-                            ps.setInt(4, CRC32Utils.computeCellItem(cellUuid, row.tplId, row.amount));
+                            ps.setLong(2, tplId);
+                            ps.setLong(3, amount);
+                            ps.setInt(4, CRC32Utils.computeCellItem(cellUuid, tplId, amount));
                             ps.setLong(5, now);
                             ps.addBatch();
-                            totalStored += row.amount;
+                            totalStored = Math.addExact(totalStored, amount);
                         }
                         ps.executeBatch();
                     }
@@ -224,20 +232,22 @@ public class MigrationV2ToV3 {
                         ps.executeUpdate();
                     }
                 }
+                // 库存和过滤条件一同提交，过滤器损坏时保留旧库并允许重试。
+                migrateFilterData(writeConn, filters);
                 writeConn.commit();
-            } catch (SQLException e) {
+            } catch (SQLException | RuntimeException e) {
                 writeConn.rollback();
                 throw e;
             }
         }
 
-        logger.info("Migrated " + cellMap.size() + " storage cells, " + errorCount + " items failed");
+        logger.info("Migrated " + cellMap.size() + " storage cells");
     }
 
-    private void migrateFilterData() throws SQLException {
+    private Map<String, FilterInfo> readFilterData() throws SQLException {
         String selectSql = "SELECT uuid, field_name, data FROM ae_storagecell_filter_data";
 
-        java.util.Map<String, FilterInfo> filterMap = new java.util.LinkedHashMap<>();
+        Map<String, FilterInfo> filterMap = new LinkedHashMap<>();
 
         try (Connection readConn = connMgr.getReadConnection();
                 var stmt = readConn.createStatement();
@@ -249,6 +259,9 @@ public class MigrationV2ToV3 {
 
                 FilterInfo fi = filterMap.computeIfAbsent(uuid, k -> new FilterInfo());
                 if ("filter".equals(fieldName)) {
+                    if (fieldData == null || fieldData.isBlank()) {
+                        throw new SQLException("Cannot migrate empty filter for cell " + uuid);
+                    }
                     fi.filters.add(fieldData);
                 } else if ("reversed".equals(fieldName)) {
                     fi.reversed = "true".equals(fieldData);
@@ -258,31 +271,33 @@ public class MigrationV2ToV3 {
             }
         }
 
-        try (Connection writeConn = connMgr.getWriteConnection()) {
-            long now = System.currentTimeMillis();
-            for (var entry : filterMap.entrySet()) {
-                String cellUuid = entry.getKey();
-                FilterInfo fi = entry.getValue();
-                String filterJson = buildFilterJson(fi);
+        return filterMap;
+    }
 
-                try (PreparedStatement ps = writeConn.prepareStatement(
-                        "UPDATE ae_v3_cell_meta SET filter_json = ?, updated_at = ? WHERE cell_uuid = ?")) {
-                    ps.setString(1, filterJson);
-                    ps.setLong(2, now);
-                    ps.setString(3, cellUuid);
-                    int updated = ps.executeUpdate();
-                    if (updated == 0) {
-                        try (PreparedStatement ins = writeConn.prepareStatement(ddl.upsertCellMeta())) {
-                            ins.setString(1, cellUuid);
-                            ins.setString(2, GuguLibSupport.getServerUUID().toString());
-                            ins.setLong(3, 0);
-                            ins.setLong(4, 0);
-                            ins.setString(5, filterJson);
-                            ins.setString(6, null);
-                            ins.setLong(7, now);
-                            ins.setLong(8, now);
-                            ins.executeUpdate();
-                        }
+    private void migrateFilterData(Connection writeConn, Map<String, FilterInfo> filterMap) throws SQLException {
+        long now = System.currentTimeMillis();
+        for (var entry : filterMap.entrySet()) {
+            String cellUuid = entry.getKey();
+            FilterInfo fi = entry.getValue();
+            String filterJson = V3FilterController.encodeFilterJson(fi.filters, fi.reversed, fi.fuzzy, connMgr.isMysql());
+
+            try (PreparedStatement ps = writeConn.prepareStatement(
+                    "UPDATE ae_v3_cell_meta SET filter_json = ?, updated_at = ? WHERE cell_uuid = ?")) {
+                ps.setString(1, filterJson);
+                ps.setLong(2, now);
+                ps.setString(3, cellUuid);
+                int updated = ps.executeUpdate();
+                if (updated == 0) {
+                    try (PreparedStatement ins = writeConn.prepareStatement(ddl.upsertCellMeta())) {
+                        ins.setString(1, cellUuid);
+                        ins.setString(2, GuguLibSupport.getServerUUID().toString());
+                        ins.setLong(3, 0);
+                        ins.setLong(4, 0);
+                        ins.setString(5, filterJson);
+                        ins.setString(6, null);
+                        ins.setLong(7, now);
+                        ins.setLong(8, now);
+                        ins.executeUpdate();
                     }
                 }
             }
@@ -337,21 +352,6 @@ public class MigrationV2ToV3 {
         logger.info("Migrated " + count + " reskin entries");
     }
 
-    private static String buildFilterJson(FilterInfo fi) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("{\"filters\":[");
-        for (int i = 0; i < fi.filters.size(); i++) {
-            if (i > 0) sb.append(',');
-            sb.append('"')
-                    .append(fi.filters.get(i).replace("\\", "\\\\").replace("\"", "\\\""))
-                    .append('"');
-        }
-        sb.append("],\"reversed\":").append(fi.reversed);
-        sb.append(",\"fuzzy\":").append(fi.fuzzy);
-        sb.append('}');
-        return sb.toString();
-    }
-
     private void logMigrationError(String cellUuid, String itemBase64, String errorMsg) {
         try (Connection conn = connMgr.getWriteConnection();
                 PreparedStatement ps = conn.prepareStatement(
@@ -366,12 +366,10 @@ public class MigrationV2ToV3 {
         }
     }
 
-    private record ItemRow(long tplId, long amount) {}
-
     private record RawRow(String uuid, String base64, long amount) {}
 
     private static class FilterInfo {
-        java.util.List<String> filters = new java.util.ArrayList<>();
+        final JsonArray filters = new JsonArray();
         boolean reversed = false;
         boolean fuzzy = false;
     }

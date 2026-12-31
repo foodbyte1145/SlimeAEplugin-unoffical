@@ -4,8 +4,11 @@ import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.Base64;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -27,12 +30,11 @@ public class SerializeUtils {
             String id = getId(itemStack);
             if (id != null) return id;
         }
-        var stream = new ByteArrayOutputStream();
-        try (var bs = new BukkitObjectOutputStream(stream)) {
-            bs.writeObject(object);
-            return Base64.getMimeEncoder().encodeToString(stream.toByteArray());
-        } catch (IOException e) {
-            e.printStackTrace();
+        // 兼容旧调用方的空串约定。V3 持久化直接调用下方严格版本。
+        try {
+            return object2StringFull(object);
+        } catch (UncheckedIOException e) {
+            logger.log(Level.WARNING, "物品序列化失败", e);
             return "";
         }
     }
@@ -46,14 +48,18 @@ public class SerializeUtils {
         var stream = new ByteArrayOutputStream();
         try (var bs = new BukkitObjectOutputStream(stream)) {
             bs.writeObject(object);
-            return Base64.getMimeEncoder().encodeToString(stream.toByteArray());
         } catch (IOException e) {
-            e.printStackTrace();
-            return "";
+            throw new UncheckedIOException("无法完整序列化物品", e);
         }
+        return Base64.getMimeEncoder().encodeToString(stream.toByteArray());
     }
 
     @Nullable public static Object string2Object(@Nonnull String base64Str) {
+        return string2Object(base64Str, e -> logger.warning("[SlimeAE] 物品序列化数据损坏，已跳过: " + e.getMessage()));
+    }
+
+    /** 模板读取方可在保留原有 null 返回语义的同时，记录带 tpl_id 的原始异常。 */
+    @Nullable public static Object string2Object(@Nonnull String base64Str, @Nonnull Consumer<Exception> onFailure) {
         if (base64Str.startsWith("SLIMEFUN_")) {
             String id = base64Str.substring(9);
             if (id.equals(MenuItems.EMPTY.getItemId())) return null;
@@ -79,8 +85,7 @@ public class SerializeUtils {
                 return bs.readObject();
             }
         } catch (IllegalArgumentException | IOException | ClassNotFoundException e) {
-            // 坏模板不应冒泡到点击/网络 tick 处理器造成刷屏；冷加载熔断会报告异常元件 UUID。
-            logger.warning("[SlimeAE] 物品序列化数据损坏，已跳过: " + e.getMessage());
+            onFailure.accept(e);
             return null;
         }
     }

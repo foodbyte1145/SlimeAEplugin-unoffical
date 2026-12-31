@@ -76,6 +76,25 @@ public final class ExportOperation {
         return remaining;
     }
 
+    // 两个输出数组按设置槽首次出现的顺序对齐，返回有效条目数。
+    private static int mergeSettings(
+            List<Pair<ItemKey, Integer>> settings, int tickMultiplier, ItemKey[] uniqueKeys, long[] amounts) {
+        int uniqueCount = 0;
+        for (int i = 0; i < uniqueKeys.length; i++) {
+            Pair<ItemKey, Integer> setting = settings.get(i);
+            if (setting == null) continue;
+            ItemKey key = setting.getFirstValue();
+            ItemStack item = key.getItemStack();
+            if (item == null || item.getType().isAir()) continue;
+
+            int index = 0;
+            while (index < uniqueCount && !uniqueKeys[index].equals(key)) index++;
+            if (index == uniqueCount) uniqueKeys[uniqueCount++] = key;
+            amounts[index] += (long) setting.getSecondValue() * tickMultiplier;
+        }
+        return uniqueCount;
+    }
+
     public static void executeToBlockMenu(
             @Nonnull BusTickContext context,
             @Nonnull Block busBlock,
@@ -92,32 +111,9 @@ public final class ExportOperation {
         int tickMultiplier = context.getTickMultiplier();
 
         int slotCount = settingHolder.getSettingSlots().length;
-        int uniqueCount = 0;
         ItemKey[] uniqueKeys = new ItemKey[slotCount];
         long[] mergedAmounts = new long[slotCount];
-
-        for (int i = 0; i < slotCount; i++) {
-            Pair<ItemKey, Integer> setting = settings.get(i);
-            if (setting == null) continue;
-            ItemKey settingKey = setting.getFirstValue();
-            ItemStack itemStack = settingKey.getItemStack();
-            if (itemStack == null || itemStack.getType().isAir()) continue;
-
-            int found = -1;
-            for (int j = 0; j < uniqueCount; j++) {
-                if (uniqueKeys[j].equals(settingKey)) {
-                    found = j;
-                    break;
-                }
-            }
-            if (found >= 0) {
-                mergedAmounts[found] += (long) setting.getSecondValue() * tickMultiplier;
-            } else {
-                uniqueKeys[uniqueCount] = settingKey;
-                mergedAmounts[uniqueCount] = (long) setting.getSecondValue() * tickMultiplier;
-                uniqueCount++;
-            }
-        }
+        int uniqueCount = mergeSettings(settings, tickMultiplier, uniqueKeys, mergedAmounts);
         if (uniqueCount == 0) return;
 
         ItemHashMap<Long> storageSnapshot = networkStorage.getStorageUnsafe();
@@ -186,32 +182,9 @@ public final class ExportOperation {
         int tickMultiplier = context.getTickMultiplier();
 
         int slotCount = settingHolder.getSettingSlots().length;
-        int uniqueCount = 0;
         ItemKey[] uniqueKeys = new ItemKey[slotCount];
         long[] mergedAmounts = new long[slotCount];
-
-        for (int i = 0; i < slotCount; i++) {
-            Pair<ItemKey, Integer> setting = settings.get(i);
-            if (setting == null) continue;
-            ItemKey settingKey = setting.getFirstValue();
-            ItemStack itemStack = settingKey.getItemStack();
-            if (itemStack == null || itemStack.getType().isAir()) continue;
-
-            int found = -1;
-            for (int j = 0; j < uniqueCount; j++) {
-                if (uniqueKeys[j].equals(settingKey)) {
-                    found = j;
-                    break;
-                }
-            }
-            if (found >= 0) {
-                mergedAmounts[found] += (long) setting.getSecondValue() * tickMultiplier;
-            } else {
-                uniqueKeys[uniqueCount] = settingKey;
-                mergedAmounts[uniqueCount] = (long) setting.getSecondValue() * tickMultiplier;
-                uniqueCount++;
-            }
-        }
+        int uniqueCount = mergeSettings(settings, tickMultiplier, uniqueKeys, mergedAmounts);
         if (uniqueCount == 0) return;
 
         ItemHashMap<Long> storageSnapshot = networkStorage.getStorageUnsafe();
@@ -301,32 +274,9 @@ public final class ExportOperation {
         int tickMultiplier = context.getTickMultiplier();
 
         int slotCount = settingHolder.getSettingSlots().length;
-        int uniqueCount = 0;
         ItemKey[] uniqueKeys = new ItemKey[slotCount];
         long[] baseAmounts = new long[slotCount];
-
-        for (int i = 0; i < slotCount; i++) {
-            Pair<ItemKey, Integer> setting = settings.get(i);
-            if (setting == null) continue;
-            ItemKey settingKey = setting.getFirstValue();
-            ItemStack itemStack = settingKey.getItemStack();
-            if (itemStack == null || itemStack.getType().isAir()) continue;
-
-            int found = -1;
-            for (int j = 0; j < uniqueCount; j++) {
-                if (uniqueKeys[j].equals(settingKey)) {
-                    found = j;
-                    break;
-                }
-            }
-            if (found >= 0) {
-                baseAmounts[found] += (long) setting.getSecondValue() * tickMultiplier;
-            } else {
-                uniqueKeys[uniqueCount] = settingKey;
-                baseAmounts[uniqueCount] = (long) setting.getSecondValue() * tickMultiplier;
-                uniqueCount++;
-            }
-        }
+        int uniqueCount = mergeSettings(settings, tickMultiplier, uniqueKeys, baseAmounts);
         if (uniqueCount == 0) return;
 
         BlockFace dir = context.getDirection();

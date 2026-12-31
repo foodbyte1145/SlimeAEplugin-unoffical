@@ -6,7 +6,6 @@ import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashSet;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.items.ItemType;
-import de.tr7zw.changeme.nbtapi.NBT;
 import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
 import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
 import org.bukkit.inventory.ItemStack;
@@ -23,17 +22,7 @@ public class MEStorageCellFilterData {
     public MEStorageCellFilterData(@Nonnull ItemStack itemStack) {
         if (MEItemStorageCell.getSize(itemStack) == 0) throw new RuntimeException("ItemStack is not MEItemStorageCell");
 
-        UUID tmp = NBT.get(itemStack, x -> {
-            return x.getUUID(MEItemStorageCell.UUID_KEY);
-        });
-        if (tmp == null) {
-            tmp = UUID.randomUUID();
-            UUID finalTmp = tmp;
-            NBT.modify(itemStack, x -> {
-                x.setUUID(MEItemStorageCell.UUID_KEY, finalTmp);
-            });
-        }
-        uuid = tmp;
+        uuid = MEStorageCellCache.requireUuid(itemStack);
         // 仅在完整加载成功后由缓存入口发布，避免冷加载失败留下默认过滤状态。
     }
 

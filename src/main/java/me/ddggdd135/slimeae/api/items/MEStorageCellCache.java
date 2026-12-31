@@ -10,7 +10,6 @@ import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
 import me.ddggdd135.slimeae.utils.ColorService;
 import de.tr7zw.changeme.nbtapi.NBT;
-import de.tr7zw.changeme.nbtapi.NBTType;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.MEStorageCellFilterData;
 import me.ddggdd135.slimeae.api.database.v3.V3StorageCellController;
@@ -21,6 +20,8 @@ import me.ddggdd135.slimeae.api.interfaces.IStorage;
 import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.ddggdd135.slimeae.utils.ShulkerBoxUtils;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -32,11 +33,9 @@ public class MEStorageCellCache implements IStorage {
     private static final ActiveCells activeCells = new ActiveCells();
     private static final Map<UUID, MEStorageCellCache> cache =
             BoundedCache.create(CACHE_LIMIT, MEStorageCellCache::isProtected);
-    private static final Set<UUID> warnedCells = Collections.newSetFromMap(BoundedCache.create(4096));
-    // 最多两次并行读取，避免占满默认三连接读池；队列饱和时由设备下次 tick 再试。
+    // 最多两次并行读取，避免占满默认三连接读池。逐批释放名额，不跨批占用连接。
     private static final ColdLoadAdmission loads = new ColdLoadAdmission(2);
-    private static final Map<UUID, Long> failedLoads =
-            BoundedCache.create(4096);
+    private static final long LOAD_BATCH_NANOS = TimeUnit.MILLISECONDS.toNanos(8);
     private static final Map<UUID, List<Runnable>> readyCallbacks = BoundedCache.create(4096);
     private static final long LOAD_RETRY_BACKOFF_MS = 1000L;
     /** tpl_id 解析失败的熔断器：连续失败后停止自动重试，仅定期半开探测。 */
@@ -44,12 +43,17 @@ public class MEStorageCellCache implements IStorage {
     private static final long CIRCUIT_PROBE_INTERVAL_MS = TimeUnit.MINUTES.toMillis(5);
     private static final ColdLoadCircuitBreaker templateCircuitBreaker =
             new ColdLoadCircuitBreaker(TEMPLATE_FAILURE_THRESHOLD, CIRCUIT_PROBE_INTERVAL_MS);
+    private static final ColdLoadDiagnostics diagnostics =
+            new ColdLoadDiagnostics(loads, templateCircuitBreaker, LOAD_RETRY_BACKOFF_MS);
     private static volatile MEStorageCellCache creativeInstance;
     private static volatile boolean readinessTaskStarted;
-    /** 超出 CUSTOM 模板上限时显示在元件 lore 最上行的修复提示。 */
+    /** 兼容旧版本已经写入元件的超限提示。 */
     public static final String OVERSIZE_LORE =
             "&c该元件存储数据过大，请联系管理手持该元件运行/ae clean customdata以修复！";
     private static final String OVERSIZE_LORE_PLAIN = ColorService.stripColor(OVERSIZE_LORE);
+    private static final String FAILURE_LORE = "&c元件状态异常，请联系管理。";
+    private static final Component FAILURE_HEADER = ColorService.component(FAILURE_LORE);
+    private static final String FAILURE_PLAIN = ColorService.stripColor(FAILURE_LORE);
     private final ReentrantReadWriteLock rwLock;
     private final MEStorageCellStorageData storageData;
     private final MEStorageCellFilterData filterData;
@@ -116,40 +120,81 @@ public class MEStorageCellCache implements IStorage {
         MEStorageCellCache existing = cache.get(uuid);
         if (existing != null) return existing;
         long now = System.currentTimeMillis();
-        Long failedAt = failedLoads.get(uuid);
-        if (failedAt != null && now - failedAt < LOAD_RETRY_BACKOFF_MS) return null;
-        var ticket = loads.tryStart(uuid);
-        if (ticket == null) return null;
-        if (!templateCircuitBreaker.allowAttempt(uuid, now)) {
-            loads.finish(ticket);
-            return null;
-        }
+        if (!loads.canEnqueue(uuid) || diagnostics.inBackoff(uuid, now)) return null;
+        var plugin = SlimeAEPlugin.getInstance();
+        if (!plugin.isEnabled() || !templateCircuitBreaker.allowAttempt(uuid, now)) return null;
+        var ticket = new ColdLoadAdmission.Ticket(uuid, NetworkInfo.getStorageLoadBatchSize(), onReady);
         try {
-            long size = MEItemStorageCell.getSize(stack);
-            int maxCustom = NetworkInfo.getStorageMaxCustomTemplatesPerCell();
-            var plugin = SlimeAEPlugin.getInstance();
-            if (size <= 0 || !plugin.isEnabled()) {
-                loads.finish(ticket);
+            ticket.size = MEItemStorageCell.getSize(stack);
+            if (ticket.size <= 0) {
+                reportFailure(uuid, ticket, "元件类型无法识别或容量无效，容量=" + ticket.size, null);
                 return null;
             }
-            Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-                LoadResult result = readCell(uuid, size, maxCustom);
+        } catch (RuntimeException | LinkageError e) {
+            reportFailure(uuid, ticket, ticket.stage, e);
+            return null;
+        }
+        if (loads.enqueue(ticket)) dispatchReads(plugin);
+        return null;
+    }
+
+    /** 主线程只入队和发布。尚未完成的元件从后台重新排队，无需每批回主线程。 */
+    private static void dispatchReads(SlimeAEPlugin plugin) {
+        while (plugin.isEnabled()) {
+            var ticket = loads.poll();
+            if (ticket == null) return;
+            try {
+                Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> runBatch(plugin, ticket));
+            } catch (RuntimeException | LinkageError e) {
+                schedulePublication(plugin, ticket, new LoadResult(null, null, "提交异步读取", e));
+            }
+        }
+    }
+
+    private static void runBatch(SlimeAEPlugin plugin, ColdLoadAdmission.Ticket ticket) {
+        try {
+            if (loads.current(ticket.cell) != ticket || !plugin.isEnabled()) {
+                loads.finish(ticket);
+            } else {
+                LoadResult result;
+                ticket.readingSince = System.nanoTime();
                 try {
-                    Bukkit.getScheduler().runTask(plugin, () -> {
-                        if (!loads.finish(ticket) || !plugin.isEnabled()) return;
-                        if (publish(uuid, result) && onReady != null) onReady.run();
-                    });
-                } catch (RuntimeException e) {
-                    loads.finish(ticket);
-                    plugin.getLogger().log(Level.WARNING, "Cannot schedule cell publication " + uuid, e);
+                    result = readBatch(ticket);
+                } finally {
+                    ticket.readingSince = 0;
+                }
+                if (result == null) loads.pause(ticket);
+                else schedulePublication(plugin, ticket, result);
+            }
+        } catch (Error fatal) {
+            // 未预期的 JVM 错误仍向调度器传播，不让一张作废票据永久占用名额。
+            loads.finish(ticket);
+            throw fatal;
+        } finally {
+            dispatchReads(plugin);
+        }
+    }
+
+    private static void schedulePublication(SlimeAEPlugin plugin, ColdLoadAdmission.Ticket ticket, LoadResult result) {
+        ticket.stage = "等待主线程发布";
+        try {
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                boolean valid = loads.finish(ticket);
+                try {
+                    if (valid && plugin.isEnabled() && publish(ticket.cell, ticket, result) && ticket.onReady != null) {
+                        ticket.onReady.run();
+                    }
+                } finally {
+                    dispatchReads(plugin);
                 }
             });
-        } catch (RuntimeException e) {
-            loads.finish(ticket);
-            failedLoads.put(uuid, now);
-            SlimeAEPlugin.getInstance().getLogger().log(Level.WARNING, "Cannot schedule cell load " + uuid, e);
+        } catch (RuntimeException | LinkageError e) {
+            // 关闭时调度器可能已停止。后台只释放票据，绝不直接发布。
+            if (loads.finish(ticket)) {
+                if (result.failure() != null && result.failure() != e) e.addSuppressed(result.failure());
+                plugin.getLogger().log(Level.WARNING, "无法调度元件发布 UUID=" + ticket.cell, e);
+            }
         }
-        return null;
     }
 
     /** 仅在主线程读取或分配元件标识，查询 UUID 无需加载整盘库存。 */
@@ -162,7 +207,8 @@ public class MEStorageCellCache implements IStorage {
     @Nullable private static UUID ensureUuid(ItemStack stack) {
         UUID uuid = uuidOf(stack);
         if (uuid != null) return uuid;
-        if (NBT.get(stack, x -> { return x.hasTag(MEItemStorageCell.UUID_KEY, NBTType.NBTTagIntArray); })) {
+        // 已有但无法解析的标识不能当作新盘，否则原库存将与实物脱离。
+        if (NBT.get(stack, x -> { return x.hasTag(MEItemStorageCell.UUID_KEY); })) {
             return null;
         }
         UUID created = UUID.randomUUID();
@@ -170,88 +216,117 @@ public class MEStorageCellCache implements IStorage {
         return created;
     }
 
-    private record LoadResult(
-            MEStorageCellStorageData storage, MEStorageCellFilterData filter, boolean oversized, Throwable failure) {}
+    /** 兼容旧的库存和过滤器构造入口，两者必须与异步读取使用相同的标识判定。 */
+    @Nonnull public static UUID requireUuid(@Nonnull ItemStack stack) {
+        UUID uuid = ensureUuid(stack);
+        if (uuid == null) throw new IllegalArgumentException("Invalid storage cell UUID");
+        return uuid;
+    }
 
-    private static LoadResult readCell(UUID uuid, long size, int maxCustom) {
+    private record LoadResult(
+            MEStorageCellStorageData storage, MEStorageCellFilterData filter, String failedStage, Throwable failure) {}
+
+    /** 返回 null 表示仍有待处理行，完整库存与过滤器在同一次主线程回调中发布。 */
+    @Nullable private static LoadResult readBatch(ColdLoadAdmission.Ticket ticket) {
+        UUID uuid = ticket.cell;
         try {
-            var storage = SlimeAEPlugin.getStorageCellStorageDataController();
-            if (maxCustom > 0 && storage.countCustomTemplates(uuid.toString()) > maxCustom) {
-                return new LoadResult(null, null, true, null);
+            if (ticket.load == null) {
+                // 先校验小得多的过滤器，避免它损坏时每次重试都重新解码整个大盘。
+                ticket.stage = "读取过滤器";
+                ticket.filter = SlimeAEPlugin.getStorageCellFilterDataController().loadDataByUuid(uuid);
+                if (!uuid.equals(ticket.filter.getUuid())) throw new IllegalStateException("Inconsistent filter UUID");
+                ticket.stage = "读取库存快照";
+                ticket.load = SlimeAEPlugin.getStorageCellStorageDataController().beginLoad(uuid, ticket.size);
             }
-            var data = storage.loadDataByUuid(uuid, size);
-            var filter = SlimeAEPlugin.getStorageCellFilterDataController().loadDataByUuid(uuid);
-            if (!uuid.equals(data.getUuid()) || !uuid.equals(filter.getUuid())) {
-                throw new IllegalStateException("Inconsistent cell UUID");
+            ticket.stage = "分批解析模板";
+            if (!ticket.load.advance(ticket.batchSize, LOAD_BATCH_NANOS)) return null;
+            var data = ticket.load.result();
+            ticket.stage = "校验元件 UUID";
+            if (!uuid.equals(data.getUuid())) throw new IllegalStateException("Inconsistent cell UUID");
+            return new LoadResult(data, ticket.filter, null, null);
+        } catch (Exception | LinkageError | AssertionError | StackOverflowError e) {
+            // 正常读取不为统计再扫描一次库存，也不让诊断失败掩盖原始异常。
+            if (e instanceof V3StorageCellController.UnresolvableTemplateException) {
+                try {
+                    ticket.customCount = SlimeAEPlugin.getStorageCellStorageDataController()
+                            .countCustomTemplates(uuid.toString());
+                } catch (RuntimeException | LinkageError | AssertionError | StackOverflowError countError) {
+                    if (countError != e) e.addSuppressed(countError);
+                }
             }
-            return new LoadResult(data, filter, false, null);
-        } catch (Exception | LinkageError e) {
-            return new LoadResult(null, null, false, e);
+            return new LoadResult(null, null, ticket.stage, e);
         }
     }
 
-    private static boolean publish(UUID uuid, LoadResult result) {
+    private static boolean publish(UUID uuid, ColdLoadAdmission.Ticket ticket, LoadResult result) {
         if (!cache.containsKey(uuid)) {
-            if (result.oversized() || result.failure() != null) {
-                failedLoads.put(uuid, System.currentTimeMillis());
-                if (result.oversized()) {
-                    if (warnedCells.add(uuid)) {
-                        SlimeAEPlugin.getInstance().getLogger().warning("[SlimeAE] 存储元件 " + uuid
-                                + " 超过 CUSTOM 模板上限，已跳过加载；请手持元件运行 /ae clean customdata");
-                    }
-                } else if (isUnresolvableTemplate(result.failure())) {
-                    handleTemplateFailure(uuid, result.failure());
-                } else {
-                    SlimeAEPlugin.getInstance().getLogger().log(
-                            Level.WARNING, "Async cold load failed for cell " + uuid + ", will retry", result.failure());
-                }
+            if (result.failedStage() != null) {
+                reportFailure(uuid, ticket, result.failedStage(), result.failure());
                 return false;
             }
             new MEStorageCellCache(result.storage(), result.filter());
         }
-        warnedCells.remove(uuid);
-        failedLoads.remove(uuid);
+        diagnostics.clear(uuid);
         templateCircuitBreaker.recordSuccess(uuid);
         fireReadyCallbacks(uuid);
         return true;
     }
 
-    private static boolean isUnresolvableTemplate(@Nonnull Throwable e) {
-        for (Throwable t = e; t != null; t = t.getCause()) {
-            if (t instanceof V3StorageCellController.UnresolvableTemplateException) return true;
-        }
-        return false;
-    }
-
-    /** 一次性报告问题存储元件 UUID 与 tpl_id，并在连续失败后打开熔断。仅在主线程调用。 */
-    private static void handleTemplateFailure(@Nonnull UUID uuid, @Nonnull Throwable cause) {
-        long tplId = -1;
+    /** 只有有效票据才可记录失败。模板不可解析才触发熔断，普通 SQL 异常仍走短退避。 */
+    private static void reportFailure(UUID uuid, ColdLoadAdmission.Ticket ticket, String stage, @Nullable Throwable cause) {
+        long now = System.currentTimeMillis();
+        ColdLoadCircuitBreaker.FailureOutcome outcome = null;
+        String reason = stage;
         for (Throwable t = cause; t != null; t = t.getCause()) {
             if (t instanceof V3StorageCellController.UnresolvableTemplateException ex) {
-                tplId = ex.getTplId();
+                reason = ex.getReason();
+                outcome = templateCircuitBreaker.recordTemplateFailure(uuid, ex.getTplId(), now);
                 break;
             }
+            if (t instanceof V3StorageCellController.TemplateReadException ex) {
+                stage = "读取模板 tpl_id=" + ex.getTplId();
+            }
+            reason = stage + " (" + t.getClass().getSimpleName() + ")";
         }
-        var outcome = templateCircuitBreaker.recordTemplateFailure(uuid, tplId, System.currentTimeMillis());
-        if (!outcome.firstReport() && !outcome.newlyOpened()) return;
+        if (diagnostics.recordFailure(uuid, ticket, reason, now)) {
+            SlimeAEPlugin.getInstance().getLogger().log(outcome == null ? Level.WARNING : Level.SEVERE,
+                    "元件冷加载失败 UUID=" + uuid + "，本次耗时=" + Math.max(0, now - ticket.startedAt)
+                            + "ms，" + diagnostics.describe(uuid, now), cause);
+        }
+        if (outcome != null && outcome.firstReport()) notifyAdmins(uuid, outcome.tplId());
+    }
 
-        StringBuilder message = new StringBuilder("[SlimeAE] 问题存储元件 UUID=")
-                .append(uuid)
-                .append("，模板 tpl_id=")
-                .append(tplId)
-                .append(" 解析失败，已拒绝不完整冷加载（连续失败 ")
-                .append(outcome.failures())
-                .append(" 次）");
-        if (outcome.newlyOpened()) {
-            message.append("；已触发熔断，暂停自动重试，每 ")
-                    .append(TimeUnit.MILLISECONDS.toMinutes(CIRCUIT_PROBE_INTERVAL_MS))
-                    .append(" 分钟探测一次");
-        }
-        message.append("。请检查 ae_v3_item_templates 中该模板，或使用 /ae repair、手持元件 /ae clean customdata、/ae cleardata ")
-                .append(uuid)
-                .append(" 修复后重载。");
-        SlimeAEPlugin.getInstance().getLogger().log(Level.SEVERE, message.toString());
-        if (outcome.firstReport()) notifyAdmins(uuid, tplId);
+    /** 只读内存摘要，不触发重试或数据库读取。 */
+    public static String describeLoad(@Nullable UUID uuid) {
+        return diagnostics.describe(uuid, System.currentTimeMillis());
+    }
+
+    public static boolean hasLoadFailure(@Nonnull UUID uuid) {
+        return diagnostics.hasFailed(uuid);
+    }
+
+    public static boolean isLoadPending(@Nonnull UUID uuid) {
+        return loads.current(uuid) != null;
+    }
+
+    public static boolean isReadStalled(@Nonnull UUID uuid) {
+        return loads.isStalled(uuid, System.nanoTime());
+    }
+
+    public static boolean isAwaitingProbe(@Nonnull UUID uuid) {
+        return templateCircuitBreaker.isOpen(uuid) && !isLoadPending(uuid);
+    }
+
+    public static int loadProgress(@Nonnull UUID uuid) {
+        var ticket = loads.current(uuid);
+        return ticket == null ? 0 : ticket.processedRows();
+    }
+
+    public static void logViewFailure(@Nonnull UUID uuid, long elapsedMillis) {
+        if (!diagnostics.shouldReportView(uuid, System.currentTimeMillis())) return;
+        SlimeAEPlugin.getInstance().getLogger().warning("/ae viewitems 元件读取"
+                + (isAwaitingProbe(uuid) ? "等待熔断探测" : "超时") + " UUID=" + uuid
+                + "，等待=" + elapsedMillis + "ms，" + describeLoad(uuid));
     }
 
     private static void notifyAdmins(@Nonnull UUID uuid, long tplId) {
@@ -261,7 +336,7 @@ public class MEStorageCellCache implements IStorage {
                         || player.hasPermission("slimeae.admin")
                         || player.hasPermission("slimeae.cleardata")) {
                     player.sendMessage(ColorService.component("&c[SlimeAE] 问题存储元件 &e" + uuid
-                            + " &c模板 tpl_id=&e" + tplId + " &c解析失败，冷加载已熔断，请查看后台日志"));
+                            + " &c模板 tpl_id=&e" + tplId + " &c解析失败，已拒绝加载，请查看后台日志"));
                 }
             }
         } catch (RuntimeException e) {
@@ -315,15 +390,13 @@ public class MEStorageCellCache implements IStorage {
     }
 
     @Nullable public static UUID uuidOf(@Nonnull ItemStack itemStack) {
-        return NBT.get(itemStack, x -> x.hasTag(MEItemStorageCell.UUID_KEY, NBTType.NBTTagIntArray)
-                ? x.getUUID(MEItemStorageCell.UUID_KEY)
-                : null);
+        return NBT.get(itemStack, x -> { return MEItemStorageCell.readUuid(x, MEItemStorageCell.UUID_KEY); });
     }
 
-    /** 该元件是否因 CUSTOM 模板超限被加载护栏拦截。 */
+    /** 兼容旧调用方。元件不再因 CUSTOM 数量被拒读。 */
+    @Deprecated
     public static boolean isOversized(@Nonnull ItemStack itemStack) {
-        UUID uuid = uuidOf(itemStack);
-        return uuid != null && warnedCells.contains(uuid);
+        return false;
     }
 
     @Nullable public static MEStorageCellCache getMEStorageCellCache(@Nonnull UUID uuid) {
@@ -360,8 +433,7 @@ public class MEStorageCellCache implements IStorage {
         readyCallbacks.clear();
         readinessTaskStarted = false;
         activeCells.clear();
-        failedLoads.clear();
-        warnedCells.clear();
+        diagnostics.clearAll();
         templateCircuitBreaker.resetAll();
         cache.clear();
         creativeInstance = null;
@@ -374,8 +446,7 @@ public class MEStorageCellCache implements IStorage {
 
     private static void invalidateLoad(UUID uuid) {
         loads.invalidate(uuid);
-        failedLoads.remove(uuid);
-        warnedCells.remove(uuid);
+        diagnostics.clear(uuid);
         readyCallbacks.remove(uuid);
         templateCircuitBreaker.reset(uuid);
     }
@@ -392,29 +463,62 @@ public class MEStorageCellCache implements IStorage {
         if (cell != null) cell.clearAll();
     }
 
-    /** 在元件 lore 最上行添加"数据过大"提示（幂等）；返回 true 表示本次实际修改了 lore。 */
-    public static boolean applyOversizeLore(@Nonnull ItemStack itemStack) {
-        ItemMeta meta = itemStack.getItemMeta();
-        if (meta == null) return false;
-        List<String> lore = meta.getLore() == null ? new ArrayList<>() : new ArrayList<>(meta.getLore());
-        if (!lore.isEmpty() && ColorService.stripColor(lore.get(0)).contains(OVERSIZE_LORE_PLAIN)) return false;
-        lore.add(0, ColorService.asLegacyString(OVERSIZE_LORE));
-        meta.setLore(lore);
-        itemStack.setItemMeta(meta);
-        return true;
+    /** 只处理主线程刚复核的实物。排队期间移除旧版清盘建议，真实故障提示保留到读取成功。 */
+    public static boolean syncLoadLore(@Nonnull ItemStack itemStack, boolean ready) {
+        if (!ready) {
+            UUID uuid = uuidOf(itemStack);
+            if (uuid == null) {
+                if (!MEItemStorageCell.isStorageCell(itemStack) || !MEItemStorageCell.isCurrentServer(itemStack)
+                        || MEItemStorageCell.isCreativeCellItem(itemStack)) return false;
+            } else if (!hasLoadFailure(uuid)) {
+                return updateFailureHeader(itemStack, HeaderAction.CLEAR_LEGACY);
+            }
+        }
+        return updateFailureHeader(itemStack, ready ? HeaderAction.CLEAR : HeaderAction.SHOW);
     }
 
-    /** 移除元件 lore 中的"数据过大"提示（清理后调用）；返回 true 表示本次实际修改了 lore。 */
+    /** 兼容既有调用方，超限和其他读取异常使用同一条提示。 */
+    public static boolean applyOversizeLore(@Nonnull ItemStack itemStack) {
+        return updateFailureHeader(itemStack, HeaderAction.SHOW);
+    }
+
     public static boolean removeOversizeLore(@Nonnull ItemStack itemStack) {
+        return updateFailureHeader(itemStack, HeaderAction.CLEAR);
+    }
+
+    /** 旧提示包含清理命令。清理时只替换已有提示，不给正常元件添加警告。 */
+    public static boolean replaceLegacyOversizeLore(@Nonnull ItemStack itemStack) {
+        return updateFailureHeader(itemStack, HeaderAction.REPLACE_LEGACY);
+    }
+
+    private enum HeaderAction { SHOW, REPLACE_LEGACY, CLEAR_LEGACY, CLEAR }
+
+    /** 直接保留其他 Adventure 组件，只替换插件自己的提示，避免反复转换颜色或丢失样式。 */
+    private static boolean updateFailureHeader(ItemStack itemStack, HeaderAction action) {
         ItemMeta meta = itemStack.getItemMeta();
-        if (meta == null || !meta.hasLore()) return false;
-        List<String> lore = new ArrayList<>(meta.getLore());
-        if (lore.removeIf(line -> ColorService.stripColor(line).contains(OVERSIZE_LORE_PLAIN))) {
-            meta.setLore(lore.isEmpty() ? null : lore);
-            itemStack.setItemMeta(meta);
-            return true;
+        if (meta == null) return false;
+        List<Component> lore = meta.lore();
+        if (lore == null) lore = List.of();
+        // 新旧版本均将状态写在最上方。正常元件和已有正确提示的元件无需复制整份 Lore。
+        if (action != HeaderAction.SHOW && (lore.isEmpty() || !isFailureHeader(lore.getFirst()))) return false;
+        boolean show = action == HeaderAction.SHOW || action == HeaderAction.REPLACE_LEGACY;
+        if (show && !lore.isEmpty() && FAILURE_HEADER.equals(lore.getFirst())
+                && (lore.size() == 1 || !isFailureHeader(lore.get(1)))) return false;
+        List<Component> updated = new ArrayList<>(lore);
+        if (action == HeaderAction.CLEAR_LEGACY) {
+            updated.removeIf(line -> OVERSIZE_LORE_PLAIN.equals(PlainTextComponentSerializer.plainText().serialize(line)));
+        } else {
+            updated.removeIf(MEStorageCellCache::isFailureHeader);
         }
-        return false;
+        if (show) updated.addFirst(FAILURE_HEADER);
+        if (updated.equals(lore)) return false;
+        meta.lore(updated.isEmpty() ? null : updated);
+        return itemStack.setItemMeta(meta);
+    }
+
+    private static boolean isFailureHeader(Component line) {
+        String text = PlainTextComponentSerializer.plainText().serialize(line);
+        return text.equals(FAILURE_PLAIN) || text.equals(OVERSIZE_LORE_PLAIN);
     }
 
     @Nonnull
@@ -439,9 +543,7 @@ public class MEStorageCellCache implements IStorage {
         rwLock.writeLock().lock();
         try {
             if (!(storageData.getStorage() instanceof CreativeItemMap)) {
-                storageData.getStorage().clear();
-                storageData.setStored(0);
-                storageData.setUnresolved(0, 0);
+                storageData.clearItems();
             }
             filterData.getFilters().clear();
             filterData.setFilterItemTypes(new java.util.HashSet<>());
@@ -521,15 +623,14 @@ public class MEStorageCellCache implements IStorage {
                 return;
             }
 
+            if (stored < 0 || stored >= size) return;
             if (!filterData.matches(key)) return;
 
             if (SlimefunItem.getById(itemStackCache.getItemKey().getType().getId()) instanceof MEItemStorageCell
                     || (ShulkerBoxUtils.isShulkerBox(itemStack) && !ShulkerBoxUtils.isEmpty(itemStack))) return;
 
             long amount = storages.getOrDefault(key, 0L);
-            long toAdd;
-            if (stored + itemStack.getAmount() > size) toAdd = size - stored;
-            else toAdd = itemStack.getAmount();
+            long toAdd = Math.min(size - stored, itemStack.getAmount());
             if (toAdd <= 0) return;
             stored += toAdd;
             storageData.setStored(stored);
@@ -563,6 +664,7 @@ public class MEStorageCellCache implements IStorage {
                 return;
             }
 
+            if (stored < 0 || stored >= size) return;
             ItemStack itemStack = key.getItemStack();
 
             if (!filterData.matches(key)) return;
@@ -571,9 +673,7 @@ public class MEStorageCellCache implements IStorage {
                     || (ShulkerBoxUtils.isShulkerBox(itemStack) && !ShulkerBoxUtils.isEmpty(itemStack))) return;
 
             long amount = storages.getOrDefault(key, 0L);
-            long toAdd;
-            if (stored + itemInfo.getAmount() > size) toAdd = size - stored;
-            else toAdd = itemInfo.getAmount();
+            long toAdd = Math.min(size - stored, itemInfo.getAmount());
             if (toAdd <= 0) return;
             stored += toAdd;
             storageData.setStored(stored);

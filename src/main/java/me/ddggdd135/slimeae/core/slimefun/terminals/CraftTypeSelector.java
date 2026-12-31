@@ -1,18 +1,23 @@
 package me.ddggdd135.slimeae.core.slimefun.terminals;
 
+import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 import javax.annotation.Nonnull;
 import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
 import me.ddggdd135.slimeae.api.autocraft.CraftType;
 import me.ddggdd135.slimeae.api.autocraft.CraftTypeRegistry;
 import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ChestMenu;
+import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
+import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
 public final class CraftTypeSelector {
+    private static final String CRAFT_TYPE_KEY = "craft_type";
     private static final int[] ITEM_SLOTS = {
         0, 1, 2, 3, 4, 5, 6, 7, 8,
         9, 10, 11, 12, 13, 14, 15, 16, 17,
@@ -27,6 +32,30 @@ public final class CraftTypeSelector {
     private static final int SIZE = 54;
 
     private CraftTypeSelector() {}
+
+    @Nonnull
+    static CraftType getSelectedCraftType(@Nonnull Block block) {
+        String stored = StorageCacheUtils.getData(block.getLocation(), CRAFT_TYPE_KEY);
+        if (stored == null || stored.isEmpty()) return CraftType.ENHANCED_CRAFTING_TABLE;
+        CraftType type = CraftType.fromName(stored);
+        return type == null || type == CraftType.CRAFTING_TABLE ? CraftType.ENHANCED_CRAFTING_TABLE : type;
+    }
+
+    public static void install(BlockMenu blockMenu, Block block, IntSupplier slot) {
+        CraftType initialType = getSelectedCraftType(block);
+        blockMenu.replaceExistingItem(slot.getAsInt(), createTypeIcon(initialType));
+        blockMenu.addMenuClickHandler(slot.getAsInt(), (player, i, cursor, clickAction) -> {
+            open(player, selectedType -> {
+                StorageCacheUtils.setData(block.getLocation(), CRAFT_TYPE_KEY, selectedType.name());
+                BlockMenu menu = StorageCacheUtils.getMenu(block.getLocation());
+                if (menu != null) {
+                    menu.replaceExistingItem(slot.getAsInt(), createTypeIcon(selectedType));
+                    menu.open(player);
+                }
+            });
+            return false;
+        });
+    }
 
     public static void open(@Nonnull Player player, @Nonnull Consumer<CraftType> callback) {
         open(player, 0, callback);

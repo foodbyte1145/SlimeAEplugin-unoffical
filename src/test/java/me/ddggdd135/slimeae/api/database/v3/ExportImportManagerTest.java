@@ -3,6 +3,8 @@ package me.ddggdd135.slimeae.api.database.v3;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.lang.reflect.Method;
@@ -57,24 +59,139 @@ class ExportImportManagerTest {
                 .replace("\r", "\\r");
     }
 
-    private static String extractJsonString(String json, String key) throws Exception {
-        Method method = ExportImportManager.class.getDeclaredMethod("extractJsonString", String.class, String.class);
-        method.setAccessible(true);
-        return (String) method.invoke(null, json, key);
+    @Test
+    void importedStringsKeepControlCharactersAndTrailingBackslashes(@TempDir Path tempDir) throws Exception {
+        GuguLibSupport.loadServerIdentity(tempDir.resolve("server-identity.yml"));
+        String uuid = UUID.randomUUID().toString();
+        var file = tempDir.resolve(uuid + ".json");
+        String raw = "rO0ABXNy\r\n\"quote\" \\ path\t中文\\r\\n\\";
+        Files.writeString(file, """
+                {"cell_meta":{"uuid":"%s","size":0},
+                 "items":[{"item_id":"CUSTOM","item_data":"%s","amount":1}]}
+                """.formatted(uuid, escape(raw)));
+        try (MemoryDb db = new MemoryDb(); Connection conn = db.getReadConnection(); Statement st = conn.createStatement()) {
+            var ddl = new DDLProvider(false);
+            var manager = new ExportImportManager(db, new ItemTemplateRegistry(db, ddl), ddl);
+            assertEquals(1, manager.importCell(file.toFile()));
+            try (var rs = st.executeQuery("SELECT item_data FROM ae_v3_item_templates")) {
+                assertTrue(rs.next());
+                assertEquals(raw, rs.getString(1));
+            }
+        }
     }
 
     @Test
-    void jsonStringUnescapesAllControlChars() throws Exception {
-        String raw = "rO0ABXNy\r\n\"quote\" \\ path\t\u4e2d\u6587\\r\\n";
-        String json = "{\"item_data\":\"" + escape(raw) + "\"}";
-        assertEquals(raw, extractJsonString(json, "item_data"));
+    void blankCustomTemplateRollsBackTheEntireCellImport(@TempDir Path tempDir) throws Exception {
+        GuguLibSupport.loadServerIdentity(tempDir.resolve("server-identity.yml"));
+        String uuid = UUID.randomUUID().toString();
+        var file = tempDir.resolve(uuid + ".json");
+        try (MemoryDb db = new MemoryDb(); Connection conn = db.getWriteConnection(); Statement st = conn.createStatement()) {
+            st.executeUpdate("INSERT INTO ae_v3_cell_meta(cell_uuid,server_uuid,size,stored,schema_ver,updated_at,created_at)"
+                    + " VALUES ('" + uuid + "','original',1024,7,3,1,1)");
+            st.executeUpdate("INSERT INTO ae_v3_item_templates(tpl_id,item_id,item_data_hash,crc32,created_at)"
+                    + " VALUES (1,'VANILLA_STONE',0,0,1)");
+            st.executeUpdate("INSERT INTO ae_v3_cell_items(cell_uuid,tpl_id,amount,crc32,updated_at)"
+                    + " VALUES ('" + uuid + "',1,7,0,1)");
+            DDLProvider ddl = new DDLProvider(false);
+            var manager = new ExportImportManager(db, new ItemTemplateRegistry(db, ddl), ddl);
+            for (String value : new String[] {"null", "\"\"", "\"   \""}) {
+                Files.writeString(file, """
+                        {"format_version":3,"cell_meta":{"uuid":"%s","size":4096,"stored":0,"filter_json":null},
+                         "items":[{"item_id":"VANILLA_DIRT","amount":4},
+                                  {"item_id":"CUSTOM","item_data":%s,"amount":2}]}
+                        """.formatted(uuid, value));
+                var error = assertThrows(SQLException.class, () -> manager.importCell(file.toFile()));
+                assertTrue(error.getMessage().contains("CUSTOM"));
+                try (ResultSet rs = st.executeQuery("SELECT size,stored,amount,"
+                        + "(SELECT COUNT(*) FROM ae_v3_item_templates) FROM ae_v3_cell_meta"
+                        + " JOIN ae_v3_cell_items USING(cell_uuid)")) {
+                    assertTrue(rs.next());
+                    assertEquals(1024, rs.getLong(1));
+                    assertEquals(7, rs.getLong(2));
+                    assertEquals(7, rs.getLong(3));
+                    assertEquals(1, rs.getInt(4));
+                }
+            }
+        }
     }
 
     @Test
-    void jsonStringHandlesTrailingEscapedBackslash() throws Exception {
-        String raw = "abc\\";
-        String json = "{\"item_data\":\"" + escape(raw) + "\",\"amount\":1}";
-        assertEquals(raw, extractJsonString(json, "item_data"));
+    void importRejectsAnEmptyExistingTemplateWithAStaleMatchingHash(@TempDir Path tempDir) throws Exception {
+        GuguLibSupport.loadServerIdentity(tempDir.resolve("server-identity.yml"));
+        String uuid = UUID.randomUUID().toString();
+        var file = tempDir.resolve(uuid + ".json");
+        String payload = "AQIDBA==";
+        Files.writeString(file, """
+                {"format_version":3,"cell_meta":{"uuid":"%s","size":4096},
+                 "items":[{"item_id":"CUSTOM","item_data":"%s","amount":2}]}
+                """.formatted(uuid, payload));
+        try (MemoryDb db = new MemoryDb(); Connection conn = db.getWriteConnection(); Statement st = conn.createStatement()) {
+            st.executeUpdate("INSERT INTO ae_v3_item_templates(tpl_id,item_id,item_data,item_data_hash,crc32,created_at)"
+                    + " VALUES (8,'CUSTOM',''," + ItemTemplateRegistry.computeItemDataHash("CUSTOM", payload) + ",0,1)");
+            DDLProvider ddl = new DDLProvider(false);
+            var manager = new ExportImportManager(db, new ItemTemplateRegistry(db, ddl), ddl);
+            var error = assertThrows(SQLException.class, () -> manager.importCell(file.toFile()));
+            assertTrue(error.getMessage().contains("tpl_id=8"));
+            try (ResultSet rs = st.executeQuery("SELECT (SELECT COUNT(*) FROM ae_v3_cell_items),"
+                    + "(SELECT COUNT(*) FROM ae_v3_cell_meta),item_data FROM ae_v3_item_templates")) {
+                assertTrue(rs.next());
+                assertEquals(0, rs.getInt(1));
+                assertEquals(0, rs.getInt(2));
+                assertEquals("", rs.getString(3));
+            }
+        }
+    }
+
+    @Test
+    void invalidCustomExportPreservesLastCompleteFile(@TempDir Path tempDir) throws Exception {
+        GuguLibSupport.loadServerIdentity(tempDir.resolve("server-identity.yml"));
+        String uuid = UUID.randomUUID().toString();
+        var file = tempDir.resolve(uuid + ".json");
+        Files.writeString(file, "last good export");
+        try (MemoryDb db = new MemoryDb(); Connection conn = db.getWriteConnection(); Statement st = conn.createStatement()) {
+            st.executeUpdate("INSERT INTO ae_v3_item_templates(tpl_id,item_id,item_data,item_data_hash,crc32,created_at)"
+                    + " VALUES (8,'CUSTOM','',0,0,1)");
+            st.executeUpdate("INSERT INTO ae_v3_cell_items(cell_uuid,tpl_id,amount,crc32,updated_at)"
+                    + " VALUES ('" + uuid + "',8,7,0,1)");
+            DDLProvider ddl = new DDLProvider(false);
+            var manager = new ExportImportManager(db, new ItemTemplateRegistry(db, ddl), ddl);
+            var error = assertThrows(SQLException.class, () -> manager.exportCell(uuid, tempDir.toFile()));
+            assertTrue(error.getMessage().contains("tpl_id=8"));
+            assertEquals("last good export", Files.readString(file));
+        }
+    }
+
+    @Test
+    void invalidDuplicateOrOverflowingRowsCannotOverwriteImportedAmounts(@TempDir Path tempDir) throws Exception {
+        GuguLibSupport.loadServerIdentity(tempDir.resolve("server-identity.yml"));
+        String uuid = UUID.randomUUID().toString();
+        var file = tempDir.resolve(uuid + ".json");
+        try (MemoryDb db = new MemoryDb(); Connection conn = db.getWriteConnection(); Statement st = conn.createStatement()) {
+            DDLProvider ddl = new DDLProvider(false);
+            var manager = new ExportImportManager(db, new ItemTemplateRegistry(db, ddl), ddl);
+            st.executeUpdate("INSERT INTO ae_v3_cell_meta(cell_uuid,server_uuid,size,stored,schema_ver,updated_at,created_at)"
+                    + " VALUES ('" + uuid + "','original',1024,0,3,1,1)");
+            for (String second : new String[] {
+                    "null", "3", "[]",
+                    "{\"item_id\":\"VANILLA_DIRT\",\"amount\":1.5}",
+                    "{\"item_id\":\"VANILLA_DIRT\",\"amount\":18446744073709551617}",
+                    "{\"item_id\":\"VANILLA_DIRT\",\"amount\":\"5\"}",
+                    "{\"item_id\":\"CUSTOM\",\"item_data\":\"AQIDBA==\",\"amount\":3}",
+                    "{\"item_id\":\"VANILLA_DIRT\",\"amount\":9223372036854775807}"}) {
+                Files.writeString(file, """
+                        {"format_version":3,"cell_meta":{"uuid":"%s","size":4096},
+                         "items":[{"item_id":"CUSTOM","item_data":"AQIDBA==","amount":2},%s]}
+                        """.formatted(uuid, second));
+                assertThrows(SQLException.class, () -> manager.importCell(file.toFile()));
+                try (var rs = st.executeQuery("SELECT (SELECT COUNT(*) FROM ae_v3_cell_items),"
+                        + "(SELECT size FROM ae_v3_cell_meta),(SELECT COUNT(*) FROM ae_v3_item_templates)")) {
+                    assertTrue(rs.next());
+                    assertEquals(0, rs.getInt(1));
+                    assertEquals(1024, rs.getInt(2));
+                    assertEquals(0, rs.getInt(3));
+                }
+            }
+        }
     }
 
     @Test

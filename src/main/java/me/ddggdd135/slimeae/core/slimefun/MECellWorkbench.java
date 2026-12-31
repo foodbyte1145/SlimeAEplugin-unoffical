@@ -194,13 +194,13 @@ public class MECellWorkbench extends SlimefunItem implements InventoryBlock {
         if (!MEItemStorageCell.isStorageCell(itemStack) || !MEItemStorageCell.isCurrentServer(itemStack)) return;
 
         // 冷加载期间保留实物，禁用过滤按钮；队列饱和或瞬时失败时也能自动重试。
-        MEStorageCellCache cache = MEItemStorageCell.getStorageFast(itemStack);
+        MEStorageCellCache cache = MEItemStorageCell.getStorageForMenu(menu, itemStack);
         if (cache == null) {
             UUID uuid = MEStorageCellCache.uuidOf(itemStack);
             if (uuid != null) MEItemStorageCell.awaitStorage(menu, uuid, () -> {
                 if (!menu.hasViewer() || StorageCacheUtils.getMenu(block.getLocation()) != menu) return null;
                 return menu.getItemInSlot(getStorageCellSlot());
-            }, ignored -> updateGUI(block), null);
+            }, ignored -> updateGUI(block), null, changed -> menu.markDirty());
             return;
         }
         MEStorageCellFilterData data = cache.getFilterData();

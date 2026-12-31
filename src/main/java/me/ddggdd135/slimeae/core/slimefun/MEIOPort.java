@@ -42,6 +42,11 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
     protected void tick(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {}
 
     public void onMEIOPortTick(@Nonnull Block block, @Nonnull SlimefunItem item, @Nonnull SlimefunBlockData data) {
+        // 加速卡会在同一帧多次调用，状态提示只在常规轮次同步一次。
+        transfer(block, false);
+    }
+
+    private void transfer(Block block, boolean syncLore) {
         BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
         if (blockMenu == null) return;
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
@@ -58,7 +63,9 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
             for (int slot : getMeStorageCellInputSlots()) {
                 ItemStack itemStack = blockMenu.getItemInSlot(slot);
                 if (MEItemStorageCell.isStorageCell(itemStack) && MEItemStorageCell.isCurrentServer(itemStack)) {
-                    MEStorageCellCache meStorageCellCache = MEItemStorageCell.getStorageFast(itemStack);
+                    MEStorageCellCache meStorageCellCache = syncLore
+                            ? MEItemStorageCell.getStorageForMenu(blockMenu, itemStack)
+                            : MEItemStorageCell.getStorageFast(itemStack);
                     if (meStorageCellCache == null) continue;
                     if (meStorageCellCache.getStorageUnsafe().isEmpty()) {
                         blockMenu.replaceExistingItem(slot, null);
@@ -105,7 +112,9 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
         for (int slot : getMeStorageCellInputSlots()) {
             ItemStack itemStack = blockMenu.getItemInSlot(slot);
             if (MEItemStorageCell.isStorageCell(itemStack) && MEItemStorageCell.isCurrentServer(itemStack)) {
-                MEStorageCellCache meStorageCellCache = MEItemStorageCell.getStorageFast(itemStack);
+                MEStorageCellCache meStorageCellCache = syncLore
+                        ? MEItemStorageCell.getStorageForMenu(blockMenu, itemStack)
+                        : MEItemStorageCell.getStorageFast(itemStack);
                 if (meStorageCellCache == null) continue;
                 if (meStorageCellCache.getStored() >= meStorageCellCache.getSize()) {
                     blockMenu.replaceExistingItem(slot, null);
@@ -246,7 +255,7 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
         if (slimefunItem == null) return;
 
         tickCards(block, slimefunItem, data);
-        onMEIOPortTick(block, slimefunItem, data);
+        transfer(block, true);
     }
 
     public int[] getBorderSlots() {

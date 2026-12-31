@@ -6,9 +6,7 @@ import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.core.handlers.BlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.implementation.handlers.SimpleBlockBreakHandler;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 import java.util.Objects;
 import javax.annotation.Nonnull;
 import javax.annotation.OverridingMethodsMustInvokeSuper;
@@ -19,8 +17,6 @@ import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
 import me.ddggdd135.slimeae.core.items.SlimeAEItems;
 import me.ddggdd135.slimeae.core.slimefun.Pattern;
-import me.ddggdd135.slimeae.utils.PatternAutoLoader;
-import me.ddggdd135.slimeae.utils.PatternUtils;
 import me.ddggdd135.slimeae.utils.VanillaRecipeUtils;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenuPreset;
@@ -28,7 +24,7 @@ import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
-public class MEVanillaPatternTerminal extends METerminal {
+public class MEVanillaPatternTerminal extends METerminal implements PatternEncoder.Slots {
     private static final String CRAFT_TYPE_KEY = "vanilla_craft_type";
     private static final CraftType[] VANILLA_TYPES = {
         CraftType.VANILLA_CRAFTING_TABLE,
@@ -78,10 +74,12 @@ public class MEVanillaPatternTerminal extends METerminal {
         return 48;
     }
 
+    @Override
     public int[] getCraftSlots() {
         return new int[] {6, 7, 8, 15, 16, 17, 24, 25, 26};
     }
 
+    @Override
     public int[] getCraftOutputSlots() {
         return new int[] {42, 43, 44};
     }
@@ -98,10 +96,12 @@ public class MEVanillaPatternTerminal extends METerminal {
         return 22;
     }
 
+    @Override
     public int getPatternSlot() {
         return 4;
     }
 
+    @Override
     public int getPatternOutputSlot() {
         return 40;
     }
@@ -190,43 +190,25 @@ public class MEVanillaPatternTerminal extends METerminal {
     }
 
     private void makePattern(Block block, Player player) {
-        BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
+        BlockMenu blockMenu = PatternEncoder.prepare(this, block);
         if (blockMenu == null) return;
-        ItemStack out = blockMenu.getItemInSlot(getPatternOutputSlot());
-        if (out != null && !out.getType().isAir()) return;
-        if (!PatternUtils.tryAutoFillBlankPattern(blockMenu, getPatternSlot(), block)) return;
         ItemStack in = blockMenu.getItemInSlot(getPatternSlot());
 
         CraftType vanillaType = getStoredVanillaType(block);
         ItemStack toOut = SlimeAEItems.ENCODED_PATTERN.clone();
         toOut.setAmount(1);
 
-        CraftingRecipe recipe = null;
-        if (vanillaType == CraftType.VANILLA_CRAFTING_TABLE) {
-            recipe = makeVanillaCraftingPattern(blockMenu);
-        } else {
-            recipe = makeProcessPattern(blockMenu, vanillaType);
-        }
-
+        CraftingRecipe recipe = vanillaType == CraftType.VANILLA_CRAFTING_TABLE
+                ? makeVanillaCraftingPattern(blockMenu)
+                : makeProcessPattern(blockMenu, vanillaType);
         if (recipe == null) return;
         in.subtract();
         Pattern.setRecipe(toOut, recipe);
-        finishPattern(player, blockMenu, toOut, recipe);
-    }
-
-    /** 编码成功后自动载入网络；失败时保留在输出槽兜底，避免样板丢失。 */
-    private void finishPattern(Player player, BlockMenu blockMenu, ItemStack toOut, CraftingRecipe recipe) {
-        if (!PatternAutoLoader.load(player, blockMenu.getLocation(), toOut, recipe)) {
-            blockMenu.replaceExistingItem(getPatternOutputSlot(), toOut);
-        }
+        PatternEncoder.loadOrOutput(this, blockMenu, player, toOut, recipe);
     }
 
     private CraftingRecipe makeVanillaCraftingPattern(BlockMenu blockMenu) {
-        List<ItemStack> inputList = new ArrayList<>();
-        for (int slot : getCraftSlots()) {
-            inputList.add(blockMenu.getItemInSlot(slot));
-        }
-        ItemStack[] inputs = inputList.toArray(ItemStack[]::new);
+        ItemStack[] inputs = PatternEncoder.readGrid(blockMenu, getCraftSlots());
 
         boolean hasSlimefunItem = Arrays.stream(inputs)
                 .filter(Objects::nonNull)
@@ -238,16 +220,8 @@ public class MEVanillaPatternTerminal extends METerminal {
     }
 
     private CraftingRecipe makeProcessPattern(BlockMenu blockMenu, CraftType type) {
-        ItemStack[] inputs = Arrays.stream(getCraftSlots())
-                .mapToObj(blockMenu::getItemInSlot)
-                .filter(Objects::nonNull)
-                .filter(x -> !x.getType().isAir())
-                .toArray(ItemStack[]::new);
-        ItemStack[] outputs = Arrays.stream(getCraftOutputSlots())
-                .mapToObj(blockMenu::getItemInSlot)
-                .filter(Objects::nonNull)
-                .filter(x -> !x.getType().isAir())
-                .toArray(ItemStack[]::new);
+        ItemStack[] inputs = PatternEncoder.readItems(blockMenu, getCraftSlots());
+        ItemStack[] outputs = PatternEncoder.readItems(blockMenu, getCraftOutputSlots());
         if (inputs.length == 0 || outputs.length == 0) return null;
 
         ItemStack input = inputs[0];
@@ -255,64 +229,11 @@ public class MEVanillaPatternTerminal extends METerminal {
 
         if (me.ddggdd135.slimeae.utils.ItemUtils.getSlimefunId(input) != null) return null;
 
-        CraftingRecipe found = VanillaRecipeUtils.findRecipeByOutput(input, output, type);
-        if (found != null) return found;
-
-        List<CraftingRecipe> recipes = VanillaRecipeUtils.getRecipesForType(input, type);
-        if (recipes.isEmpty()) return null;
-        for (CraftingRecipe recipe : recipes) {
-            if (recipe.getOutput().length > 0 && recipe.getOutput()[0].getType() == output.getType()) {
-                return recipe;
-            }
-        }
-        return null;
+        return VanillaRecipeUtils.findRecipeByOutput(input, output, type);
     }
 
     private void handleRecipeSelect(@Nonnull Block block, @Nonnull Player player, boolean shiftClick) {
-        BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
-        if (blockMenu == null) return;
-
-        NetworkInfo info = me.ddggdd135.slimeae.SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-        CraftType vanillaType = getStoredVanillaType(block);
-
-        List<ItemStack> inputList = new ArrayList<>();
-        for (int slot : getCraftSlots()) {
-            inputList.add(blockMenu.getItemInSlot(slot));
-        }
-        ItemStack[] inputs = inputList.toArray(ItemStack[]::new);
-
-        Runnable backAction = () -> {
-            BlockMenu menu = StorageCacheUtils.getMenu(block.getLocation());
-            if (menu != null) menu.open(player);
-        };
-
-        RecipeSelectMenu.open(player, inputs, vanillaType, backAction, recipe -> {
-            BlockMenu actualMenu = StorageCacheUtils.getMenu(block.getLocation());
-            if (actualMenu == null) return;
-
-            if (shiftClick && info != null) {
-                NetworkRecipeFetch.moveRecipeFromNetwork(actualMenu, info.getStorage(), recipe, getCraftSlots(), false);
-            }
-
-            if (!PatternUtils.tryAutoFillBlankPattern(actualMenu, getPatternSlot(), block)) {
-                actualMenu.open(player);
-                return;
-            }
-            ItemStack patternIn = actualMenu.getItemInSlot(getPatternSlot());
-
-            ItemStack patternOut = actualMenu.getItemInSlot(getPatternOutputSlot());
-            if (patternOut != null && !patternOut.getType().isAir()) {
-                actualMenu.open(player);
-                return;
-            }
-
-            ItemStack toOut = SlimeAEItems.ENCODED_PATTERN.clone();
-            toOut.setAmount(1);
-            patternIn.subtract();
-            Pattern.setRecipe(toOut, recipe);
-            finishPattern(player, actualMenu, toOut, recipe);
-            actualMenu.open(player);
-        });
+        PatternEncoder.openSelection(this, block, player, shiftClick, () -> getStoredVanillaType(block));
     }
 
     @Override
@@ -331,11 +252,6 @@ public class MEVanillaPatternTerminal extends METerminal {
                 clearSortedItemsCache(b.getLocation());
             }
         };
-    }
-
-    @Override
-    public boolean fastInsert() {
-        return super.fastInsert();
     }
 
     @Override

@@ -10,10 +10,7 @@ import io.github.thebusybiscuit.slimefun4.core.handlers.BlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.implementation.handlers.SimpleBlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.libraries.dough.collections.Pair;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
-import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import javax.annotation.OverridingMethodsMustInvokeSuper;
@@ -186,53 +183,18 @@ public class MEInterface extends TickingBlock
     @Nonnull
     @Override
     public Block[] getCraftingDevices(@Nonnull Block block) {
-        List<Block> result = new ArrayList<>();
-        for (BlockFace blockFace : VaildBlockFace) {
-            Block relative = block.getRelative(blockFace);
-            SlimefunBlockData blockData = StorageCacheUtils.getBlock(relative.getLocation());
-            if (blockData == null || blockData.isPendingRemove()) continue;
-            SlimefunItem slimefunItem = SlimefunItem.getById(blockData.getSfId());
-            if (slimefunItem instanceof IMECraftDevice) result.add(relative);
-        }
-        return result.toArray(Block[]::new);
+        return PatternInterfaceRecipes.findDevices(block, VaildBlockFace);
     }
 
     @Nonnull
     @Override
     public CraftingRecipe[] getSupportedRecipes(@Nonnull Block block) {
-        Set<CraftingRecipe> result = new HashSet<>();
-        Block[] devices = getCraftingDevices(block);
-        for (Block device : devices) {
-            SlimefunBlockData blockData = StorageCacheUtils.getBlock(device.getLocation());
-            if (blockData == null || blockData.isPendingRemove()) continue;
-            SlimefunItem slimefunItem = SlimefunItem.getById(blockData.getSfId());
-            if (slimefunItem instanceof IMECraftDevice IMECraftDevice) {
-                for (CraftingRecipe recipe : getRecipes(block)) {
-                    if (result.contains(recipe)) continue;
-                    if (IMECraftDevice.isSupport(device, recipe)) result.add(recipe);
-                }
-            }
-        }
-        return result.toArray(CraftingRecipe[]::new);
+        return PatternInterfaceRecipes.supportedRecipes(getCraftingDevices(block), () -> getRecipes(block));
     }
 
     @Nonnull
     public CraftingRecipe[] getRecipes(@Nonnull Block block) {
-        BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
-        if (blockMenu == null) return new CraftingRecipe[0];
-        Set<CraftingRecipe> result = new HashSet<>();
-        for (int slot : getPatternSlots()) {
-            ItemStack patternItem = blockMenu.getItemInSlot(slot);
-            if (patternItem == null || patternItem.getType().isAir()) continue;
-            try {
-                if (ItemUtils.getSlimefunItemFast(patternItem, Pattern.class) == null) continue;
-                CraftingRecipe recipe = Pattern.getRecipe(patternItem);
-                if (recipe == null) continue;
-                result.add(recipe);
-            } catch (NullPointerException | IllegalStateException ignored) {
-            }
-        }
-        return result.toArray(CraftingRecipe[]::new);
+        return PatternInterfaceRecipes.readRecipes(block, this::getPatternSlots);
     }
 
     @Override

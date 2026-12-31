@@ -2,10 +2,10 @@ package me.ddggdd135.slimeae.core.commands.subcommands;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.logging.Level;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.utils.ColorService;
-import de.tr7zw.changeme.nbtapi.NBT;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.SubCommand;
 import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
@@ -62,12 +62,15 @@ public class CleanCommand extends SubCommand {
             commandSender.sendMessage(ColorService.component("&e该存储元件不属于本服务器"));
             return false;
         }
-        UUID uuid = NBT.get(itemStack, x -> {
-            return x.getUUID(MEItemStorageCell.UUID_KEY);
-        });
+        UUID uuid = MEStorageCellCache.uuidOf(itemStack);
         if (uuid == null) {
             commandSender.sendMessage(ColorService.component("&e该存储元件尚未绑定数据"));
             return false;
+        }
+
+        // 在换手前更新旧版清理提示。异步任务结束时不再操作玩家手中的物品。
+        if (MEStorageCellCache.replaceLegacyOversizeLore(itemStack)) {
+            player.getInventory().setItemInMainHand(itemStack);
         }
 
         // 查询异常 CUSTOM 模板 + 落盘 journal + 应用 checkpoint 全部放到 checkpoint 线程，
@@ -84,7 +87,7 @@ public class CleanCommand extends SubCommand {
             } catch (Exception e) {
                 SlimeAEPlugin.getInstance()
                         .getLogger()
-                        .warning("Async clean customdata failed for " + cellUuid + ": " + e.getMessage());
+                        .log(Level.WARNING, "Async clean customdata failed for " + cellUuid, e);
                 Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
                     if (player.isOnline()) {
                         player.sendMessage(ColorService.component("&c清理失败，请查看后台日志"));
@@ -99,20 +102,8 @@ public class CleanCommand extends SubCommand {
     }
 
     private void finishClean(@Nonnull Player player, @Nonnull UUID uuid, int removed) {
+        // 清理完成不代表库存和过滤器都能重新读取。保留异常提示，直至下一次成功加载。
         MEStorageCellCache.clearCache(uuid);
-        // 清理期间玩家可能已换手或下线：仅当仍手持同一元件时才更新 lore
-        if (player.isOnline()) {
-            ItemStack held = player.getInventory().getItemInMainHand();
-            UUID heldUuid = null;
-            if (MEItemStorageCell.isStorageCell(held)) {
-                heldUuid = NBT.get(held, x -> {
-                    return x.getUUID(MEItemStorageCell.UUID_KEY);
-                });
-            }
-            if (uuid.equals(heldUuid)) {
-                MEStorageCellCache.removeOversizeLore(held);
-            }
-        }
 
         for (NetworkInfo info : SlimeAEPlugin.getNetworkData().AllNetworkData) {
             if (!info.isDisposed()) info.setNeedsStorageUpdate(true);
@@ -121,7 +112,7 @@ public class CleanCommand extends SubCommand {
         if (!player.isOnline()) return;
         if (removed > 0) {
             player.sendMessage(
-                    ColorService.component("&a成功清除了 " + removed + " 条CUSTOM模板数据，元件已恢复正常"));
+                    ColorService.component("&a成功清除了 " + removed + " 条CUSTOM模板数据，请使用 /ae viewitems 检查元件。"));
         } else {
             player.sendMessage(ColorService.component("&a该元件没有需要清理的CUSTOM模板数据"));
         }

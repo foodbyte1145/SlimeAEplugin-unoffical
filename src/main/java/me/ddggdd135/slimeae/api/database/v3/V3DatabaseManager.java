@@ -74,7 +74,7 @@ public class V3DatabaseManager {
         }
         schemaManager.markSchemaVersion3();
 
-        templateRegistry.preloadAll();
+        // 模板随元件在后台分批预取，启动时不把全服 CUSTOM 数据读入内存。
         reskinController.preloadCache();
         switchOwnerRegistry.init();
         checkpointTask.replayPendingJournal();

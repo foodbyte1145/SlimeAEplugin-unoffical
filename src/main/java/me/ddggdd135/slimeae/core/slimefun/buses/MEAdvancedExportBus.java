@@ -136,12 +136,7 @@ public class MEAdvancedExportBus extends MEAdvancedBus implements ISettingSlotHo
 
         data.setDirections(getDirections(location));
 
-        ItemStack[] itemStacks = new ItemStack[getSettingSlots().length];
-        for (int i = 0; i < getSettingSlots().length; i++) {
-            int slot = getSettingSlots()[i];
-            itemStacks[i] = blockMenu.getItemInSlot(slot);
-        }
-        data.setItemStacks(itemStacks);
+        data.setItemStacks(ExportBusSettings.read(blockMenu, this));
 
         return data;
     }
@@ -160,13 +155,7 @@ public class MEAdvancedExportBus extends MEAdvancedBus implements ISettingSlotHo
             setDirection(blockMenu, blockFace);
         }
 
-        ItemStack[] itemStacks = meAdvancedExportBusData.getItemStacks();
-
-        for (int i = 0; i < getSettingSlots().length; i++) {
-            int slot = getSettingSlots()[i];
-            blockMenu.replaceExistingItem(slot, itemStacks[i]);
-        }
-        ISettingSlotHolder.cache.remove(location);
+        ExportBusSettings.apply(blockMenu, this, meAdvancedExportBusData.getItemStacks(), location);
     }
 
     public boolean hasData(@Nonnull Location location) {

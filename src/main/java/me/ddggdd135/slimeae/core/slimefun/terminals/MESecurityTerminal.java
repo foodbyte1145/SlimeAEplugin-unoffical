@@ -135,11 +135,6 @@ public class MESecurityTerminal extends METerminal {
     }
 
     @Override
-    public boolean fastInsert() {
-        return super.fastInsert();
-    }
-
-    @Override
     public int getJEGFindingButtonSlot() {
         return 49;
     }

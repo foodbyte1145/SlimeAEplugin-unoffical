@@ -39,9 +39,9 @@ auto-crafting:
 network:
   topology-verify-interval-ticks: 160
   topology-verify-max-per-pass: 8
-  # 单个存储元件允许加载的 CUSTOM(NBT 序列化)物品模板种类上限；超限跳过加载并告警，
-  # 防止异常数据的元件在 loadData 中因大量 Bukkit 反序列化卡死主线程。设为 0 或负数不限制。
-  storage-max-custom-templates-per-cell: 2048
+  # 元件后台加载每批最多处理的库存行数（1～512），每批约 8ms 后也会让出名额。
+  # 旧配置 storage-max-custom-templates-per-cell 已停用，CUSTOM 模板数量不再限制读取。
+  storage-load-batch-size: 128
 
 # 耗电机制设置
 power:

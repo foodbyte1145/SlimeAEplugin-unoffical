@@ -1,5 +1,7 @@
 package me.ddggdd135.slimeae.api.database.v3;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -8,9 +10,11 @@ import java.security.MessageDigest;
 import java.util.Base64;
 import java.sql.*;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.logging.Logger;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.libs.gugulib.GuguLibSupport;
@@ -153,10 +157,11 @@ public class ExportImportManager {
                     long tplId = rs.getLong("tpl_id");
                     long amount = rs.getLong("amount");
                     String itemId = rs.getString("item_id");
-                    if (itemId == null) {
-                        logger.warning("[SlimeAE] 导出元件 " + cellUuid + " 跳过缺失模板 tpl_id=" + tplId
-                                + ", amount=" + amount);
-                        continue;
+                    String itemData = rs.getString("item_data");
+                    if (itemId == null || itemId.isBlank()
+                            || ("CUSTOM".equals(itemId) && (itemData == null || itemData.isBlank()))) {
+                        // 导出中断前尚未替换旧文件，避免把残缺快照当作完整备份。
+                        throw new SQLException("元件 " + cellUuid + " 缺少有效模板，无法完整导出 tpl_id=" + tplId);
                     }
                     StringBuilder item = new StringBuilder();
                     item.append("{\"tpl_id\":")
@@ -165,7 +170,6 @@ public class ExportImportManager {
                             .append(escape(itemId))
                             .append("\",\"amount\":")
                             .append(amount);
-                    String itemData = rs.getString("item_data");
                     if (itemData != null && !itemData.isBlank()) {
                         // 去掉 Base64 MIME 的 CRLF，导出为连续单行；兼容旧含换行模板的哈希复用。
                         String compact = compactBase64(itemData);
@@ -181,18 +185,22 @@ public class ExportImportManager {
     }
 
     public int importCell(File file) throws Exception {
-        String content = Files.readString(file.toPath(), StandardCharsets.UTF_8);
-
-        int arrStart = findItemsArrayStart(content);
-        if (arrStart < 0) throw new IllegalArgumentException("Invalid export format: no items array");
-
-        // 只在 cell_meta 段内解析元信息，避免 filter_json 或 items 中的同名字段干扰。
-        int metaEnd = content.lastIndexOf('}', arrStart);
-        String metaSection = metaEnd > 0 ? content.substring(0, metaEnd + 1) : content;
-        String cellUuid = extractJsonString(metaSection, "uuid");
-        if (cellUuid == null) throw new IllegalArgumentException("Invalid export format: no cell uuid");
-
-        long size = extractJsonLong(metaSection, "size");
+        JsonObject root;
+        try (Reader reader = Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8)) {
+            root = JsonParser.parseReader(reader).getAsJsonObject();
+        }
+        if (!root.has("cell_meta") || !root.get("cell_meta").isJsonObject()
+                || !root.has("items") || !root.get("items").isJsonArray()) {
+            throw new IllegalArgumentException("Invalid export format: missing cell_meta or items");
+        }
+        JsonObject meta = root.getAsJsonObject("cell_meta");
+        String cellUuid = readString(meta, "uuid");
+        if (cellUuid == null || !UUID.fromString(cellUuid).toString().equalsIgnoreCase(cellUuid)) {
+            throw new IllegalArgumentException("Invalid export format: invalid cell uuid");
+        }
+        long size = meta.has("size") ? readLong(meta, "size") : 0;
+        if (size < 0) throw new IllegalArgumentException("Invalid export format: negative cell size");
+        var items = root.getAsJsonArray("items");
         String serverUuid = GuguLibSupport.getServerUUID().toString();
         long now = System.currentTimeMillis();
 
@@ -205,7 +213,10 @@ public class ExportImportManager {
                     ps.setString(2, serverUuid);
                     ps.setLong(3, size);
                     ps.setLong(4, 0);
-                    String filterJson = extractJsonString(metaSection, "filter_json");
+                    String filterJson = readString(meta, "filter_json");
+                    if (connMgr.isMysql() && filterJson != null && ItemTemplateRegistry.exceedsMysqlText(filterJson)) {
+                        throw new SQLException("元件过滤器超过 MySQL TEXT 字段容量，拒绝导入截断数据");
+                    }
                     ps.setString(5, filterJson);
                     ps.setString(6, null);
                     ps.setLong(7, now);
@@ -213,19 +224,24 @@ public class ExportImportManager {
                     ps.executeUpdate();
                 }
 
-                int arrEnd = findClosingBracket(content, arrStart);
-                if (arrStart >= 0 && arrEnd > arrStart) {
-                    String arrContent = content.substring(arrStart + 1, arrEnd);
-                    List<String> itemJsons = splitJsonArray(arrContent);
+                if (items.size() > 0) {
+                    Set<Long> imported = new HashSet<>();
                     long totalStored = 0;
                     try (PreparedStatement ps = conn.prepareStatement(ddl.upsertCellItem())) {
-                        for (String itemJson : itemJsons) {
-                            String itemId = extractJsonString(itemJson, "item_id");
-                            String itemData = extractJsonString(itemJson, "item_data");
-                            long amount = extractJsonLong(itemJson, "amount");
-                            if (itemId == null || amount <= 0) continue;
+                        for (var entry : items) {
+                            if (!entry.isJsonObject()) throw new SQLException("元件 " + cellUuid + " 包含无效物品行");
+                            JsonObject item = entry.getAsJsonObject();
+                            String itemId = readString(item, "item_id");
+                            String itemData = readString(item, "item_data");
+                            long amount = readLong(item, "amount");
+                            if (itemId == null || itemId.isBlank() || amount <= 0 || amount > Long.MAX_VALUE - totalStored) {
+                                throw new SQLException("元件 " + cellUuid + " 包含无效物品记录或库存数量溢出");
+                            }
                             long dataHash = ItemTemplateRegistry.computeItemDataHash(itemId, itemData);
                             long tplId = ensureTemplate(conn, itemId, itemData, dataHash);
+                            if (!imported.add(tplId)) {
+                                throw new SQLException("元件 " + cellUuid + " 导入时出现重复模板，tpl_id=" + tplId);
+                            }
                             ps.setString(1, cellUuid);
                             ps.setLong(2, tplId);
                             ps.setLong(3, amount);
@@ -246,7 +262,7 @@ public class ExportImportManager {
                     }
                 }
                 conn.commit();
-            } catch (SQLException e) {
+            } catch (SQLException | RuntimeException e) {
                 conn.rollback();
                 throw e;
             }
@@ -255,19 +271,25 @@ public class ExportImportManager {
     }
 
     private long ensureTemplate(Connection conn, String itemId, String itemData, long dataHash) throws SQLException {
-        String selectSql = "SELECT tpl_id FROM ae_v3_item_templates WHERE item_id = ? AND item_data_hash = ?";
-        Long existing = queryTemplateId(conn, selectSql, itemId, dataHash);
+        if ("CUSTOM".equals(itemId) && (itemData == null || itemData.isBlank())) {
+            // 必须走 importCell 的事务回滚，不可跳过坏行后提交其余库存。
+            throw new SQLException("拒绝导入空 CUSTOM 模板");
+        }
+        Long existing = queryTemplateId(conn, itemId, itemData, dataHash);
         if (existing != null) return existing;
 
         // 新版导出把 MIME Base64 压成单行；双向检查 compact/MIME 形式，复用库中同一模板避免重复膨胀。
         String alternative = compactBase64(itemData);
         if (alternative == null) alternative = mimeBase64(itemData);
-        if (alternative != null && !alternative.equals(itemData)) {
+        if (alternative != null && !alternative.isBlank() && !alternative.equals(itemData)) {
             existing = queryTemplateId(
-                    conn, selectSql, itemId, ItemTemplateRegistry.computeItemDataHash(itemId, alternative));
+                    conn, itemId, alternative, ItemTemplateRegistry.computeItemDataHash(itemId, alternative));
             if (existing != null) return existing;
         }
 
+        if (connMgr.isMysql() && itemData != null && ItemTemplateRegistry.exceedsMysqlText(itemData)) {
+            throw new SQLException("单条物品数据超过 MySQL TEXT 字段容量，拒绝导入截断模板");
+        }
         String insertSql = ddl.insertIgnore()
                 + " INTO ae_v3_item_templates (item_id, item_data, item_data_hash, crc32, created_at) VALUES (?, ?, ?, ?, ?)";
         try (PreparedStatement ps = conn.prepareStatement(insertSql, Statement.RETURN_GENERATED_KEYS)) {
@@ -276,26 +298,34 @@ public class ExportImportManager {
             ps.setLong(3, dataHash);
             ps.setInt(4, CRC32Utils.computeTemplate(itemId, itemData));
             ps.setLong(5, System.currentTimeMillis());
-            ps.executeUpdate();
-            try (ResultSet rs = ps.getGeneratedKeys()) {
-                if (rs.next()) return rs.getLong(1);
+            // SQLite 忽略冲突时，生成键可能仍是本连接上一次插入的 ID。
+            if (ps.executeUpdate() > 0) {
+                try (ResultSet rs = ps.getGeneratedKeys()) {
+                    if (rs.next()) return rs.getLong(1);
+                }
             }
         }
-        existing = queryTemplateId(conn, selectSql, itemId, dataHash);
+        existing = queryTemplateId(conn, itemId, itemData, dataHash);
         if (existing != null) return existing;
         throw new SQLException("Failed to ensure template for itemId=" + itemId);
     }
 
-    @Nullable private static Long queryTemplateId(Connection conn, String sql, String itemId, long dataHash)
+    @Nullable private static Long queryTemplateId(Connection conn, String itemId, String itemData, long dataHash)
             throws SQLException {
+        String sql = "SELECT tpl_id, item_data FROM ae_v3_item_templates WHERE item_id = ? AND item_data_hash = ?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, itemId);
             ps.setLong(2, dataHash);
             try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) return rs.getLong(1);
+                if (!rs.next()) return null;
+                long tplId = rs.getLong(1);
+                // 空模板或被修改的旧记录可能仍带着原始物品的哈希，不能据此绑定新库存。
+                if ("CUSTOM".equals(itemId) && !itemData.equals(rs.getString(2))) {
+                    throw new SQLException("CUSTOM 模板数据与导入内容不一致，tpl_id=" + tplId);
+                }
+                return tplId;
             }
         }
-        return null;
     }
 
     /** 去掉 MIME Base64 中的 CRLF；含字面反斜杠的历史坏数据不在此处理，交由 SerializeUtils 修复。 */
@@ -338,150 +368,26 @@ public class ExportImportManager {
         }
     }
 
-    /**
-     * 单遍解析 JSON 字符串值，完整还原 {@link #escape(String)} 写入的转义序列。
-     *
-     * <p>旧实现只反转义 {@code \"} 与 {@code \\}，漏掉了 {@code \r} / {@code \n}。
-     * 而 Base64 MIME 编码每 76 字符插入 CRLF，导出时会被转义为字面 {@code \r\n}；
-     * 导入后未还原就入库，导致 {@code Base64.getMimeDecoder()} 把字面 {@code r}/{@code n}
-     * 当有效 Base64 字符解码，引发 "Last unit does not have enough valid bits" 与
-     * {@code UTFDataFormatException}。
-     */
-    private static String extractJsonString(String json, String key) {
-        int start = findJsonValueStart(json, key);
-        if (start < 0 || start >= json.length() || json.charAt(start) != '"') return null;
-        start++;
-        StringBuilder sb = new StringBuilder();
-        for (int i = start; i < json.length(); i++) {
-            char c = json.charAt(i);
-            if (c == '"') return sb.toString();
-            if (c != '\\' || i + 1 >= json.length()) {
-                sb.append(c);
-                continue;
-            }
-            char next = json.charAt(++i);
-            switch (next) {
-                case '"' -> sb.append('"');
-                case '\\' -> sb.append('\\');
-                case '/' -> sb.append('/');
-                case 'b' -> sb.append('\b');
-                case 'f' -> sb.append('\f');
-                case 'n' -> sb.append('\n');
-                case 'r' -> sb.append('\r');
-                case 't' -> sb.append('\t');
-                case 'u' -> {
-                    if (i + 4 < json.length()) {
-                        try {
-                            sb.append((char) Integer.parseInt(json.substring(i + 1, i + 5), 16));
-                            i += 4;
-                        } catch (NumberFormatException ignored) {
-                            sb.append('u');
-                        }
-                    } else {
-                        sb.append('u');
-                    }
-                }
-                default -> sb.append(next);
-            }
+    /** 用 JSON 解析器还原 MIME Base64 中的换行，拒绝把非文本字段强制转成字符串。 */
+    @Nullable private static String readString(JsonObject object, String key) throws SQLException {
+        var field = object.get(key);
+        if (field == null || field.isJsonNull()) return null;
+        if (!field.isJsonPrimitive() || !field.getAsJsonPrimitive().isString()) {
+            throw new SQLException("元件导入字段应为字符串 " + key);
         }
-        return null;
+        return field.getAsString();
     }
 
-    private static long extractJsonLong(String json, String key) {
-        int start = findJsonValueStart(json, key);
-        if (start < 0) return 0;
-        int end = start;
-        while (end < json.length() && (Character.isDigit(json.charAt(end)) || json.charAt(end) == '-')) {
-            end++;
+    private static long readLong(JsonObject object, String key) throws SQLException {
+        var field = object.get(key);
+        if (field == null || !field.isJsonPrimitive() || !field.getAsJsonPrimitive().isNumber()) {
+            throw new SQLException("元件导入字段应为整数 " + key);
         }
-        if (end == start) return 0;
         try {
-            return Long.parseLong(json.substring(start, end));
+            // JsonElement.getAsLong 会截断小数，也可能将超出范围的值截成普通库存数量。
+            return Long.parseLong(field.getAsString());
         } catch (NumberFormatException e) {
-            return 0;
+            throw new SQLException("元件导入字段超出整数范围或格式无效 " + key, e);
         }
-    }
-
-    /** 定位 key 的冒号后第一个非空白字符，兼容紧凑与缩进格式化 JSON。 */
-    private static int findJsonValueStart(String json, String key) {
-        String keyToken = "\"" + key + "\"";
-        int idx = json.indexOf(keyToken);
-        if (idx < 0) return -1;
-        int pos = idx + keyToken.length();
-        while (pos < json.length() && Character.isWhitespace(json.charAt(pos))) pos++;
-        if (pos >= json.length() || json.charAt(pos) != ':') return -1;
-        pos++;
-        while (pos < json.length() && Character.isWhitespace(json.charAt(pos))) pos++;
-        return pos;
-    }
-
-    /** 定位 "items" 后的 '['，兼容 "items":[ 与 "items": [ 等格式化空白。 */
-    private static int findItemsArrayStart(String content) {
-        int key = content.indexOf("\"items\"");
-        if (key < 0) return -1;
-        int colon = content.indexOf(':', key + 7);
-        if (colon < 0) return -1;
-        for (int i = colon + 1; i < content.length(); i++) {
-            char c = content.charAt(i);
-            if (Character.isWhitespace(c)) continue;
-            return c == '[' ? i : -1;
-        }
-        return -1;
-    }
-
-    /** 从 '[' 出发做括号匹配，跳过字符串内字符，返回对应的 ']' 下标。 */
-    private static int findClosingBracket(String json, int openIndex) {
-        if (openIndex < 0 || openIndex >= json.length() || json.charAt(openIndex) != '[') return -1;
-        int depth = 0;
-        boolean inString = false;
-        boolean escaped = false;
-        for (int i = openIndex; i < json.length(); i++) {
-            char c = json.charAt(i);
-            if (inString) {
-                if (escaped) escaped = false;
-                else if (c == '\\') escaped = true;
-                else if (c == '"') inString = false;
-                continue;
-            }
-            if (c == '"') inString = true;
-            else if (c == '[' || c == '{') depth++;
-            else if (c == ']' || c == '}') {
-                depth--;
-                if (depth == 0) return i;
-            }
-        }
-        return -1;
-    }
-
-    private static List<String> splitJsonArray(String content) {
-        List<String> results = new ArrayList<>();
-        int depth = 0;
-        int start = -1;
-        boolean inString = false;
-        boolean escaped = false;
-        for (int i = 0; i < content.length(); i++) {
-            char c = content.charAt(i);
-            if (inString) {
-                if (escaped) escaped = false;
-                else if (c == '\\') escaped = true;
-                else if (c == '"') inString = false;
-                continue;
-            }
-            if (c == '"') {
-                inString = true;
-                continue;
-            }
-            if (c == '{') {
-                if (depth == 0) start = i;
-                depth++;
-            } else if (c == '}') {
-                depth--;
-                if (depth == 0 && start >= 0) {
-                    results.add(content.substring(start, i + 1));
-                    start = -1;
-                }
-            }
-        }
-        return results;
     }
 }

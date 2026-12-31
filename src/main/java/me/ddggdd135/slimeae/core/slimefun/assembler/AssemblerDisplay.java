@@ -3,12 +3,14 @@ package me.ddggdd135.slimeae.core.slimefun.assembler;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import java.lang.ref.WeakReference;
 import java.util.Map;
+import java.util.function.IntSupplier;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
 import me.ddggdd135.slimeae.tasks.NetworkMetrics;
+import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -20,6 +22,7 @@ import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.world.ChunkUnloadEvent;
 import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.ItemStack;
 
 /** 显示只在主线程处理，异步 Slimefun ticker 不接触库存。 */
 public final class AssemblerDisplay implements Listener {
@@ -158,5 +161,31 @@ public final class AssemblerDisplay implements Listener {
         NetworkMetrics stats = SlimeAEPlugin.getNetworkTicker().getMetrics();
         if (stats != null) stats.displayChanged();
         return true;
+    }
+
+    // 输出槽可由附属子类重写，仍在清空和写入时分别求值。
+    static void render(
+            BlockMenu menu,
+            @Nullable CraftingRecipe recipe,
+            int[] inputSlots,
+            IntSupplier outputSlot,
+            ItemStack empty) {
+        for (int slot : inputSlots) {
+            ItemUtils.replaceMenuItem(menu, slot, empty);
+        }
+        ItemUtils.replaceMenuItem(menu, outputSlot.getAsInt(), empty);
+        if (recipe == null) return;
+
+        ItemStack[] input = recipe.getInput();
+        for (int i = 0; i < input.length && i < inputSlots.length; i++) {
+            ItemStack item = input[i];
+            if (item == null || item.getType().isAir()) continue;
+            ItemUtils.setSettingItem(menu.getInventory(), inputSlots[i], item);
+        }
+
+        ItemStack[] output = recipe.getOutput();
+        if (output.length > 0) {
+            ItemUtils.setSettingItem(menu.getInventory(), outputSlot.getAsInt(), output[0]);
+        }
     }
 }

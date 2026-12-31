@@ -23,7 +23,6 @@ import me.ddggdd135.slimeae.api.interfaces.ICardHolder;
 import me.ddggdd135.slimeae.api.interfaces.IMEVirtualCraftDevice;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
-import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenuPreset;
 import org.bukkit.block.Block;
@@ -68,27 +67,7 @@ public class LargeMolecularAssembler extends TickingBlock
         }
 
         if (!AssemblerDisplay.changed(menu, recipe)) return;
-
-        int[] inputSlots = getCraftingInputSlots();
-        for (int slot : inputSlots) {
-            ItemUtils.replaceMenuItem(menu, slot, MenuItems.EMPTY);
-        }
-
-        ItemUtils.replaceMenuItem(menu, getOutputSlot(), MenuItems.EMPTY);
-        if (recipe == null) return;
-
-        ItemStack[] input = recipe.getInput();
-        for (int i = 0; i < input.length && i < inputSlots.length; i++) {
-            ItemStack itemStack = input[i];
-            if (itemStack == null || itemStack.getType().isAir()) continue;
-            ItemUtils.setSettingItem(menu.getInventory(), inputSlots[i], itemStack);
-        }
-
-        ItemStack[] output = recipe.getOutput();
-        if (output.length > 0) {
-            ItemStack displayItem = output[0];
-            ItemUtils.setSettingItem(menu.getInventory(), getOutputSlot(), displayItem);
-        }
+        AssemblerDisplay.render(menu, recipe, getCraftingInputSlots(), this::getOutputSlot, MenuItems.EMPTY);
     }
 
     @Override

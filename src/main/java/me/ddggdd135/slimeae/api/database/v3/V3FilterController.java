@@ -1,5 +1,9 @@
 package me.ddggdd135.slimeae.api.database.v3;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -17,7 +21,6 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.annotation.Nonnull;
 import me.ddggdd135.slimeae.libs.gugulib.GuguLibSupport;
-import me.ddggdd135.slimeae.api.items.ItemHashSet;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.MEStorageCellFilterData;
 import me.ddggdd135.slimeae.utils.SerializeUtils;
@@ -40,20 +43,15 @@ public class V3FilterController {
             return new FilterSnapshot(List.copyOf(data.getFilters()), data.isReversed(), data.isFuzzy());
         }
 
-        String toJson() {
-            StringBuilder sb = new StringBuilder("{\"filters\":[");
-            boolean first = true;
+        String toJson(boolean mysql) {
+            JsonArray items = new JsonArray();
             for (ItemKey key : filters) {
-                if (!first) sb.append(',');
-                first = false;
                 String id = SerializeUtils.getId(key.getItemStack());
-                if (id == null) id = SerializeUtils.object2String(key.getItemStack());
-                sb.append('"').append(escapeJson(id)).append('"');
+                if (id == null) id = SerializeUtils.object2StringFull(key.getItemStack());
+                if (id == null || id.isBlank()) throw new IllegalStateException("拒绝保存空过滤器物品");
+                items.add(id);
             }
-            sb.append("],\"reversed\":").append(reversed);
-            sb.append(",\"fuzzy\":").append(fuzzy);
-            sb.append('}');
-            return sb.toString();
+            return encodeFilterJson(items, reversed, fuzzy, mysql);
         }
     }
 
@@ -90,23 +88,21 @@ public class V3FilterController {
         }
         String cellUuid = uuid.toString();
 
+        String json;
         String sql = "SELECT filter_json FROM ae_v3_cell_meta WHERE cell_uuid = ?";
         try (Connection conn = connMgr.getReadConnection();
                 PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, cellUuid);
             try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    String json = rs.getString("filter_json");
-                    if (json != null && !json.isEmpty()) {
-                        parseFilterJson(filterData, json);
-                    }
-                }
+                json = rs.next() ? rs.getString("filter_json") : null;
             }
         } catch (SQLException e) {
-            logger.log(Level.WARNING, "Load filter data error: " + e.getMessage(), e);
+            // 保留原始堆栈，由冷加载入口按元件限频报告。
             throw new IllegalStateException("Failed to load filter data for " + cellUuid, e);
         }
 
+        // 归还连接后再解码；失败时不允许将部分过滤条件发布为可用元件。
+        if (json != null && !json.isEmpty()) parseFilterJson(filterData, json);
         filterData.updateItemTypes();
         return filterData;
     }
@@ -145,7 +141,7 @@ public class V3FilterController {
                 boolean saved;
                 try {
                     saved = snapshot == DELETE ? deleteMeta(uuid.toString()) : saveMeta(uuid, snapshot);
-                } catch (RuntimeException e) {
+                } catch (RuntimeException | LinkageError e) {
                     // 单个过滤器序列化失败也需要退避，并继续处理其他元件。
                     logger.log(Level.WARNING, "Failed to persist filter for " + uuid, e);
                     failed = true;
@@ -193,7 +189,7 @@ public class V3FilterController {
     }
 
     private boolean saveMeta(@Nonnull UUID cellUuid, @Nonnull FilterSnapshot snapshot) {
-        String filterJson = snapshot.toJson();
+        String filterJson = snapshot.toJson(connMgr.isMysql());
         long now = System.currentTimeMillis();
         String updateSql = ddl.updateFilterJsonOnly();
         try (Connection conn = connMgr.getWriteConnection()) {
@@ -241,7 +237,7 @@ public class V3FilterController {
 
     public void ensureMeta(
             @Nonnull String cellUuid, @Nonnull String serverUuid, long size, @Nonnull MEStorageCellFilterData filter) {
-        String filterJson = buildFilterJson(filter);
+        String filterJson = FilterSnapshot.of(filter).toJson(connMgr.isMysql());
         long now = System.currentTimeMillis();
 
         String sql = ddl.upsertCellMeta();
@@ -261,86 +257,54 @@ public class V3FilterController {
         }
     }
 
-    private static String buildFilterJson(@Nonnull MEStorageCellFilterData data) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("{\"filters\":[");
-        boolean first = true;
-        for (ItemKey key : data.getFilters()) {
-            if (!first) sb.append(',');
-            first = false;
-            String id = SerializeUtils.getId(key.getItemStack());
-            if (id == null) id = SerializeUtils.object2String(key.getItemStack());
-            sb.append('"').append(escapeJson(id)).append('"');
+    static String encodeFilterJson(JsonArray items, boolean reversed, boolean fuzzy, boolean mysql) {
+        JsonObject filter = new JsonObject();
+        filter.add("filters", items);
+        filter.addProperty("reversed", reversed);
+        filter.addProperty("fuzzy", fuzzy);
+        String json = filter.toString();
+        if (mysql && ItemTemplateRegistry.exceedsMysqlText(json)) {
+            throw new IllegalStateException("过滤器数据超过 MySQL TEXT 字段容量，拒绝写入截断数据");
         }
-        sb.append("],\"reversed\":").append(data.isReversed());
-        sb.append(",\"fuzzy\":").append(data.isFuzzy());
-        sb.append('}');
-        return sb.toString();
+        return json;
     }
 
     private static void parseFilterJson(@Nonnull MEStorageCellFilterData data, @Nonnull String json) {
+        JsonObject filter;
         try {
-            int filtersStart = json.indexOf("[");
-            int filtersEnd = json.indexOf("]");
-            if (filtersStart < 0 || filtersEnd < 0) return;
-
-            String filtersStr = json.substring(filtersStart + 1, filtersEnd).trim();
-            if (!filtersStr.isEmpty()) {
-                ItemHashSet filters = data.getFilters();
-                String[] parts = splitJsonArray(filtersStr);
-                for (String part : parts) {
-                    String trimmed = part.trim();
-                    if (trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
-                        trimmed = unescapeJson(trimmed.substring(1, trimmed.length() - 1));
-                    }
-                    if (trimmed.isEmpty()) continue;
-                    ItemStack item = (ItemStack) SerializeUtils.string2Object(trimmed);
-                    if (item != null) {
-                        filters.add(item);
-                    }
-                }
+            // 旧版 MIME Base64 字符串可包含原始换行，Gson 也能读取新版转义后的换行。
+            filter = JsonParser.parseString(json).getAsJsonObject();
+        } catch (JsonParseException | IllegalStateException e) {
+            throw new IllegalStateException("元件过滤器配置损坏 UUID=" + data.getUuid(), e);
+        }
+        if (!filter.has("filters") || !filter.get("filters").isJsonArray()) {
+            throw new IllegalStateException("元件过滤器列表损坏 UUID=" + data.getUuid());
+        }
+        data.setReversed(readFlag(filter, "reversed"));
+        data.setFuzzy(readFlag(filter, "fuzzy"));
+        for (var entry : filter.getAsJsonArray("filters")) {
+            if (!entry.isJsonPrimitive() || !entry.getAsJsonPrimitive().isString() || entry.getAsString().isBlank()) {
+                throw new IllegalStateException("元件过滤器物品无效 UUID=" + data.getUuid());
             }
-
-            String rest = json.substring(filtersEnd + 1);
-            if (rest.contains("\"reversed\":true")) {
-                data.setReversed(true);
+            String value = entry.getAsString();
+            Object decoded = SerializeUtils.string2Object(value, cause -> {
+                throw new IllegalStateException("元件过滤器物品反序列化失败 UUID=" + data.getUuid(), cause);
+            });
+            if (decoded instanceof ItemStack item) {
+                data.getFilters().add(item);
+            } else if (!value.startsWith("SLIMEFUN_") && !value.startsWith("VANILLA_")) {
+                // 保留旧服缺少附属或材质时的兼容行为。无法还原的自定义过滤器不得静默丢失。
+                throw new IllegalStateException("元件过滤器物品无效 UUID=" + data.getUuid());
             }
-            if (rest.contains("\"fuzzy\":true")) {
-                data.setFuzzy(true);
-            }
-        } catch (Exception e) {
-            logger.log(Level.WARNING, "Parse filter JSON error: " + e.getMessage(), e);
         }
     }
 
-    private static String[] splitJsonArray(String s) {
-        java.util.List<String> result = new java.util.ArrayList<>();
-        int depth = 0;
-        int start = 0;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '"') {
-                i++;
-                while (i < s.length() && s.charAt(i) != '"') {
-                    if (s.charAt(i) == '\\') i++;
-                    i++;
-                }
-            } else if (c == ',' && depth == 0) {
-                result.add(s.substring(start, i));
-                start = i + 1;
-            }
+    private static boolean readFlag(JsonObject filter, String name) {
+        var flag = filter.get(name);
+        if (flag == null) return false;
+        if (!flag.isJsonPrimitive() || !flag.getAsJsonPrimitive().isBoolean()) {
+            throw new IllegalStateException("无效的元件过滤器开关 " + name);
         }
-        if (start < s.length()) {
-            result.add(s.substring(start));
-        }
-        return result.toArray(new String[0]);
-    }
-
-    private static String escapeJson(String s) {
-        return s.replace("\\", "\\\\").replace("\"", "\\\"");
-    }
-
-    private static String unescapeJson(String s) {
-        return s.replace("\\\"", "\"").replace("\\\\", "\\");
+        return flag.getAsBoolean();
     }
 }

@@ -546,6 +546,24 @@ public class RecipeUtils {
         if (!generation.pending()) SlimeAEPlugin.getInstance().getLogger().info(generation.summary());
     }
 
+    private static boolean matchesRecipeInputs(ItemStack[] recipe, ItemStack[] inputs, boolean copyNonAir) {
+        int length = Math.max(recipe.length, inputs.length);
+        for (int i = 0; i < length; i++) {
+            ItemStack expected = i < recipe.length ? recipe[i] : null;
+            ItemStack actual = i < inputs.length ? inputs[i] : null;
+            // InfinityLib 的配方可能含快照，只复制比较到的非空气物品。
+            if (copyNonAir && expected != null && !expected.getType().isAir()) {
+                expected = copyInfinityItem(expected);
+            }
+            if (!SlimefunUtils.isItemSimilar(expected, actual, true, false)) return false;
+        }
+        return true;
+    }
+
+    private static ItemStack copyInfinityItem(ItemStack item) {
+        return item instanceof ItemStackSnapshot snap ? ItemStackSnapshotUtils.clone(snap) : new ItemStack(item);
+    }
+
     public static ItemStack[] getOutputs(RecipeType recipeType, ItemStack[] inputs) {
         SlimefunItem slimefunItem = SUPPORTED_RECIPE_TYPES.get(recipeType);
         if (slimefunItem == null) return new ItemStack[0];
@@ -554,77 +572,21 @@ public class RecipeUtils {
         }
 
         if (slimefunItem instanceof AContainer aContainer) {
-            List<MachineRecipe> recipes = aContainer.getMachineRecipes();
-            i:
-            for (MachineRecipe recipe : recipes) {
-                ItemStack[] in = recipe.getInput();
-                for (int i = 0; i < Math.max(in.length, inputs.length); i++) {
-                    ItemStack x = null;
-                    ItemStack y = null;
-                    if (in.length > i) {
-                        x = in[i];
-                    }
-                    if (inputs.length > i) {
-                        y = inputs[i];
-                    }
-                    if (!SlimefunUtils.isItemSimilar(x, y, true, false)) {
-                        continue i;
-                    }
-                }
-
-                return recipe.getOutput();
+            for (MachineRecipe recipe : aContainer.getMachineRecipes()) {
+                if (matchesRecipeInputs(recipe.getInput(), inputs, false)) return recipe.getOutput();
             }
         }
         if (slimefunItem instanceof AbstractMachineBlock abstractMachineBlock) {
-            List<MachineRecipe> recipes = abstractMachineBlock.getMachineRecipes();
-            i:
-            for (MachineRecipe recipe : recipes) {
-                ItemStack[] in = recipe.getInput();
-                for (int i = 0; i < Math.max(in.length, inputs.length); i++) {
-                    ItemStack x = null;
-                    ItemStack y = null;
-                    if (in.length > i) {
-                        x = in[i];
-                    }
-                    if (inputs.length > i) {
-                        y = inputs[i];
-                    }
-                    if (!SlimefunUtils.isItemSimilar(x, y, true, false)) {
-                        continue i;
-                    }
-                }
-
-                return recipe.getOutput();
+            for (MachineRecipe recipe : abstractMachineBlock.getMachineRecipes()) {
+                if (matchesRecipeInputs(recipe.getInput(), inputs, false)) return recipe.getOutput();
             }
         }
         if (InfinityLibUtils.isCraftingBlock(slimefunItem)) {
             CraftCraftingBlock craftingBlock = new CraftCraftingBlock(slimefunItem);
-            List<CraftCraftingBlockRecipe> recipes = craftingBlock.getRecipes();
-            i:
-            for (CraftCraftingBlockRecipe recipe : recipes) {
-                ItemStack[] in = recipe.recipe();
-                for (int i = 0; i < Math.max(in.length, inputs.length); i++) {
-                    ItemStack x = null;
-                    ItemStack y = null;
-                    if (in.length > i) {
-                        x = in[i];
-                    }
-                    if (inputs.length > i) {
-                        y = inputs[i];
-                    }
-                    if (x != null && !x.getType().isAir())
-                        x = (x instanceof ItemStackSnapshot snap)
-                                ? ItemStackSnapshotUtils.clone(snap)
-                                : new ItemStack(x);
-                    if (!SlimefunUtils.isItemSimilar(x, y, true, false)) {
-                        continue i;
-                    }
+            for (CraftCraftingBlockRecipe recipe : craftingBlock.getRecipes()) {
+                if (matchesRecipeInputs(recipe.recipe(), inputs, true)) {
+                    return new ItemStack[] {copyInfinityItem(recipe.output())};
                 }
-                ItemStack rawOut = recipe.output();
-                ItemStack out = (rawOut instanceof ItemStackSnapshot snap)
-                        ? ItemStackSnapshotUtils.clone(snap)
-                        : new ItemStack(rawOut);
-                return new ItemStack[] {out};
             }
 
             return new ItemStack[0];
@@ -635,25 +597,10 @@ public class RecipeUtils {
             if (result != null) return result;
         }
         if (slimefunItem instanceof AncientAltar ancientAltar) {
-            List<AltarRecipe> recipes = ancientAltar.getRecipes();
-            i:
-            for (AltarRecipe recipe : recipes) {
-                ItemStack[] in = getAltarRecipeInput(recipe);
-                for (int i = 0; i < Math.max(in.length, inputs.length); i++) {
-                    ItemStack x = null;
-                    ItemStack y = null;
-                    if (in.length > i) {
-                        x = in[i];
-                    }
-                    if (inputs.length > i) {
-                        y = inputs[i];
-                    }
-                    if (!SlimefunUtils.isItemSimilar(x, y, true, false)) {
-                        continue i;
-                    }
+            for (AltarRecipe recipe : ancientAltar.getRecipes()) {
+                if (matchesRecipeInputs(getAltarRecipeInput(recipe), inputs, false)) {
+                    return new ItemStack[] {recipe.getOutput()};
                 }
-
-                return new ItemStack[] {recipe.getOutput()};
             }
         }
 

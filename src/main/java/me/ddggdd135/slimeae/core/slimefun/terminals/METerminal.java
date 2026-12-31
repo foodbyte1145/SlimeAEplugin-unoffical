@@ -24,6 +24,7 @@ import me.ddggdd135.slimeae.libs.gugulib.api.interfaces.InventoryBlock;
 import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
 import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
+import me.ddggdd135.slimeae.api.exceptions.NoEnoughMaterialsException;
 import me.ddggdd135.slimeae.api.interfaces.IItemFilterFindableWithGuide;
 import me.ddggdd135.slimeae.api.interfaces.IMEObject;
 import me.ddggdd135.slimeae.api.items.CreativeItemMap;
@@ -37,6 +38,7 @@ import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ChestMenu;
 import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ClickAction;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenuPreset;
+import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -749,6 +751,29 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
                 this.isEmpty = (item == null);
             }
         }
+    }
+
+    static void handleCraftError(Player player, Block block, Throwable e) {
+        if (!player.isOnline()) return;
+        if (e instanceof NoEnoughMaterialsException nee) {
+            player.sendMessage(ColorService.component("&c&l没有足够的材料:"));
+            for (Map.Entry<ItemStack, Long> entry : nee.getMissingMaterials().entrySet()) {
+                String itemName = ItemUtils.getItemName(entry.getKey());
+                player.sendMessage(ColorService.component("  &e- &f" + itemName + " &cx " + entry.getValue()));
+            }
+        } else {
+            player.sendMessage(ColorService.component("&c&l" + e.getMessage()));
+        }
+        reopenTerminal(player, block);
+    }
+
+    static void reopenTerminal(Player player, Block block) {
+        Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
+            BlockMenu menu = StorageCacheUtils.getMenu(block.getLocation());
+            if (menu != null) {
+                menu.open(player);
+            }
+        });
     }
 
     public boolean fastInsert() {

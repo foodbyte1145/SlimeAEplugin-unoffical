@@ -44,11 +44,21 @@ public class MaterialReskinMachine extends SlimefunItem implements InventoryBloc
         37, 38, 39, 40, 41, 42, 43, 44
     };
 
-    private static final ItemStack INFO_ITEM = createInfoItem();
-    private static final ItemStack ARROW_ITEM = createArrowItem();
-    private static final ItemStack START_ITEM = createStartItem();
-    private static final ItemStack RESET_ITEM = createResetItem();
-    private static final ItemStack PREVIEW_PLACEHOLDER = createPreviewPlaceholder();
+    private static final ItemStack INFO_ITEM = MachineMenuItems.create(
+            Material.BOOK, "&eME材质转换机",
+            "",
+            "&7左侧放入SlimeAE机器",
+            "&7右侧放入材质方块或头颅",
+            "&7点击确认按钮进行转换",
+            "",
+            "&7转换后的物品直接显示新外观，无需重新放置");
+    private static final ItemStack ARROW_ITEM = MachineMenuItems.arrow();
+    private static final ItemStack START_ITEM = MachineMenuItems.create(
+            Material.LIME_STAINED_GLASS_PANE, "&a&l确认转换", "", "&7点击将材质应用到目标物品");
+    private static final ItemStack RESET_ITEM = MachineMenuItems.create(
+            Material.RED_STAINED_GLASS_PANE, "&c&l重置外观", "", "&7点击清除目标物品的自定义外观");
+    private static final ItemStack PREVIEW_PLACEHOLDER = MachineMenuItems.create(
+            Material.GRAY_STAINED_GLASS_PANE, "&7预览", "", "&7放入物品后显示转换效果");
 
     public MaterialReskinMachine(
             ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {
@@ -361,65 +371,5 @@ public class MaterialReskinMachine extends SlimefunItem implements InventoryBloc
             meta.setLore(lore);
             item.setItemMeta(meta);
         }
-    }
-
-    private static ItemStack createInfoItem() {
-        ItemStack item = new ItemStack(Material.BOOK);
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.setDisplayName(ChatColor.YELLOW + "ME材质转换机");
-            meta.setLore(java.util.List.of(
-                    "",
-                    ChatColor.GRAY + "左侧放入SlimeAE机器",
-                    ChatColor.GRAY + "右侧放入材质方块或头颅",
-                    ChatColor.GRAY + "点击确认按钮进行转换",
-                    "",
-                    ChatColor.GRAY + "转换后的物品直接显示新外观，无需重新放置"));
-            item.setItemMeta(meta);
-        }
-        return item;
-    }
-
-    private static ItemStack createArrowItem() {
-        ItemStack item = new ItemStack(Material.YELLOW_STAINED_GLASS_PANE);
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.setDisplayName(ChatColor.YELLOW + "→");
-            item.setItemMeta(meta);
-        }
-        return item;
-    }
-
-    private static ItemStack createStartItem() {
-        ItemStack item = new ItemStack(Material.LIME_STAINED_GLASS_PANE);
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.setDisplayName(ChatColor.GREEN + "" + ChatColor.BOLD + "确认转换");
-            meta.setLore(java.util.List.of("", ChatColor.GRAY + "点击将材质应用到目标物品"));
-            item.setItemMeta(meta);
-        }
-        return item;
-    }
-
-    private static ItemStack createResetItem() {
-        ItemStack item = new ItemStack(Material.RED_STAINED_GLASS_PANE);
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.setDisplayName(ChatColor.RED + "" + ChatColor.BOLD + "重置外观");
-            meta.setLore(java.util.List.of("", ChatColor.GRAY + "点击清除目标物品的自定义外观"));
-            item.setItemMeta(meta);
-        }
-        return item;
-    }
-
-    private static ItemStack createPreviewPlaceholder() {
-        ItemStack item = new ItemStack(Material.GRAY_STAINED_GLASS_PANE);
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.setDisplayName(ChatColor.GRAY + "预览");
-            meta.setLore(java.util.List.of("", ChatColor.GRAY + "放入物品后显示转换效果"));
-            item.setItemMeta(meta);
-        }
-        return item;
     }
 }

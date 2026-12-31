@@ -23,7 +23,6 @@ import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.ItemMeta;
 
 public class PatternResetMachine extends SlimefunItem implements InventoryBlock {
 
@@ -37,9 +36,11 @@ public class PatternResetMachine extends SlimefunItem implements InventoryBlock 
         0, 1, 2, 3, 5, 6, 7, 8, 9, 11, 13, 15, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26
     };
 
-    private static final ItemStack INFO_ITEM = createInfoItem();
-    private static final ItemStack ARROW_ITEM = createArrowItem();
-    private static final ItemStack START_ITEM = createStartItem();
+    private static final ItemStack INFO_ITEM = MachineMenuItems.create(
+            Material.BOOK, "&e样板重置机", "", "&7在输入槽放入任意样板", "&7点击确认按钮将其还原为空白样板");
+    private static final ItemStack ARROW_ITEM = MachineMenuItems.arrow();
+    private static final ItemStack START_ITEM = MachineMenuItems.create(
+            Material.LIME_STAINED_GLASS_PANE, "&a&l确认重置", "", "&7点击将样板还原为空白样板");
 
     public PatternResetMachine(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {
         super(itemGroup, item, recipeType, recipe);
@@ -234,37 +235,5 @@ public class PatternResetMachine extends SlimefunItem implements InventoryBlock 
                 }
             }
         };
-    }
-
-    private static ItemStack createInfoItem() {
-        ItemStack item = new ItemStack(Material.BOOK);
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.setDisplayName(ChatColor.YELLOW + "样板重置机");
-            meta.setLore(java.util.List.of("", ChatColor.GRAY + "在输入槽放入任意样板", ChatColor.GRAY + "点击确认按钮将其还原为空白样板"));
-            item.setItemMeta(meta);
-        }
-        return item;
-    }
-
-    private static ItemStack createArrowItem() {
-        ItemStack item = new ItemStack(Material.YELLOW_STAINED_GLASS_PANE);
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.setDisplayName(ChatColor.YELLOW + "→");
-            item.setItemMeta(meta);
-        }
-        return item;
-    }
-
-    private static ItemStack createStartItem() {
-        ItemStack item = new ItemStack(Material.LIME_STAINED_GLASS_PANE);
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.setDisplayName(ChatColor.GREEN + "" + ChatColor.BOLD + "确认重置");
-            meta.setLore(java.util.List.of("", ChatColor.GRAY + "点击将样板还原为空白样板"));
-            item.setItemMeta(meta);
-        }
-        return item;
     }
 }

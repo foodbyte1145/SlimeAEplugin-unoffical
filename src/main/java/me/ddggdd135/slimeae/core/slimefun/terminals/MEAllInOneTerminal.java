@@ -15,7 +15,6 @@ import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.AutoCraftingTask;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
-import me.ddggdd135.slimeae.api.exceptions.NoEnoughMaterialsException;
 import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
@@ -229,29 +228,5 @@ public class MEAllInOneTerminal extends METerminal {
             return false;
         });
         menu.open(player);
-    }
-
-    private void handleCraftError(Player player, Block block, Throwable e) {
-        if (!player.isOnline()) return;
-        if (e instanceof NoEnoughMaterialsException nee) {
-            player.sendMessage(ColorService.component("&c&l没有足够的材料:"));
-            for (Map.Entry<ItemStack, Long> entry : nee.getMissingMaterials().entrySet()) {
-                String itemName = ItemUtils.getItemName(entry.getKey());
-                player.sendMessage(ColorService.component("  &e- &f" + itemName + " &cx " + entry.getValue()));
-            }
-        } else {
-            player.sendMessage(ColorService.component("&c&l" + e.getMessage()));
-        }
-        reopenTerminal(player, block);
-    }
-
-    private void reopenTerminal(Player player, Block block) {
-        Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
-            BlockMenu menu =
-                    com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils.getMenu(block.getLocation());
-            if (menu != null) {
-                menu.open(player);
-            }
-        });
     }
 }

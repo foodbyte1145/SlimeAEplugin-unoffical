@@ -3,8 +3,13 @@ package me.ddggdd135.slimeae.api.database.v3;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import java.nio.charset.StandardCharsets;
 import java.sql.*;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.annotation.Nonnull;
@@ -17,12 +22,17 @@ import org.bukkit.inventory.ItemStack;
 
 public class ItemTemplateRegistry {
     private static final Logger logger = Logger.getLogger("SlimeAE-Templates");
+    // 两块盘可能同时解析同一坏模板。仅保留最近报告时间，不缓存异常或原始 NBT。
+    private static final Map<Long, Long> decodeReports = BoundedCache.create(4096);
     /** 与桥接层一致的上限；淘汰后仍可从数据库按 key/tplId 重查。 */
     private static final int TEMPLATE_CACHE_LIMIT = 100_000;
     private final Map<String, Long> compositeKeyToTplId = BoundedCache.create(TEMPLATE_CACHE_LIMIT);
     private final Map<Long, ItemTemplate> tplIdToTemplate = BoundedCache.create(TEMPLATE_CACHE_LIMIT);
     /** 模板已解析 ItemKey 的只读缓存，避免冷加载时重复 sfItem.getItem().clone() 与 new ItemKey。 */
     private final Map<Long, ItemKey> tplIdToItemKey = BoundedCache.create(TEMPLATE_CACHE_LIMIT);
+    // 仅供失败后的诊断与本地缺失判别使用，不保留原始 NBT，也不阻止下一次查库。
+    private final Map<Long, FailedTemplate> failures = BoundedCache.create(4096);
+    private record FailedTemplate(String itemId, String reason) {}
     private final ConnectionManager connMgr;
     private final DDLProvider ddl;
 
@@ -35,6 +45,12 @@ public class ItemTemplateRegistry {
 
     private static String compositeKey(String itemId, long dataHash) {
         return itemId + "|" + dataHash;
+    }
+
+    /** 与 DDLProvider 中的 MySQL TEXT 一致，防止 INSERT IGNORE 静默截断单条记录。 */
+    static boolean exceedsMysqlText(String value) {
+        // UTF-8 每个 UTF-16 代码单元最多占 3 字节，常规小物品不必分配字节数组。
+        return value.length() > 65_535 / 3 && value.getBytes(StandardCharsets.UTF_8).length > 65_535;
     }
 
     public static long computeItemDataHash(@Nonnull String itemId, @Nullable String itemData) {
@@ -142,6 +158,8 @@ public class ItemTemplateRegistry {
     }
 
     public long getOrRegister(@Nonnull ItemStack itemStack) {
+        // 库存数量只存入 cell_items。与 ItemKey 一样用单件副本，避免同一物品因入库堆叠数不同生成多条模板。
+        if (itemStack.getAmount() != 1) itemStack = itemStack.asOne();
         // 用 getIdForTemplate：带自定义 PDC 的 Slimefun 物品会被判为 CUSTOM，
         // 从而走完整序列化，保住 fish_type 等实例级 NBT。
         String itemId = SerializeUtils.getIdForTemplate(itemStack);
@@ -152,6 +170,9 @@ public class ItemTemplateRegistry {
             // 一旦判定出现偏差就可能退化成模板 id 字符串，导致 NBT 丢失。
             itemId = "CUSTOM";
             itemData = SerializeUtils.object2StringFull(itemStack);
+            if (itemData == null || itemData.isBlank()) {
+                throw new IllegalStateException("拒绝登记空 CUSTOM 模板");
+            }
         }
         long dataHash = computeItemDataHash(itemId, itemData);
         String cacheKey = compositeKey(itemId, dataHash);
@@ -182,6 +203,9 @@ public class ItemTemplateRegistry {
     }
 
     private long insertTemplateIgnoreConflict(String itemId, String itemData, long dataHash) {
+        if (connMgr.isMysql() && itemData != null && exceedsMysqlText(itemData)) {
+            throw new IllegalStateException("单条 CUSTOM 数据超过 MySQL TEXT 字段容量，拒绝写入截断模板");
+        }
         String sql = ddl.insertIgnore()
                 + " INTO ae_v3_item_templates (item_id, item_data, item_data_hash, crc32, created_at) VALUES (?, ?, ?, ?, ?)";
         try (Connection conn = connMgr.getWriteConnection();
@@ -215,8 +239,8 @@ public class ItemTemplateRegistry {
                     if (Objects.equals(dbItemData, expectedItemData)) {
                         return tplId;
                     }
-                    logger.warning("Hash collision detected for itemId=" + itemId);
-                    return queryTplIdByFullData(itemId, expectedItemData);
+                    // 唯一键已占用。损坏的旧模板可能保留原哈希，不得绑定、覆盖或一次性扫描全服 CUSTOM。
+                    throw new IllegalStateException("模板数据与待登记物品不一致，item_id=" + itemId + ", tpl_id=" + tplId);
                 }
             }
         } catch (SQLException e) {
@@ -225,32 +249,93 @@ public class ItemTemplateRegistry {
         return null;
     }
 
-    @Nullable private Long queryTplIdByFullData(String itemId, String itemData) {
-        String sql = "SELECT tpl_id, item_data FROM ae_v3_item_templates WHERE item_id = ?";
+    /** 仅在后台按需预取。用有界 IN 查询替代逐行借连接，查询结束后再解析物品。 */
+    void prefetchTemplates(Collection<Long> tplIds) {
+        final int limit = 128;
+        List<Long> batch = new ArrayList<>(Math.min(limit, tplIds.size()));
+        for (long id : tplIds) {
+            if (tplIdToItemKey.containsKey(id)) continue;
+            // 上一次读取可能在本批中途失败。未成功解码的后续行也必须重新查询，
+            // 否则管理员一次修复多行后仍会逐行触发旧缓存中的错误。
+            tplIdToTemplate.remove(id);
+            batch.add(id);
+            if (batch.size() == limit) {
+                loadBatch(batch);
+                batch.clear();
+            }
+        }
+        if (!batch.isEmpty()) loadBatch(batch);
+    }
+
+    private void loadBatch(List<Long> batch) {
+        String sql = "SELECT tpl_id, item_id, item_data, item_data_hash FROM ae_v3_item_templates WHERE tpl_id IN ("
+                + String.join(",", Collections.nCopies(batch.size(), "?")) + ")";
         try (Connection conn = connMgr.getReadConnection();
                 PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, itemId);
+            for (int i = 0; i < batch.size(); i++) ps.setLong(i + 1, batch.get(i));
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    if (Objects.equals(rs.getString("item_data"), itemData)) {
-                        return rs.getLong("tpl_id");
-                    }
+                    ItemTemplate tpl = readTemplate(rs);
+                    tplIdToTemplate.put(tpl.tplId(), tpl);
                 }
             }
         } catch (SQLException e) {
-            logger.log(Level.WARNING, "Full data query error: " + e.getMessage(), e);
+            throw new IllegalStateException("Failed to prefetch " + batch.size() + " item templates", e);
         }
-        return null;
     }
 
     @Nullable public ItemStack resolveItem(long tplId) {
         ItemTemplate tpl = tplIdToTemplate.get(tplId);
         if (tpl == null) {
             tpl = loadTemplateFromDb(tplId);
-            if (tpl == null) return null;
-            tplIdToTemplate.put(tplId, tpl);
+            if (tpl == null) {
+                failures.remove(tplId);
+                return null;
+            }
+            tplIdToTemplate.putIfAbsent(tplId, tpl);
         }
-        return templateToItemStack(tpl);
+        ItemStack item = null;
+        try {
+            item = templateToItemStack(tpl);
+            return item;
+        } finally {
+            if (item == null) discardFailedTemplate(tpl);
+            else failures.remove(tplId);
+        }
+    }
+
+    private void discardFailedTemplate(ItemTemplate tpl) {
+        String reason = "物品标识无法解析";
+        if ("CUSTOM".equals(tpl.itemId())) {
+            reason = tpl.itemData() == null || tpl.itemData().isBlank()
+                    ? "CUSTOM 模板数据为空" : "CUSTOM 模板无法还原物品";
+        }
+        failures.put(tpl.tplId(), new FailedTemplate(tpl.itemId(), reason));
+        tplIdToTemplate.remove(tpl.tplId(), tpl);
+        compositeKeyToTplId.remove(compositeKey(tpl.itemId(), tpl.itemDataHash()), tpl.tplId());
+    }
+
+    String describeUnresolved(long tplId) {
+        FailedTemplate failure = failures.get(tplId);
+        return failure == null ? "模板记录缺失或未缓存" : failure.reason();
+    }
+
+    void invalidate(long tplId) {
+        failures.remove(tplId);
+        tplIdToItemKey.remove(tplId);
+        ItemTemplate tpl = tplIdToTemplate.remove(tplId);
+        if (tpl != null) compositeKeyToTplId.remove(compositeKey(tpl.itemId(), tpl.itemDataHash()), tplId);
+    }
+
+    void invalidateConflicts(ItemKey key) {
+        List<Long> ids;
+        synchronized (tplIdToItemKey) {
+            ids = tplIdToItemKey.entrySet().stream()
+                    .filter(entry -> key.equals(entry.getValue()))
+                    .map(Map.Entry::getKey)
+                    .toList();
+        }
+        ids.forEach(this::invalidate);
     }
 
     /** 返回模板对应的共享只读 ItemKey，避免每次冷加载重复反序列化/克隆 ItemStack。 */
@@ -259,14 +344,22 @@ public class ItemTemplateRegistry {
         if (cached != null) return cached;
         ItemStack itemStack = resolveItem(tplId);
         if (itemStack == null) return null;
-        ItemKey key = new ItemKey(itemStack);
+        ItemKey key;
+        try {
+            key = new ItemKey(itemStack);
+        } catch (RuntimeException | LinkageError e) {
+            invalidate(tplId);
+            throw e;
+        }
         tplIdToItemKey.put(tplId, key);
         return key;
     }
 
     @Nullable public String getTemplateItemId(long tplId) {
         ItemTemplate tpl = getTemplate(tplId);
-        return tpl == null ? null : tpl.itemId();
+        if (tpl != null) return tpl.itemId();
+        FailedTemplate failure = failures.get(tplId);
+        return failure == null ? null : failure.itemId();
     }
 
     /**
@@ -274,19 +367,14 @@ public class ItemTemplateRegistry {
      * 这类模板属于可恢复缺失：保留数据库记录，冷加载跳过即可，补装对应附属后重启会重新解析。
      */
     public boolean isLocallyMissing(long tplId) {
-        ItemTemplate tpl = tplIdToTemplate.get(tplId);
-        if (tpl == null) {
-            tpl = loadTemplateFromDb(tplId);
+        String itemId = getTemplateItemId(tplId);
+        if (itemId == null) {
+            ItemTemplate tpl = loadTemplateFromDb(tplId);
             if (tpl == null) return false;
-            tplIdToTemplate.put(tplId, tpl);
+            itemId = tpl.itemId();
         }
-        String itemId = tpl.itemId();
         if (itemId.startsWith("SLIMEFUN_")) {
-            try {
-                return SlimefunItem.getById(itemId.substring("SLIMEFUN_".length())) == null;
-            } catch (RuntimeException | LinkageError e) {
-                return false;
-            }
+            return SlimefunItem.getById(itemId.substring("SLIMEFUN_".length())) == null;
         }
         if (itemId.startsWith("VANILLA_")) {
             return Material.getMaterial(itemId.substring("VANILLA_".length())) == null;
@@ -295,11 +383,10 @@ public class ItemTemplateRegistry {
     }
 
     @Nullable public static ItemStack templateToItemStack(ItemTemplate tpl) {
-        // 若模板带有完整序列化数据，优先用它恢复，保证自定义 NBT 不丢失。
-        // 历史上 itemId 为 SLIMEFUN_/VANILLA_ 但带 NBT 的脏记录也能被正确还原。
-        if ("CUSTOM".equals(tpl.itemId()) && tpl.itemData() != null && !tpl.itemData().isBlank()) {
-            Object obj = SerializeUtils.string2Object(tpl.itemData());
-            if (obj instanceof ItemStack is) return is;
+        if ("CUSTOM".equals(tpl.itemId())) {
+            if (tpl.itemData() == null || tpl.itemData().isBlank()) return null;
+            Object obj = SerializeUtils.string2Object(tpl.itemData(), e -> reportDecodeFailure(tpl.tplId(), e));
+            return obj instanceof ItemStack is ? is : null;
         }
         if (tpl.itemId().startsWith("SLIMEFUN_")) {
             String sfId = tpl.itemId().substring("SLIMEFUN_".length());
@@ -313,11 +400,22 @@ public class ItemTemplateRegistry {
             if (mat == null) return null;
             return new ItemStack(mat);
         }
-        if ("CUSTOM".equals(tpl.itemId()) && tpl.itemData() != null) {
-            Object obj = SerializeUtils.string2Object(tpl.itemData());
-            return obj instanceof ItemStack is ? is : null;
-        }
         return null;
+    }
+
+    private static void reportDecodeFailure(long tplId, Exception cause) {
+        synchronized (decodeReports) {
+            long now = System.nanoTime();
+            Long last = decodeReports.get(tplId);
+            if (last != null && now - last < TimeUnit.MINUTES.toNanos(1)) return;
+            decodeReports.put(tplId, now);
+        }
+        logger.log(Level.WARNING, "CUSTOM 模板反序列化失败 tpl_id=" + tplId, cause);
+    }
+
+    private static ItemTemplate readTemplate(ResultSet rs) throws SQLException {
+        return new ItemTemplate(rs.getLong("tpl_id"), rs.getString("item_id"),
+                rs.getString("item_data"), rs.getLong("item_data_hash"));
     }
 
     @Nullable private ItemTemplate loadTemplateFromDb(long tplId) {
@@ -326,19 +424,12 @@ public class ItemTemplateRegistry {
                 PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, tplId);
             try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    return new ItemTemplate(
-                            rs.getLong("tpl_id"),
-                            rs.getString("item_id"),
-                            rs.getString("item_data"),
-                            rs.getLong("item_data_hash"));
-                }
+                return rs.next() ? readTemplate(rs) : null;
             }
         } catch (SQLException e) {
-            // null 会进入缺失模板负缓存。暂时性连接失败必须让冷加载退避重试。
+            // 连接失败必须让冷加载退避重试，不可误报为缺失模板。
             throw new IllegalStateException("Failed to load item template " + tplId, e);
         }
-        return null;
     }
 
     public void preloadAll() {
@@ -346,14 +437,11 @@ public class ItemTemplateRegistry {
         try (Connection conn = connMgr.getReadConnection();
                 Statement stmt = conn.createStatement();
                 ResultSet rs = stmt.executeQuery(sql)) {
+            // 注册时再核对实际数据，不能信任历史损坏记录里的旧哈希。
             int count = 0;
             while (rs.next()) {
-                long tplId = rs.getLong("tpl_id");
-                String itemId = rs.getString("item_id");
-                String itemData = rs.getString("item_data");
-                long dataHash = rs.getLong("item_data_hash");
-                tplIdToTemplate.put(tplId, new ItemTemplate(tplId, itemId, itemData, dataHash));
-                compositeKeyToTplId.put(compositeKey(itemId, dataHash), tplId);
+                ItemTemplate tpl = readTemplate(rs);
+                tplIdToTemplate.put(tpl.tplId(), tpl);
                 count++;
             }
             logger.info("Preloaded " + count + " item templates");

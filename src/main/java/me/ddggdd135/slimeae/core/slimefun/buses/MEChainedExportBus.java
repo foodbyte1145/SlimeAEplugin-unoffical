@@ -201,12 +201,7 @@ public class MEChainedExportBus extends MEChainedBus implements ISettingSlotHold
         data.setDirection(getDirection(blockMenu));
         data.setDistance(getDistance(location));
 
-        ItemStack[] itemStacks = new ItemStack[getSettingSlots().length];
-        for (int i = 0; i < getSettingSlots().length; i++) {
-            int slot = getSettingSlots()[i];
-            itemStacks[i] = blockMenu.getItemInSlot(slot);
-        }
-        data.setItemStacks(itemStacks);
+        data.setItemStacks(ExportBusSettings.read(blockMenu, this));
 
         return data;
     }
@@ -220,13 +215,7 @@ public class MEChainedExportBus extends MEChainedBus implements ISettingSlotHold
         setDirection(blockMenu, meChainedExportBusData.getDirection());
         setDistance(location, meChainedExportBusData.getDistance());
 
-        ItemStack[] itemStacks = meChainedExportBusData.getItemStacks();
-
-        for (int i = 0; i < getSettingSlots().length; i++) {
-            int slot = getSettingSlots()[i];
-            blockMenu.replaceExistingItem(slot, itemStacks[i]);
-        }
-        ISettingSlotHolder.cache.remove(location);
+        ExportBusSettings.apply(blockMenu, this, meChainedExportBusData.getItemStacks(), location);
     }
 
     public boolean hasData(@Nonnull Location location) {

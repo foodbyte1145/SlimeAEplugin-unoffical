@@ -8,6 +8,7 @@ import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
@@ -102,7 +103,11 @@ public class ViewitemsCommand extends SubCommand {
                 commandSender.sendMessage(ColorService.component("&e你确定你拿着存储元件？"));
                 return false;
             }
+            long started = System.nanoTime();
             MEStorageCellCache data = MEItemStorageCell.getStorageFast(itemStack);
+            if (MEStorageCellCache.syncLoadLore(itemStack, data != null)) {
+                player.getInventory().setItemInMainHand(itemStack);
+            }
             if (data != null) {
                 openMenu(player, data);
             } else {
@@ -112,8 +117,10 @@ public class ViewitemsCommand extends SubCommand {
                     if (!player.isOnline() || !player.hasPermission("slimeae.viewitems")
                             || !previous.equals(player.getOpenInventory().getTopInventory())) return null;
                     return player.getInventory().getItemInMainHand();
-                }, loaded -> openMenu(player, loaded),
-                        () -> player.sendMessage(ColorService.component("&c元件读取失败，请稍后重试或联系管理员。")));
+                }, loaded -> openMenu(player, loaded), () -> {
+                    MEStorageCellCache.logViewFailure(uuid, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+                    player.sendMessage(ColorService.component("&c元件读取失败，请稍后重试或联系管理员。"));
+                }, changed -> player.getInventory().setItemInMainHand(changed));
             }
         }
         return false;

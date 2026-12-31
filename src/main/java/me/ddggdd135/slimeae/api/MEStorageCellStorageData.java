@@ -1,12 +1,14 @@
 package me.ddggdd135.slimeae.api;
 
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
-import de.tr7zw.changeme.nbtapi.NBT;
+import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.items.CreativeItemMap;
 import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
 import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
@@ -15,6 +17,25 @@ import org.bukkit.inventory.ItemStack;
 public class MEStorageCellStorageData {
     private volatile UUID uuid;
     private volatile ItemHashMap<Long> storages;
+    // 历史模板可能按不同堆叠数量序列化。同一物品在不同元件上的原始行号不能互相覆盖。
+    private final Map<ItemKey, TemplateRef> templates = new ConcurrentHashMap<>();
+
+    /** 未登记的变更跨越冷读时，新旧库存共享同一引用，登记完成后都能沿用该行。 */
+    public static final class TemplateRef {
+        private volatile Long id;
+
+        public TemplateRef(@Nullable Long id) {
+            this.id = id;
+        }
+
+        @Nullable public Long id() {
+            return id;
+        }
+
+        public void resolve(long tplId) {
+            id = tplId;
+        }
+    }
     private volatile long stored;
     private volatile long size;
     /** 本服无法解析而跳过显示的物品种类数与数量（保留在数据库，仍计入 stored）。 */
@@ -34,17 +55,7 @@ public class MEStorageCellStorageData {
         else {
             storages = new ItemHashMap<>();
         }
-        UUID tmp = NBT.get(itemStack, x -> {
-            return x.getUUID(MEItemStorageCell.UUID_KEY);
-        });
-        if (tmp == null) {
-            tmp = UUID.randomUUID();
-            UUID finalTmp = tmp;
-            NBT.modify(itemStack, x -> {
-                x.setUUID(MEItemStorageCell.UUID_KEY, finalTmp);
-            });
-        }
-        uuid = tmp;
+        uuid = MEStorageCellCache.requireUuid(itemStack);
         // 仅在完整加载成功后由缓存入口发布，避免冷加载失败留下空库存对象。
     }
 
@@ -70,7 +81,24 @@ public class MEStorageCellStorageData {
     }
 
     public void setStorages(@Nonnull ItemHashMap<Long> storages) {
+        templates.clear();
         this.storages = storages;
+    }
+
+    @Nullable public TemplateRef getTemplateRef(@Nonnull ItemKey key) {
+        return templates.get(key);
+    }
+
+    public void setTemplateRef(@Nonnull ItemKey key, @Nullable TemplateRef ref) {
+        if (ref == null) templates.remove(key);
+        else templates.put(key, ref);
+    }
+
+    public void clearItems() {
+        storages.clear();
+        templates.clear();
+        stored = 0;
+        setUnresolved(0, 0);
     }
 
     public long getStored() {

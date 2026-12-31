@@ -74,24 +74,31 @@ public class MEDrive extends SlimefunItem implements IMEStorageObject, Inventory
             ItemStack itemStack = blockMenu.getItemInSlot(slot);
             if (!MEItemStorageCell.isStorageCell(itemStack)) continue;
             if (!MEItemStorageCell.isCurrentServer(itemStack)) continue;
-            MEStorageCellCache result = MEItemStorageCell.getStorageFast(itemStack);
-            if (result != null) {
-                storageCollection.addStorage(result);
-                if (MEStorageCellCache.removeOversizeLore(itemStack)) {
-                    blockMenu.markDirty();
-                    Slimefun.getDatabaseManager()
-                            .getBlockDataController()
-                            .saveBlockInventorySlot(StorageCacheUtils.getBlock(block.getLocation()), slot);
-                }
-            } else if (MEStorageCellCache.isOversized(itemStack) && MEStorageCellCache.applyOversizeLore(itemStack)) {
-                // 护栏拦截的元件：在 lore 最上行提示修复命令并立即持久化（幂等，仅首次写入）
-                blockMenu.markDirty();
-                Slimefun.getDatabaseManager()
-                        .getBlockDataController()
-                        .saveBlockInventorySlot(StorageCacheUtils.getBlock(block.getLocation()), slot);
-            }
+            MEStorageCellCache result = loadSlot(blockMenu, slot, itemStack);
+            if (result != null) storageCollection.addStorage(result);
         }
         return storageCollection;
+    }
+
+    /** 只处理主线程刚复核的槽位。新盘首次绑定 UUID 也要保存，不能依赖玩家保持菜单打开。 */
+    @Nullable public static MEStorageCellCache loadSlot(BlockMenu menu, int slot, ItemStack stack) {
+        return loadSlot(menu, slot, stack, true);
+    }
+
+    @Nullable private static MEStorageCellCache loadSlot(BlockMenu menu, int slot, ItemStack stack, boolean checkReadyLore) {
+        boolean unbound = MEStorageCellCache.uuidOf(stack) == null;
+        MEStorageCellCache cell = MEItemStorageCell.getStorageFast(stack);
+        boolean loreChanged = (cell == null || checkReadyLore) && MEStorageCellCache.syncLoadLore(stack, cell != null);
+        if (loreChanged || (unbound && MEStorageCellCache.uuidOf(stack) != null)) saveSlot(menu, slot);
+        return cell;
+    }
+
+    private static void saveSlot(BlockMenu menu, int slot) {
+        menu.markDirty();
+        var data = StorageCacheUtils.getBlock(menu.getLocation());
+        if (data != null && !data.isPendingRemove() && data.getBlockMenu() == menu) {
+            Slimefun.getDatabaseManager().getBlockDataController().saveBlockInventorySlot(data, slot);
+        }
     }
 
     @Override
@@ -158,10 +165,7 @@ public class MEDrive extends SlimefunItem implements IMEStorageObject, Inventory
         // 当场废弃已扫到此槽的半成品，避免它在延迟回调之前重新发布旧盘。
         info.setNeedsStorageUpdate(true);
         MEStorageCellCache cell = MEItemStorageCell.getStorageFast(stack);
-        if (cell == null) return;
-        info.getStorage().removeStorage(cell);
-        info.getStorageCells().removeStorage(cell);
-        if (info.getStorageNoNetworks() instanceof StorageCollection local) local.removeStorage(cell);
+        if (cell != null) info.detachStorageCell(cell);
     }
 
     private static void refreshAfterClick(Location location) {
@@ -174,14 +178,18 @@ public class MEDrive extends SlimefunItem implements IMEStorageObject, Inventory
 
     @Override
     public void onNetworkTick(Block block, NetworkInfo networkInfo) {
-        BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
+        Location location = block.getLocation();
+        BlockMenu blockMenu = StorageCacheUtils.getMenu(location);
         if (blockMenu == null) return;
         if (!blockMenu.hasViewer()) return;
 
         int[] slots = getMEItemStorageCellSlots();
-        long[] lastStored = lastStoredSnapshot.computeIfAbsent(block.getLocation(), k -> new long[slots.length]);
-        boolean anyChanged = false;
-        boolean[] changedSlots = new boolean[slots.length];
+        long[] lastStored = lastStoredSnapshot.get(location);
+        boolean firstView = lastStored == null;
+        if (firstView) {
+            lastStored = new long[slots.length];
+            lastStoredSnapshot.put(location, lastStored);
+        }
 
         for (int i = 0; i < slots.length; i++) {
             ItemStack itemStack = blockMenu.getItemInSlot(slots[i]);
@@ -194,7 +202,8 @@ public class MEDrive extends SlimefunItem implements IMEStorageObject, Inventory
                 continue;
             }
 
-            MEStorageCellCache cache = MEItemStorageCell.getStorageFast(itemStack);
+            // 空盘数量与初值同为 0，首次打开仍需清除以前保存的异常提示。
+            MEStorageCellCache cache = loadSlot(blockMenu, slots[i], itemStack, firstView);
             if (cache == null) {
                 lastStored[i] = -1;
                 continue;
@@ -203,20 +212,8 @@ public class MEDrive extends SlimefunItem implements IMEStorageObject, Inventory
             long currentStored = cache.getStored();
             if (currentStored != lastStored[i]) {
                 MEItemStorageCell.updateLore(itemStack);
-                blockMenu.markDirty();
+                saveSlot(blockMenu, slots[i]);
                 lastStored[i] = currentStored;
-                anyChanged = true;
-                changedSlots[i] = true;
-            }
-        }
-
-        if (anyChanged) {
-            for (int i = 0; i < slots.length; i++) {
-                if (changedSlots[i]) {
-                    Slimefun.getDatabaseManager()
-                            .getBlockDataController()
-                            .saveBlockInventorySlot(StorageCacheUtils.getBlock(block.getLocation()), slots[i]);
-                }
             }
         }
     }

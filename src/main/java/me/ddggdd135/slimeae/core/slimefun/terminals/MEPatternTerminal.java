@@ -6,34 +6,20 @@ import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.core.handlers.BlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.implementation.handlers.SimpleBlockBreakHandler;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
-import java.util.Objects;
 import javax.annotation.Nonnull;
 import javax.annotation.OverridingMethodsMustInvokeSuper;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
-import me.ddggdd135.slimeae.api.autocraft.CraftType;
-import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
 import me.ddggdd135.slimeae.api.interfaces.IRecipeCompletableWithGuide;
 import me.ddggdd135.slimeae.api.interfaces.IStorage;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
-import me.ddggdd135.slimeae.core.items.SlimeAEItems;
-import me.ddggdd135.slimeae.core.slimefun.Pattern;
-import me.ddggdd135.slimeae.utils.ItemUtils;
-import me.ddggdd135.slimeae.utils.PatternAutoLoader;
-import me.ddggdd135.slimeae.utils.PatternUtils;
-import me.ddggdd135.slimeae.utils.RecipeUtils;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenuPreset;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
-public class MEPatternTerminal extends METerminal implements IRecipeCompletableWithGuide {
-    private static final String CRAFT_TYPE_KEY = "craft_type";
-
+public class MEPatternTerminal extends METerminal implements IRecipeCompletableWithGuide, PatternEncoder.Slots {
     public MEPatternTerminal(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {
         super(itemGroup, item, recipeType, recipe);
     }
@@ -73,10 +59,12 @@ public class MEPatternTerminal extends METerminal implements IRecipeCompletableW
         return 48;
     }
 
+    @Override
     public int[] getCraftSlots() {
         return new int[] {6, 7, 8, 15, 16, 17, 24, 25, 26};
     }
 
+    @Override
     public int[] getCraftOutputSlots() {
         return new int[] {42, 43, 44};
     }
@@ -93,10 +81,12 @@ public class MEPatternTerminal extends METerminal implements IRecipeCompletableW
         return 22;
     }
 
+    @Override
     public int getPatternSlot() {
         return 4;
     }
 
+    @Override
     public int getPatternOutputSlot() {
         return 40;
     }
@@ -133,22 +123,10 @@ public class MEPatternTerminal extends METerminal implements IRecipeCompletableW
             return false;
         });
 
-        CraftType initialType = getSelectedCraftType(block);
-        blockMenu.replaceExistingItem(getCraftTypeSlot(), CraftTypeSelector.createTypeIcon(initialType));
-        blockMenu.addMenuClickHandler(getCraftTypeSlot(), (player, i, cursor, clickAction) -> {
-            CraftTypeSelector.open(player, selectedType -> {
-                StorageCacheUtils.setData(block.getLocation(), CRAFT_TYPE_KEY, selectedType.name());
-                BlockMenu menu = StorageCacheUtils.getMenu(block.getLocation());
-                if (menu != null) {
-                    menu.replaceExistingItem(getCraftTypeSlot(), CraftTypeSelector.createTypeIcon(selectedType));
-                    menu.open(player);
-                }
-            });
-            return false;
-        });
+        CraftTypeSelector.install(blockMenu, block, this::getCraftTypeSlot);
 
         blockMenu.addMenuClickHandler(getCraftButtonSlot(), (player, i, itemStack, clickAction) -> {
-            makePattern(block, player);
+            PatternEncoder.encodeFromGrid(this, block, player);
             return false;
         });
 
@@ -160,158 +138,9 @@ public class MEPatternTerminal extends METerminal implements IRecipeCompletableW
         addJEGRecipeButton(blockMenu, getJEGRecipeButtonSlot());
     }
 
-    @Nonnull
-    private CraftType getSelectedCraftType(@Nonnull Block block) {
-        String stored = StorageCacheUtils.getData(block.getLocation(), CRAFT_TYPE_KEY);
-        if (stored == null || stored.isEmpty()) {
-            return CraftType.ENHANCED_CRAFTING_TABLE;
-        }
-        CraftType type = CraftType.fromName(stored);
-        if (type == null) {
-            return CraftType.ENHANCED_CRAFTING_TABLE;
-        }
-        if (type == CraftType.CRAFTING_TABLE) {
-            return CraftType.ENHANCED_CRAFTING_TABLE;
-        }
-        return type;
-    }
-
-    private void makePattern(Block block, Player player) {
-        BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
-        if (blockMenu == null) return;
-        ItemStack out = blockMenu.getItemInSlot(getPatternOutputSlot());
-        if (out != null && !out.getType().isAir()) return;
-        if (!PatternUtils.tryAutoFillBlankPattern(blockMenu, getPatternSlot(), block)) return;
-        ItemStack in = blockMenu.getItemInSlot(getPatternSlot());
-
-        CraftType selectedType = getSelectedCraftType(block);
-        ItemStack toOut = SlimeAEItems.ENCODED_PATTERN.clone();
-
-        if (selectedType.isProcess()) {
-            makeProcessPattern(blockMenu, in, toOut, player);
-        } else if (selectedType.isLarge()) {
-            makeLargePattern(blockMenu, in, toOut, player);
-        } else {
-            makeSmallPattern(blockMenu, in, toOut, player);
-        }
-    }
-
-    /** 编码成功后自动载入网络；失败时保留在输出槽兜底，避免样板丢失。 */
-    private void finishPattern(Player player, BlockMenu blockMenu, ItemStack toOut, CraftingRecipe recipe) {
-        if (!PatternAutoLoader.load(player, blockMenu.getLocation(), toOut, recipe)) {
-            blockMenu.replaceExistingItem(getPatternOutputSlot(), toOut);
-        }
-    }
-
-    private void makeProcessPattern(BlockMenu blockMenu, ItemStack patternIn, ItemStack toOut, Player player) {
-        toOut.setAmount(1);
-        ItemStack[] input = Arrays.stream(getCraftSlots())
-                .mapToObj(blockMenu::getItemInSlot)
-                .filter(Objects::nonNull)
-                .filter(x -> !x.getType().isAir())
-                .toArray(ItemStack[]::new);
-        ItemStack[] output = Arrays.stream(getCraftOutputSlots())
-                .mapToObj(blockMenu::getItemInSlot)
-                .filter(Objects::nonNull)
-                .filter(x -> !x.getType().isAir())
-                .toArray(ItemStack[]::new);
-        if (input.length == 0 || output.length == 0) return;
-        patternIn.subtract();
-        CraftingRecipe recipe = new CraftingRecipe(CraftType.COOKING, input, output);
-        Pattern.setRecipe(toOut, recipe);
-        finishPattern(player, blockMenu, toOut, recipe);
-    }
-
-    private void makeLargePattern(BlockMenu blockMenu, ItemStack patternIn, ItemStack toOut, Player player) {
-        ItemStack[] outputItems = Arrays.stream(getCraftOutputSlots())
-                .mapToObj(blockMenu::getItemInSlot)
-                .filter(Objects::nonNull)
-                .filter(x -> !x.getType().isAir())
-                .toArray(ItemStack[]::new);
-        if (outputItems.length == 0) return;
-
-        CraftingRecipe recipe = RecipeUtils.getRecipe(outputItems[0], RecipeUtils.LARGE_TYPES);
-        if (recipe == null || !recipe.getCraftType().isLarge()) return;
-
-        toOut.setAmount(1);
-        patternIn.subtract();
-        Pattern.setRecipe(toOut, recipe);
-        finishPattern(player, blockMenu, toOut, recipe);
-    }
-
-    private void makeSmallPattern(BlockMenu blockMenu, ItemStack patternIn, ItemStack toOut, Player player) {
-        List<ItemStack> inputList = new ArrayList<>();
-        for (int slot : getCraftSlots()) {
-            inputList.add(blockMenu.getItemInSlot(slot));
-        }
-        ItemStack[] inputs = inputList.toArray(ItemStack[]::new);
-
-        List<ItemStack> outputList = new ArrayList<>();
-        for (int slot : getCraftOutputSlots()) {
-            outputList.add(blockMenu.getItemInSlot(slot));
-        }
-        ItemStack[] outputs = outputList.toArray(ItemStack[]::new);
-
-        CraftingRecipe recipe;
-        if (ItemUtils.trimItems(outputs).length != 0) {
-            recipe = RecipeUtils.getRecipe(inputs, outputs);
-        } else {
-            recipe = RecipeUtils.getRecipe(inputs);
-        }
-
-        if (recipe == null) return;
-
-        toOut.setAmount(1);
-        patternIn.subtract();
-        Pattern.setRecipe(toOut, recipe);
-        finishPattern(player, blockMenu, toOut, recipe);
-    }
-
     private void handleRecipeSelect(@Nonnull Block block, @Nonnull Player player, boolean shiftClick) {
-        BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
-        if (blockMenu == null) return;
-
-        NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-        CraftType selectedType = getSelectedCraftType(block);
-
-        List<ItemStack> inputList = new ArrayList<>();
-        for (int slot : getCraftSlots()) {
-            inputList.add(blockMenu.getItemInSlot(slot));
-        }
-        ItemStack[] inputs = inputList.toArray(ItemStack[]::new);
-
-        Runnable backAction = () -> {
-            BlockMenu menu = StorageCacheUtils.getMenu(block.getLocation());
-            if (menu != null) menu.open(player);
-        };
-
-        RecipeSelectMenu.open(player, inputs, selectedType, backAction, recipe -> {
-            BlockMenu actualMenu = StorageCacheUtils.getMenu(block.getLocation());
-            if (actualMenu == null) return;
-
-            if (shiftClick && info != null) {
-                NetworkRecipeFetch.moveRecipeFromNetwork(actualMenu, info.getStorage(), recipe, getCraftSlots(), false);
-            }
-
-            if (!PatternUtils.tryAutoFillBlankPattern(actualMenu, getPatternSlot(), block)) {
-                actualMenu.open(player);
-                return;
-            }
-            ItemStack patternIn = actualMenu.getItemInSlot(getPatternSlot());
-
-            ItemStack patternOut = actualMenu.getItemInSlot(getPatternOutputSlot());
-            if (patternOut != null && !patternOut.getType().isAir()) {
-                actualMenu.open(player);
-                return;
-            }
-
-            ItemStack toOut = SlimeAEItems.ENCODED_PATTERN.clone();
-            toOut.setAmount(1);
-            patternIn.subtract();
-            Pattern.setRecipe(toOut, recipe);
-            finishPattern(player, actualMenu, toOut, recipe);
-            actualMenu.open(player);
-        });
+        PatternEncoder.openSelection(
+                this, block, player, shiftClick, () -> CraftTypeSelector.getSelectedCraftType(block));
     }
 
     @Override
@@ -333,11 +162,6 @@ public class MEPatternTerminal extends METerminal implements IRecipeCompletableW
                 clearSortedItemsCache(b.getLocation());
             }
         };
-    }
-
-    @Override
-    public boolean fastInsert() {
-        return super.fastInsert();
     }
 
     @Override

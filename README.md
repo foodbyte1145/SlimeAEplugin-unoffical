@@ -109,6 +109,11 @@ SlimeAE 是一个 Slimefun 附属插件：新增完整的 ME 存储网络——�
 - `world-gen.enable-ore-gen`：世界矿石生成开关，默认`false`，因为没什么用并且会造成一些额外性能消耗..
 - `reskin-machine.*`：ME 材质转换机开关与黑名单
 - `storage.*`：数据库（sqlite/mysql）、备份与日志保留策略
+- `network.storage-load-batch-size` 控制元件后台加载每批最多处理的库存行数，默认 128，范围 1～512。批次也会在约 8 毫秒后让出读取名额。
+
+升级后，旧配置 `network.storage-max-custom-templates-per-cell` 自动失效。超过 2048 种 CUSTOM 模板的元件可以直接重新加载，无需清理数据。库存和过滤器全部读完后才会一起上线。
+
+读取失败的元件会显示红色提示，其他正常元件仍可上线。模板连续三次解析失败后，驱动器每五分钟允许一次重试，成功后自动重新接入网络。请根据后台日志检查元件 UUID 和模板编号。`/ae clean customdata` 会删除该元件的全部 CUSTOM 物品，不能用于解除旧上限。
 
 ## 构建
 

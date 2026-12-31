@@ -4,6 +4,7 @@ import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import java.util.*;
 import java.util.Collections;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -180,6 +181,66 @@ public class NetworkInfo implements IDisposable {
      */
     private volatile StorageRefreshState storageRefreshState = null;
 
+    // 终端重开会作废扫描游标。等待计时跟随网络，避免同一槽位的告警被不断推迟。
+    final DriveWait driveWait = new DriveWait();
+
+    /** 只跟踪当前阻止发布的首个驱动器菜单或元件槽，不持有菜单和物品引用。 */
+    static final class DriveWait {
+        private Location drive;
+        private int slot;
+        private UUID cell;
+        private long started;
+        private long nextWarning;
+
+        /** 到达告警时间时返回累计等待秒数，其他时候返回 0。 */
+        long warningSeconds(Location location, int slot, @Nullable UUID cell, long nowNanos) {
+            if (!location.equals(drive) || slot != this.slot || !Objects.equals(cell, this.cell)) {
+                drive = location;
+                this.slot = slot;
+                this.cell = cell;
+                started = nowNanos;
+                nextWarning = TimeUnit.SECONDS.toNanos(10);
+            }
+            long elapsed = nowNanos - started;
+            if (elapsed < nextWarning) return 0;
+            nextWarning = elapsed + TimeUnit.SECONDS.toNanos(60);
+            return TimeUnit.NANOSECONDS.toSeconds(elapsed);
+        }
+
+        void clear() {
+            drive = null;
+            cell = null;
+        }
+    }
+
+    /** 只记槽位身份，后续帧在主线程重新取得方块、菜单和实物。 */
+    record DriveSlot(Location drive, int slot, @Nullable UUID uuid) {}
+
+    record ScannedCell(DriveSlot slot, MEStorageCellCache cell) {}
+
+    /** 只复查上次发布时已隔离的槽位。遍历到一半耗尽预算时，下帧接着检查。 */
+    static final class DriveRecovery {
+        final List<DriveSlot> slots;
+        int index;
+        long nextCheck;
+
+        DriveRecovery(List<DriveSlot> slots) {
+            this.slots = slots;
+            defer();
+        }
+
+        void defer() {
+            index = 0;
+            nextCheck = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+        }
+    }
+
+    @Nullable DriveRecovery driveRecovery;
+
+    public boolean needsDriveRecovery() {
+        return driveRecovery != null && System.nanoTime() - driveRecovery.nextCheck >= 0;
+    }
+
     /** updateStorage 的可恢复中间状态；每个 tick 推进一段，全部完成后一次性发布快照。 */
     public static final class StorageRefreshState {
         /** 本轮重建开始时的 children 快照，保证分帧期间拓扑视图一致。 */
@@ -191,6 +252,13 @@ public class NetworkInfo implements IDisposable {
         public int slotIndex = 0;
         public final StorageCollection storageNoNetworks = new StorageCollection();
         public IStorage networksStorage = null;
+        final Deque<DriveSlot> waiting = new ArrayDeque<>();
+        final Deque<DriveSlot> deferred = new ArrayDeque<>();
+        @Nullable DriveSlot warningSlot;
+        final List<ScannedCell> scanned = new ArrayList<>();
+        int waitingCheckIndex;
+        int verified;
+        final List<DriveSlot> isolated = new ArrayList<>();
 
         public StorageRefreshState(Collection<Location> children) {
             this.children = new ArrayList<>(children);
@@ -202,6 +270,8 @@ public class NetworkInfo implements IDisposable {
     }
 
     public void setStorageRefreshState(@Nullable StorageRefreshState state) {
+        // 换盘、拓扑变化、断电或销毁后旧槽位失效。仅在发布完整快照后重新登记。
+        driveRecovery = null;
         if (storageRefreshState != null && storageRefreshState != state) {
             MEStorageCellCache.releaseCells(storageRefreshState);
         }
@@ -267,7 +337,7 @@ public class NetworkInfo implements IDisposable {
     private static int maxParallelism;
     private static int topologyVerifyIntervalTicks;
     private static int topologyVerifyMaxPerPass;
-    private static int storageMaxCustomTemplatesPerCell;
+    private static int storageLoadBatchSize;
 
     public static int getMaxCraftingSessions() {
         return maxCraftingSessions;
@@ -297,8 +367,14 @@ public class NetworkInfo implements IDisposable {
         return topologyVerifyMaxPerPass;
     }
 
+    /** 兼容旧调用方。CUSTOM 模板数量不再限制元件读取。 */
+    @Deprecated
     public static int getStorageMaxCustomTemplatesPerCell() {
-        return storageMaxCustomTemplatesPerCell;
+        return 0;
+    }
+
+    public static int getStorageLoadBatchSize() {
+        return storageLoadBatchSize;
     }
 
     // 重载配置
@@ -312,9 +388,8 @@ public class NetworkInfo implements IDisposable {
                 Math.max(20, SlimeAEPlugin.getInstance().getConfig().getInt("network.topology-verify-interval-ticks", 160));
         topologyVerifyMaxPerPass =
                 Math.max(1, SlimeAEPlugin.getInstance().getConfig().getInt("network.topology-verify-max-per-pass", 8));
-        storageMaxCustomTemplatesPerCell = SlimeAEPlugin.getInstance()
-                .getConfig()
-                .getInt("network.storage-max-custom-templates-per-cell", 2048);
+        storageLoadBatchSize = Math.clamp(SlimeAEPlugin.getInstance()
+                .getConfig().getInt("network.storage-load-batch-size", 128), 1, 512);
     }
 
     // 静态初始化块,在类加载时加载配置
@@ -408,6 +483,13 @@ public class NetworkInfo implements IDisposable {
         this.storageNoNetworks = storage;
     }
 
+    /** 槽位已改变时，旧快照也必须立即停止向该元件读写。 */
+    public void detachStorageCell(@Nonnull MEStorageCellCache cell) {
+        storage.removeStorage(cell);
+        storageCells.removeStorage(cell);
+        if (storageNoNetworks instanceof StorageCollection local) local.removeStorage(cell);
+    }
+
     @Override
     public synchronized void dispose() {
         if (disposed) return;
@@ -416,6 +498,7 @@ public class NetworkInfo implements IDisposable {
         topologyRefresh = null;
         recipeRefreshState = null;
         setStorageRefreshState(null);
+        driveWait.clear();
 
         // 取消待执行的优先级重启，避免网络销毁后定时器仍触发任务 start
         synchronized (priorityRestartLock) {
@@ -631,7 +714,12 @@ public class NetworkInfo implements IDisposable {
     }
 
     public void setPowered(boolean powered) {
-        if (!powered) setStorageRefreshState(null);
+        if (!powered) {
+            setStorageRefreshState(null);
+            driveWait.clear();
+        } else if (!this.powered) {
+            setNeedsStorageUpdate(true);
+        }
         this.powered = powered;
     }
 

@@ -7,7 +7,6 @@ import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.libraries.dough.collections.Pair;
-import io.github.thebusybiscuit.slimefun4.libraries.paperlib.PaperLib;
 import io.github.thebusybiscuit.slimefun4.utils.ChatUtils;
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import java.util.List;
@@ -17,6 +16,7 @@ import me.ddggdd135.slimeae.libs.gugulib.api.abstracts.TickingBlock;
 import me.ddggdd135.slimeae.libs.gugulib.api.interfaces.InventoryBlock;
 import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
 import me.ddggdd135.slimeae.api.items.ItemKey;
+import me.ddggdd135.slimeae.utils.BlockUtils;
 import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.abstracts.MEBus;
@@ -26,14 +26,10 @@ import me.ddggdd135.slimeae.api.interfaces.*;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenuPreset;
-import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
-import org.bukkit.block.BlockFace;
-import org.bukkit.block.BlockState;
-import org.bukkit.block.data.AnaloguePowerable;
 import org.bukkit.inventory.ItemStack;
 
 public class MELevelEmitter extends TickingBlock implements IMEObject, InventoryBlock, IDataBlock, ISettingSlotHolder {
@@ -65,7 +61,7 @@ public class MELevelEmitter extends TickingBlock implements IMEObject, Inventory
 
         NetworkInfo networkInfo = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
         if (networkInfo == null) {
-            updateBlock(block, 0);
+            BlockUtils.scheduleRedstoneUpdate(block, 0);
             return;
         }
 
@@ -78,18 +74,18 @@ public class MELevelEmitter extends TickingBlock implements IMEObject, Inventory
         List<Pair<ItemKey, Integer>> settings = ISettingSlotHolder.getCache(block.getLocation());
 
         if (settings.isEmpty() || settings.get(0) == null) {
-            updateBlock(block, 0);
+            BlockUtils.scheduleRedstoneUpdate(block, 0);
             return;
         }
         ItemKey itemKey = settings.get(0).getFirstValue();
         long actual = storage.getStorageUnsafe().getOrDefault(itemKey, 0L);
 
         if (actual < setting) {
-            updateBlock(block, 0);
+            BlockUtils.scheduleRedstoneUpdate(block, 0);
             return;
         }
 
-        updateBlock(block, 15);
+        BlockUtils.scheduleRedstoneUpdate(block, 15);
     }
 
     @Override
@@ -240,21 +236,6 @@ public class MELevelEmitter extends TickingBlock implements IMEObject, Inventory
 
     public int[] getBorderSlots() {
         return new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26};
-    }
-
-    private void updateBlock(@Nonnull Block block, int power) {
-        Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
-            BlockState blockState = PaperLib.getBlockState(block, false).getState();
-            AnaloguePowerable analoguePowerable = (AnaloguePowerable) blockState.getBlockData();
-            analoguePowerable.setPower(power);
-            blockState.setBlockData(analoguePowerable);
-            blockState.update(true);
-
-            for (BlockFace blockFace : IMEObject.Valid_Faces) {
-                Block target = block.getRelative(blockFace);
-                PaperLib.getBlockState(target, false).getState().update(true);
-            }
-        });
     }
 
     @Override

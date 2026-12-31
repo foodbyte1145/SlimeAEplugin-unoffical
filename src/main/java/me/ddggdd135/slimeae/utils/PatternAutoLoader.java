@@ -115,7 +115,8 @@ public final class PatternAutoLoader {
         return result;
     }
 
-    private static boolean isAllocatorBoundInterface(@Nonnull Block block) {
+    /** 实时检查六个相邻面。绑定流程分配器的接口只禁止自动放入，仍可读取和取出样板。 */
+    public static boolean isAllocatorBoundInterface(@Nonnull Block block) {
         for (BlockFace face : MEInterface.VaildBlockFace) {
             Block relative = block.getRelative(face);
             SlimefunBlockData data = StorageCacheUtils.getBlock(relative.getLocation());

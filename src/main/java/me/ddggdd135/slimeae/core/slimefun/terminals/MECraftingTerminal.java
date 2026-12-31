@@ -267,11 +267,6 @@ public class MECraftingTerminal extends METerminal implements IRecipeCompletable
     }
 
     @Override
-    public boolean fastInsert() {
-        return super.fastInsert();
-    }
-
-    @Override
     public int[] getIngredientSlots() {
         return getCraftSlots();
     }

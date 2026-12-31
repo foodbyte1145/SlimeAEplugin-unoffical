@@ -96,6 +96,15 @@ public final class ColdLoadCircuitBreaker {
         return state != null && state.open;
     }
 
+    /** 只读探测时间，诊断不能像 allowAttempt 那样消耗半开探测机会。 */
+    long nextProbeAt(@Nonnull UUID uuid) {
+        State state = states.get(uuid);
+        if (state == null) return 0;
+        synchronized (state) {
+            return state.open ? state.lastProbeMs + probeIntervalMs : 0;
+        }
+    }
+
     /** 返回该元件最近一次解析失败的 tplId，未记录时返回 null。 */
     public Long getFailedTplId(@Nonnull UUID uuid) {
         State state = states.get(uuid);

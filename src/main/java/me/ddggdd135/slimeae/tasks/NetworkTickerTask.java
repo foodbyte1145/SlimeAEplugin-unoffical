@@ -110,9 +110,12 @@ public class NetworkTickerTask extends NetworkTickLoop {
                 boolean ready = data.tickTopologyUntil(info, deadline);
                 if (stats != null) stats.topology.finish(before, deadline);
                 if (ready && info.isPowered()) {
-                    if (info.needsStorageUpdate() && System.nanoTime() < deadline) {
+                    if ((info.needsStorageUpdate() || info.needsDriveRecovery()) && System.nanoTime() < deadline) {
                         if (stats != null) before = System.nanoTime();
-                        if (data.tickStorageRefreshUntil(info, deadline)) info.setNeedsStorageUpdate(false);
+                        if (!info.needsStorageUpdate()) data.tickDriveRecoveryUntil(info, deadline);
+                        if (info.needsStorageUpdate() && data.tickStorageRefreshUntil(info, deadline)) {
+                            info.setNeedsStorageUpdate(false);
+                        }
                         if (stats != null) stats.storage.finish(before, deadline);
                     }
                     if (info.needsRecipeUpdate() && System.nanoTime() < deadline) {
@@ -134,7 +137,8 @@ public class NetworkTickerTask extends NetworkTickLoop {
         // 断电网络只允许推进拓扑刷新，不重建存储/配方；恢复由 MEController 每粘液刻按实时拓扑检测。
         boolean allowed = info.isPowered() || topologyDirty;
         if (!info.isDisposed() && allowed
-                && (topologyDirty || info.needsStorageUpdate() || info.needsRecipeUpdate()) && queued.add(info)) {
+                && (topologyDirty || info.needsStorageUpdate() || info.needsDriveRecovery() || info.needsRecipeUpdate())
+                && queued.add(info)) {
             refresh.addLast(info);
             if (metrics != null) metrics.enqueued(info);
         }

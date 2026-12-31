@@ -27,17 +27,16 @@ import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.core.items.MenuItems;
 import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
-import me.ddggdd135.slimeae.core.slimefun.CookingAllocator;
 import me.ddggdd135.slimeae.core.slimefun.MEInterface;
 import me.ddggdd135.slimeae.core.slimefun.MEPatternInterface;
 import me.ddggdd135.slimeae.core.slimefun.Pattern;
 import me.ddggdd135.slimeae.utils.ItemUtils;
+import me.ddggdd135.slimeae.utils.PatternAutoLoader;
 import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ChestMenu;
 import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ClickAction;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import org.bukkit.Location;
 import org.bukkit.block.Block;
-import org.bukkit.block.BlockFace;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.inventory.ItemStack;
@@ -96,18 +95,6 @@ public class MEPatternManagementTerminal extends METerminal {
     @Override
     public int getInputSlot() {
         return PATTERN_INPUT_SLOT;
-    }
-
-    @Override
-    public int[] getDisplaySlots() {
-        return new int[] {
-            0, 1, 2, 3, 4, 5, 6, 7,
-            9, 10, 11, 12, 13, 14, 15, 16,
-            18, 19, 20, 21, 22, 23, 24, 25,
-            27, 28, 29, 30, 31, 32, 33, 34,
-            36, 37, 38, 39, 40, 41, 42, 43,
-            45, 46, 47, 48, 49, 50, 51, 52
-        };
     }
 
     @Override
@@ -265,25 +252,6 @@ public class MEPatternManagementTerminal extends METerminal {
         return result;
     }
 
-    /**
-     * 判断样板接口是否绑定了流程分配器：其六个相邻面中任意一个是 CookingAllocator 即视为绑定。
-     * 绑定的接口专用于流程配方，仅禁止"自动放入"（样板管理终端输入槽自动分发 / 编码后自动载入）；
-     * 样板管理器仍会读取、展示并允许玩家点击取出，也纳入重复/无效检查。
-     *
-     * 采用实时邻接检测而非"放置时打标记"，天然覆盖：先放接口后放分配器、分配器被拆除/移动、
-     * 活塞推动、爆炸等所有变更，无需维护标记的持久化与失效清理。
-     */
-    private boolean isAllocatorBoundInterface(Block block) {
-        for (BlockFace face : MEInterface.VaildBlockFace) {
-            Block relative = block.getRelative(face);
-            SlimefunBlockData data = StorageCacheUtils.getBlock(relative.getLocation());
-            if (data == null) continue;
-            SlimefunItem item = SlimefunItem.getById(data.getSfId());
-            if (item instanceof CookingAllocator) return true;
-        }
-        return false;
-    }
-
     private ItemStack createPatternDisplayItem(PatternEntry entry) {
         ItemStack display = entry.outputDisplay.clone();
         List<String> lore = display.getLore();
@@ -370,7 +338,7 @@ public class MEPatternManagementTerminal extends METerminal {
         for (Location holderLoc : info.getCraftingHolders()) {
             // 流程接口不接收样板管理器的分发（ME_INTERFACE 与 ME_PATTERN_INTERFACE 统一覆盖）
             SlimefunBlockData blockData = NetworkUtils.loadedBlock(holderLoc);
-            if (blockData == null || isAllocatorBoundInterface(holderLoc.getBlock())) continue;
+            if (blockData == null || PatternAutoLoader.isAllocatorBoundInterface(holderLoc.getBlock())) continue;
             SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
             int[] patternSlots = patternSlotsOf(sfItem);
             if (patternSlots == null || sfItem == null) continue;

@@ -22,9 +22,13 @@ import me.ddggdd135.slimeae.libs.gugulib.GuguLibSupport;
 import me.ddggdd135.slimeae.utils.ColorService;
 import de.tr7zw.changeme.nbtapi.NBT;
 import de.tr7zw.changeme.nbtapi.NBTType;
+import de.tr7zw.changeme.nbtapi.iface.ReadableNBT;
+import de.tr7zw.changeme.nbtapi.utils.UUIDUtil;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
 import me.ddggdd135.slimeae.utils.ItemUtils;
+import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
+import org.bukkit.Bukkit;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.scheduler.BukkitRunnable;
 
@@ -100,22 +104,28 @@ public class MEItemStorageCell extends SlimefunItem implements NotPlaceable {
 
     /** 冷加载完成后在主线程执行回调（用于刷新工作台等等待中的界面）。 */
     public static void whenStorageReady(@Nonnull ItemStack itemStack, @Nonnull Runnable callback) {
-        UUID uuid = NBT.get(itemStack, x -> x.hasTag(UUID_KEY, NBTType.NBTTagIntArray)
-                ? x.getUUID(UUID_KEY)
-                : null);
-        MEStorageCellCache.whenReady(uuid, callback);
+        MEStorageCellCache.whenReady(MEStorageCellCache.uuidOf(itemStack), callback);
     }
 
     /**
      * 工作台和手持菜单没有固定的网络 tick。每个菜单/玩家仅保留一个等待任务，重试时先复核槽位。
-     * 命令最多等待 30 秒，工作台只要仍有人查看就继续等待数据库恢复。
+     * 命令连续 30 秒无进度或已熔断才结束等待，工作台只要仍有人查看就继续等待数据库恢复。
      */
     public static void awaitStorage(
             @Nonnull Object owner, @Nonnull UUID uuid, @Nonnull Supplier<ItemStack> current,
             @Nonnull Consumer<MEStorageCellCache> ready, @Nullable Runnable timeout) {
+        awaitStorage(owner, uuid, current, ready, timeout, null);
+    }
+
+    /** 每次重试先复核当前实物，再按需保存变更的状态提示。 */
+    public static void awaitStorage(
+            @Nonnull Object owner, @Nonnull UUID uuid, @Nonnull Supplier<ItemStack> current,
+            @Nonnull Consumer<MEStorageCellCache> ready, @Nullable Runnable timeout,
+            @Nullable Consumer<ItemStack> onLoreChanged) {
         cancelWait(owner);
         BukkitRunnable waiter = new BukkitRunnable() {
-            private int attempts;
+            private int idleChecks;
+            private int lastProgress;
 
             @Override
             public void run() {
@@ -127,12 +137,24 @@ public class MEItemStorageCell extends SlimefunItem implements NotPlaceable {
                         return;
                     }
                     MEStorageCellCache cell = getStorageFast(stack);
+                    if (onLoreChanged != null && MEStorageCellCache.syncLoadLore(stack, cell != null)) {
+                        onLoreChanged.accept(stack);
+                    }
                     if (cell != null) {
                         cancelWait(owner);
                         ready.accept(cell);
-                    } else if (timeout != null && (++attempts >= 120 || MEStorageCellCache.isOversized(stack))) {
-                        cancelWait(owner);
-                        timeout.run();
+                    } else if (timeout != null) {
+                        int progress = MEStorageCellCache.loadProgress(uuid);
+                        if (progress > lastProgress) {
+                            lastProgress = progress;
+                            idleChecks = 0;
+                        } else {
+                            idleChecks++;
+                        }
+                        if (idleChecks >= 120 || MEStorageCellCache.isAwaitingProbe(uuid)) {
+                            cancelWait(owner);
+                            timeout.run();
+                        }
                     }
                 } catch (RuntimeException | LinkageError e) {
                     cancelWait(owner);
@@ -158,6 +180,13 @@ public class MEItemStorageCell extends SlimefunItem implements NotPlaceable {
         return MEStorageCellCache.preloadAsync(itemStack);
     }
 
+    /** 用于已确认属于本服的菜单元件，保留原有的冷加载重试行为。 */
+    @Nullable static MEStorageCellCache getStorageForMenu(@Nonnull BlockMenu menu, @Nonnull ItemStack stack) {
+        MEStorageCellCache cell = getStorageFast(stack);
+        if (Bukkit.isPrimaryThread() && MEStorageCellCache.syncLoadLore(stack, cell != null)) menu.markDirty();
+        return cell;
+    }
+
     /** 冷盘返回 null，后续 tick 再读，禁止在主线程同步回退。 */
     @Nullable public static MEStorageCellCache getStorage(@Nonnull ItemStack itemStack) {
         return getStorageFast(itemStack);
@@ -179,7 +208,10 @@ public class MEItemStorageCell extends SlimefunItem implements NotPlaceable {
      */
     public static void updateLore(@Nonnull ItemStack itemStack) {
         MEStorageCellCache meStorageCellCache = getStorageFast(itemStack);
-        if (meStorageCellCache == null) return;
+        if (meStorageCellCache == null) {
+            if (isStorageCell(itemStack) && isCurrentServer(itemStack)) MEStorageCellCache.syncLoadLore(itemStack, false);
+            return;
+        }
         if (isCreativeCell(meStorageCellCache)) return;
         MEStorageCellCache.LoreSnapshot snapshot = meStorageCellCache.snapshotForLore();
         List<String> lores = new ArrayList<>();
@@ -212,19 +244,23 @@ public class MEItemStorageCell extends SlimefunItem implements NotPlaceable {
         return top;
     }
 
-    @Nonnull
-    public static UUID getServerUUID(@Nonnull ItemStack itemStack) {
-        UUID uuid = NBT.get(itemStack, x -> {
-            return x.getUUID(SERVER_UUID_KEY);
-        });
-        if (uuid == null) {
-            NBT.modify(itemStack, x -> {
-                x.setUUID(SERVER_UUID_KEY, GuguLibSupport.getServerUUID());
-            });
-            return GuguLibSupport.getServerUUID();
+    /** 新版 NBT-API 会直接读取数组前四项。损坏的标识不能截断、补齐或绑定到新盘。 */
+    @Nullable public static UUID readUuid(@Nonnull ReadableNBT nbt, @Nonnull String key) {
+        if (nbt.hasTag(key, NBTType.NBTTagIntArray)) {
+            int[] parts = nbt.getIntArray(key);
+            return parts != null && parts.length == 4 ? UUIDUtil.uuidFromIntArray(parts) : null;
         }
+        if (!nbt.hasTag(key, NBTType.NBTTagString)) return null;
+        UUID legacy = nbt.getUUID(key);
+        return legacy != null && legacy.toString().equalsIgnoreCase(nbt.getString(key)) ? legacy : null;
+    }
 
-        return uuid;
+    @Nullable public static UUID getServerUUID(@Nonnull ItemStack itemStack) {
+        UUID uuid = NBT.get(itemStack, x -> { return readUuid(x, SERVER_UUID_KEY); });
+        if (uuid != null || NBT.get(itemStack, x -> { return x.hasTag(SERVER_UUID_KEY); })) return uuid;
+        UUID current = GuguLibSupport.getServerUUID();
+        NBT.modify(itemStack, x -> { x.setUUID(SERVER_UUID_KEY, current); });
+        return current;
     }
 
     public static boolean isCurrentServer(@Nonnull ItemStack itemStack) {

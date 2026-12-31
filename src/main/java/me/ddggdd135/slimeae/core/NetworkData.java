@@ -6,6 +6,7 @@ import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
@@ -16,6 +17,9 @@ import me.ddggdd135.slimeae.api.enums.NetworkNodeType;
 import me.ddggdd135.slimeae.api.interfaces.*;
 import me.ddggdd135.slimeae.api.items.StorageCollection;
 import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
+import me.ddggdd135.slimeae.core.NetworkInfo.DriveSlot;
+import me.ddggdd135.slimeae.core.NetworkInfo.StorageRefreshState;
+import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
 import me.ddggdd135.slimeae.core.slimefun.GenesisComputationUnit;
 import me.ddggdd135.slimeae.core.slimefun.MEDrive;
 import me.ddggdd135.slimeae.core.slimefun.MEInterface;
@@ -281,15 +285,18 @@ public class NetworkData {
         return tickStorageRefresh(info, -1);
     }
 
+    /** 发布阶段预留时间，避免切片扫描耗尽整帧预算后才开始重建索引。 */
+    private static final long PUBLISH_RESERVE_NANOS = 1_000_000L;
+    /** 大量请求尚未完成时，每帧只轮询一段，给补投和其它网络留出时间。 */
+    private static final int WAITING_CHECKS_PER_FRAME = 64;
+    private final Map<DriveSlot, Long> isolationWarnings = BoundedCache.create(4096);
+
     /**
      * 推进一次存储重建分帧。
      *
      * @param budgetNanos 本帧预算；&lt; 0 表示不设预算（同步兼容入口使用）
      * @return true 表示本轮重建已完成并已一次性发布快照
      */
-    /** 发布阶段预留时间，避免切片扫描耗尽整帧预算后才开始重建索引。 */
-    private static final long PUBLISH_RESERVE_NANOS = 1_000_000L;
-
     public boolean tickStorageRefresh(@Nonnull NetworkInfo info, long budgetNanos) {
         return tickStorageRefreshUntil(info, budgetNanos < 0 ? Long.MAX_VALUE : System.nanoTime() + budgetNanos);
     }
@@ -298,12 +305,14 @@ public class NetworkData {
     public boolean tickStorageRefreshUntil(@Nonnull NetworkInfo info, long deadlineNanos) {
         if (info.isDisposed() || !info.isPowered()) return true;
 
-        NetworkInfo.StorageRefreshState state = info.getStorageRefreshState();
+        StorageRefreshState state = info.getStorageRefreshState();
         if (state == null) {
-            state = new NetworkInfo.StorageRefreshState(info.getChildren());
+            state = new StorageRefreshState(info.getChildren());
             info.setStorageRefreshState(state);
         }
         long deadline = deadlineNanos;
+        boolean scanning = state.index < state.children.size();
+        int previousCells = state.scanned.size();
 
         while (state.index < state.children.size()) {
             if (System.nanoTime() >= deadline) return false;
@@ -334,16 +343,28 @@ public class NetworkData {
                 }
                 // 区块已登记但菜单仍在异步加载时，保持当前游标和上一份完整库存。
                 BlockMenu blockMenu = StorageCacheUtils.getMenu(location);
-                if (blockMenu == null || blockMenu.locked()) return false;
+                if (blockMenu == null || blockMenu.locked()) {
+                    warnDriveWait(info, location, -1, null, blockMenu == null ? "菜单尚未就绪" : "菜单已锁定");
+                    return false;
+                }
                 int[] slots = state.currentSlots;
                 while (state.slotIndex < slots.length) {
-                    ItemStack itemStack = blockMenu.getItemInSlot(slots[state.slotIndex]);
+                    int slot = slots[state.slotIndex];
+                    ItemStack itemStack = blockMenu.getItemInSlot(slot);
                     if (MEItemStorageCell.isStorageCell(itemStack) && MEItemStorageCell.isCurrentServer(itemStack)) {
-                        MEStorageCellCache result = MEItemStorageCell.getStorageFast(itemStack);
-                        // 保留游标，下帧重读同一槽位。换盘和拓扑变化仍通过 setNeedsStorageUpdate(true) 作废扫描。
-                        if (result == null) return false;
-                        result.retainFor(state);
-                        state.storageNoNetworks.addStorage(result);
+                        // 继续预取后续槽位和其它驱动器。排队中的盘仍是快照发布的必要条件。
+                        MEStorageCellCache result = MEDrive.loadSlot(blockMenu, slot, itemStack);
+                        if (result != null) {
+                            // 创造元件共享无 UUID 的缓存，旧实物仍可能带有自己的 UUID。
+                            UUID id = result.getUuid() != null ? result.getUuid() : MEStorageCellCache.uuidOf(itemStack);
+                            attachCell(state, new DriveSlot(location, slot, id), result);
+                        } else {
+                            DriveSlot pending = new DriveSlot(location, slot, MEStorageCellCache.uuidOf(itemStack));
+                            if (!isolateUnavailable(info, state, pending)) {
+                                if (MEStorageCellCache.isLoadPending(pending.uuid())) state.waiting.addLast(pending);
+                                else state.deferred.addLast(pending);
+                            }
+                        }
                     }
                     state.slotIndex++;
                     if (System.nanoTime() >= deadline) return false;
@@ -365,12 +386,178 @@ public class NetworkData {
             if (System.nanoTime() >= deadline) return false;
         }
 
+        if (!scanning && !advancePendingDrives(info, state, deadline)) return false;
+        if (!state.waiting.isEmpty() || !state.deferred.isEmpty()) {
+            // 外部插件可能绕过点击回调换盘。等待期间轮转复核，避免旧快照一直读写已拔掉的盘。
+            if (previousCells > 0 && System.nanoTime() < deadline) {
+                if (state.waitingCheckIndex >= previousCells) state.waitingCheckIndex = 0;
+                if (!verifyCell(info, state, state.waitingCheckIndex++)) return false;
+            }
+            // 队列会轮转，按同一槽位累计等待时间，直到它已就绪或被隔离。
+            if (state.warningSlot == null) {
+                state.warningSlot = state.waiting.isEmpty() ? state.deferred.getFirst() : state.waiting.getFirst();
+            }
+            DriveSlot first = state.warningSlot;
+            warnDriveWait(info, first.drive(), first.slot(), first.uuid(), null);
+            return false;
+        }
+
+        // 等待其它元件时，外部插件也可能直接改槽，不经过驱动器的点击回调。
+        // 仅复核先前帧挂入的盘。预算耗尽时保留游标，菜单锁定可能持续多帧，解锁后重新核对。
+        while (state.verified < previousCells) {
+            if (deadline != Long.MAX_VALUE && System.nanoTime() >= deadline - PUBLISH_RESERVE_NANOS) return false;
+            if (!verifyCell(info, state, state.verified)) {
+                state.verified = 0;
+                return false;
+            }
+            state.verified++;
+        }
+        if (state != info.getStorageRefreshState() || info.isDisposed() || !info.isPowered()) return false;
         if (deadline != Long.MAX_VALUE && System.nanoTime() >= deadline - PUBLISH_RESERVE_NANOS) return false;
         // 帧预算内不在此一次性预加载聚合缓存：大菜单（如 MEUnit）的全量扫描留到首次读取或
         // Networks 主线程刷新回调按需构建，避免发布阶段突破单帧预算。
         publishStorageSnapshot(info, state, deadline == Long.MAX_VALUE);
         info.setStorageRefreshState(null);
+        if (!state.isolated.isEmpty()) info.driveRecovery = new NetworkInfo.DriveRecovery(state.isolated);
+        info.driveWait.clear();
         return true;
+    }
+
+    private boolean verifyCell(NetworkInfo info, StorageRefreshState state, int index) {
+        var scanned = state.scanned.get(index);
+        MountedCell mounted = findMountedCell(info, scanned.slot());
+        if (mounted == null) {
+            if (info.getStorageRefreshState() != state) info.detachStorageCell(scanned.cell());
+            return false;
+        }
+        if (MEItemStorageCell.getStorageFast(mounted.stack()) == scanned.cell()) return true;
+        info.setNeedsStorageUpdate(true);
+        info.detachStorageCell(scanned.cell());
+        return false;
+    }
+
+    /** 先收取已完成的请求。即便队首仍在加载，也利用空出的名额补投此前被全局队列拒绝的盘。 */
+    private boolean advancePendingDrives(NetworkInfo info, StorageRefreshState state, long deadline) {
+        return advanceQueue(info, state, state.waiting, deadline)
+                && advanceQueue(info, state, state.deferred, deadline);
+    }
+
+    private boolean advanceQueue(
+            NetworkInfo info, StorageRefreshState state, Deque<DriveSlot> queue, long deadline) {
+        boolean waiting = queue == state.waiting;
+        int checks = waiting ? Math.min(queue.size(), WAITING_CHECKS_PER_FRAME) : queue.size();
+        for (int i = 0; i < checks; i++) {
+            if (System.nanoTime() >= deadline) return false;
+            DriveSlot pending = queue.getFirst();
+            // 仍在排队的盘只复核队首实物，后续已就绪或失败的请求可以先行处理。
+            if (waiting && MEStorageCellCache.isLoadPending(pending.uuid())
+                    && !MEStorageCellCache.hasLoadFailure(pending.uuid())
+                    && !MEStorageCellCache.isReadStalled(pending.uuid())) {
+                if (i == 0 && findMountedCell(info, pending) == null) return false;
+                queue.addLast(queue.removeFirst());
+                continue;
+            }
+            MountedCell mounted = findMountedCell(info, pending);
+            if (mounted == null) return false;
+            MEStorageCellCache result = MEDrive.loadSlot(mounted.menu(), pending.slot(), mounted.stack());
+            if (result != null) {
+                attachCell(state, pending, result);
+            } else if (!isolateUnavailable(info, state, pending)) {
+                if (MEStorageCellCache.isLoadPending(pending.uuid())) state.waiting.addLast(pending);
+                else if (waiting) state.deferred.addLast(pending);
+                else break;
+                queue.removeFirst();
+                continue;
+            }
+            if (state.warningSlot == pending) state.warningSlot = null;
+            queue.removeFirst();
+        }
+        return true;
+    }
+
+    private static void attachCell(StorageRefreshState state, DriveSlot slot, MEStorageCellCache result) {
+        result.retainFor(state);
+        state.storageNoNetworks.addStorage(result);
+        state.scanned.add(new NetworkInfo.ScannedCell(slot, result));
+    }
+
+    private boolean isolateUnavailable(NetworkInfo info, StorageRefreshState state, DriveSlot pending) {
+        // 本服非创造元件在 getStorageFast 后仍无 UUID，说明标识损坏，不能为其分配新空盘。
+        boolean failed = pending.uuid() == null || MEStorageCellCache.hasLoadFailure(pending.uuid());
+        // 后台读取长时间没有进度时，只让本轮快照跳过该盘。保留原请求，不标记异常或触发熔断。
+        if (!failed && !MEStorageCellCache.isReadStalled(pending.uuid())) return false;
+        state.isolated.add(pending);
+        long now = System.nanoTime();
+        Long last = isolationWarnings.get(pending);
+        if (last == null || now - last >= TimeUnit.MINUTES.toNanos(1)) {
+            isolationWarnings.put(pending, now);
+            String action = failed ? "已隔离读取异常的存储元件" : "元件或全部读取名额已停滞 30 秒，暂时跳过并继续后台读取";
+            SlimeAEPlugin.getInstance().getLogger().warning(action + "，控制器=" + blockPosition(info.getController())
+                    + "，驱动器=" + blockPosition(pending.drive())
+                    + "，菜单槽位=" + pending.slot() + "，元件 UUID=" + pending.uuid()
+                    + "，原因=" + MEStorageCellCache.describeLoad(pending.uuid()));
+        }
+        return true;
+    }
+
+    private record MountedCell(BlockMenu menu, ItemStack stack) {}
+
+    /** 菜单暂不可用时等待；换盘、移除或换网后只能重新扫描，不能挂入旧请求的结果。 */
+    @Nullable private MountedCell findMountedCell(NetworkInfo info, DriveSlot slot) {
+        Location location = slot.drive();
+        if (info.getChildren().contains(location) && AllStorageObjects.get(location) instanceof MEDrive drive) {
+            SlimefunBlockData data = StorageCacheUtils.getBlock(location);
+            if (data != null && !data.isPendingRemove() && drive.getId().equals(data.getSfId())) {
+                BlockMenu menu = StorageCacheUtils.getMenu(location);
+                if (menu == null || menu.locked()) {
+                    if (info.isStorageRefreshPending()) {
+                        warnDriveWait(info, location, -1, null, menu == null ? "菜单尚未就绪" : "菜单已锁定");
+                    }
+                    return null;
+                }
+                ItemStack stack = menu.getItemInSlot(slot.slot());
+                if (MEItemStorageCell.isStorageCell(stack) && MEItemStorageCell.isCurrentServer(stack)
+                        && Objects.equals(slot.uuid(), MEStorageCellCache.uuidOf(stack))) {
+                    return new MountedCell(menu, stack);
+                }
+            }
+        }
+        info.setNeedsStorageUpdate(true);
+        return null;
+    }
+
+    /** 与网络刷新共用帧预算。只有故障盘恢复或槽位变化才触发一次整网重建。 */
+    public void tickDriveRecoveryUntil(NetworkInfo info, long deadline) {
+        if (info.isDisposed() || !info.isPowered() || !info.needsDriveRecovery()) return;
+        var recovery = info.driveRecovery;
+        while (recovery.index < recovery.slots.size()) {
+            if (System.nanoTime() >= deadline) return;
+            DriveSlot slot = recovery.slots.get(recovery.index++);
+            MountedCell mounted = findMountedCell(info, slot);
+            if (info.driveRecovery != recovery) return;
+            if (mounted != null && MEDrive.loadSlot(mounted.menu(), slot.slot(), mounted.stack()) != null) {
+                info.setNeedsStorageUpdate(true);
+                return;
+            }
+        }
+        recovery.defer();
+    }
+
+    private static void warnDriveWait(
+            NetworkInfo info, Location drive, int slot, @Nullable UUID uuid, @Nullable String menuReason) {
+        long seconds = info.driveWait.warningSeconds(drive, slot, uuid, System.nanoTime());
+        if (seconds == 0) return;
+        String reason = menuReason != null ? menuReason : MEStorageCellCache.describeLoad(uuid);
+        SlimeAEPlugin.getInstance().getLogger().warning("ME 网络存储刷新已等待 " + seconds
+                + " 秒，控制器=" + blockPosition(info.getController()) + "，驱动器=" + blockPosition(drive)
+                + "，菜单槽位=" + (slot < 0 ? "不可用" : slot) + "，元件 UUID=" + (uuid == null ? "未知" : uuid)
+                + "，原因=" + reason);
+    }
+
+    private static String blockPosition(Location location) {
+        var world = location.getWorld();
+        return (world == null ? "未知世界" : world.getName()) + " ("
+                + location.getBlockX() + ", " + location.getBlockY() + ", " + location.getBlockZ() + ")";
     }
 
     /** 一次性发布存储快照，读方只会看到完整旧快照或完整新快照。 */

@@ -3,6 +3,8 @@ package me.ddggdd135.slimeae.api.items;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.logging.Level;
 import javax.annotation.Nonnull;
@@ -18,6 +20,7 @@ import me.ddggdd135.slimeae.api.MEStorageCellStorageData;
 import me.ddggdd135.slimeae.api.annotation.Unsafe;
 import me.ddggdd135.slimeae.api.interfaces.IStorage;
 import me.ddggdd135.slimeae.core.slimefun.MEItemStorageCell;
+import me.ddggdd135.slimeae.core.slimefun.terminals.METerminal;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.ddggdd135.slimeae.utils.ShulkerBoxUtils;
 import net.kyori.adventure.text.Component;
@@ -54,9 +57,21 @@ public class MEStorageCellCache implements IStorage {
     private static final String FAILURE_LORE = "&c元件状态异常，请联系管理。";
     private static final Component FAILURE_HEADER = ColorService.component(FAILURE_LORE);
     private static final String FAILURE_PLAIN = ColorService.stripColor(FAILURE_LORE);
+    /** 后台预计算的 Lore 展示数据：仅含前 8 项，主线程读取为 O(1)。 */
+    public record LorePreview(
+            long stored, long size, long unresolvedKinds, long unresolvedAmount,
+            int totalKinds, List<Map.Entry<ItemStack, Long>> top) {}
+
+    private static final Comparator<Map.Entry<ItemKey, Long>> LORE_SORT = (a, b) -> METerminal.ALPHABETICAL_SORT.compare(
+            Map.entry(a.getKey().getItemStack(), a.getValue()),
+            Map.entry(b.getKey().getItemStack(), b.getValue()));
+
     private final ReentrantReadWriteLock rwLock;
     private final MEStorageCellStorageData storageData;
     private final MEStorageCellFilterData filterData;
+    private volatile LorePreview lorePreview;
+    private final AtomicLong loreRevision = new AtomicLong();
+    private final AtomicBoolean loreTaskScheduled = new AtomicBoolean();
 
     /** 仅兼容已就绪的元件。冷盘应通过 preloadAsync 等待库存和过滤器一同发布。 */
     @Deprecated
@@ -81,6 +96,50 @@ public class MEStorageCellCache implements IStorage {
     @Nonnull
     public MEStorageCellStorageData getStorageData() {
         return storageData;
+    }
+
+    /** 主线程只读 O(1) 预览；冷加载完成时已由后台计算好。 */
+    @Nullable public LorePreview lorePreview() {
+        return lorePreview;
+    }
+
+    /** 供驱动器检测后台预览是否已更新，以便刷新 Lore。 */
+    public long loreRevision() {
+        return loreRevision.get();
+    }
+
+    private void setLorePreview(@Nonnull LorePreview preview) {
+        lorePreview = preview;
+        loreRevision.set(1);
+    }
+
+    /** 库存变更后标记预览过期并在后台重算，连续变更合并为一次异步计算。 */
+    private void markLoreDirty() {
+        long version = loreRevision.incrementAndGet();
+        if (!loreTaskScheduled.compareAndSet(false, true)) return;
+        try {
+            Bukkit.getScheduler().runTaskAsynchronously(SlimeAEPlugin.getInstance(), () -> {
+                try {
+                    LorePreview computed;
+                    rwLock.readLock().lock();
+                    try {
+                        computed = computeLorePreview(storageData.getStorage(), storageData.getStored(),
+                                storageData.getSize(), storageData.getUnresolvedKinds(),
+                                storageData.getUnresolvedAmount());
+                    } finally {
+                        rwLock.readLock().unlock();
+                    }
+                    if (loreRevision.get() == version) lorePreview = computed;
+                } catch (RuntimeException | LinkageError ignored) {
+                    // 插件停用或单测无 Bukkit 环境时忽略，由下一次修改重试。
+                } finally {
+                    loreTaskScheduled.set(false);
+                    if (loreRevision.get() != version) markLoreDirty();
+                }
+            });
+        } catch (RuntimeException | LinkageError e) {
+            loreTaskScheduled.set(false);
+        }
     }
 
     @Nullable public static MEStorageCellCache getMEStorageCellCache(@Nonnull ItemStack itemStack) {
@@ -146,7 +205,7 @@ public class MEStorageCellCache implements IStorage {
             try {
                 Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> runBatch(plugin, ticket));
             } catch (RuntimeException | LinkageError e) {
-                schedulePublication(plugin, ticket, new LoadResult(null, null, "提交异步读取", e));
+                schedulePublication(plugin, ticket, new LoadResult(null, null, "提交异步读取", e, null));
             }
         }
     }
@@ -224,7 +283,8 @@ public class MEStorageCellCache implements IStorage {
     }
 
     private record LoadResult(
-            MEStorageCellStorageData storage, MEStorageCellFilterData filter, String failedStage, Throwable failure) {}
+            MEStorageCellStorageData storage, MEStorageCellFilterData filter, String failedStage, Throwable failure,
+            @Nullable LorePreview preview) {}
 
     /** 返回 null 表示仍有待处理行，完整库存与过滤器在同一次主线程回调中发布。 */
     @Nullable private static LoadResult readBatch(ColdLoadAdmission.Ticket ticket) {
@@ -243,7 +303,15 @@ public class MEStorageCellCache implements IStorage {
             var data = ticket.load.result();
             ticket.stage = "校验元件 UUID";
             if (!uuid.equals(data.getUuid())) throw new IllegalStateException("Inconsistent cell UUID");
-            return new LoadResult(data, ticket.filter, null, null);
+            LorePreview preview = null;
+            try {
+                preview = computeLorePreview(
+                        data.getStorage(), data.getStored(), data.getSize(),
+                        data.getUnresolvedKinds(), data.getUnresolvedAmount());
+            } catch (RuntimeException | LinkageError ignored) {
+                // Lore 预览只影响展示，不得因名称解析异常阻塞元件上线。
+            }
+            return new LoadResult(data, ticket.filter, null, null, preview);
         } catch (Exception | LinkageError | AssertionError | StackOverflowError e) {
             // 正常读取不为统计再扫描一次库存，也不让诊断失败掩盖原始异常。
             if (e instanceof V3StorageCellController.UnresolvableTemplateException) {
@@ -254,8 +322,26 @@ public class MEStorageCellCache implements IStorage {
                     if (countError != e) e.addSuppressed(countError);
                 }
             }
-            return new LoadResult(null, null, ticket.stage, e);
+            return new LoadResult(null, null, ticket.stage, e, null);
         }
+    }
+
+    /** 后台计算 Lore 前 8 项，避免主线程为展示复制和排序整盘物品。 */
+    static LorePreview computeLorePreview(ItemHashMap<Long> items, long stored, long size,
+                                          long unresolvedKinds, long unresolvedAmount) {
+        return computeLorePreview(items, stored, size, unresolvedKinds, unresolvedAmount, LORE_SORT);
+    }
+
+    static LorePreview computeLorePreview(ItemHashMap<Long> items, long stored, long size,
+                                          long unresolvedKinds, long unresolvedAmount,
+                                          Comparator<Map.Entry<ItemKey, Long>> order) {
+        List<Map.Entry<ItemKey, Long>> top = MEItemStorageCell.firstEight(
+                new ArrayList<>(items.keyEntrySet()), order);
+        List<Map.Entry<ItemStack, Long>> visible = new ArrayList<>(top.size());
+        for (Map.Entry<ItemKey, Long> entry : top) {
+            visible.add(Map.entry(entry.getKey().getItemStack(), entry.getValue()));
+        }
+        return new LorePreview(stored, size, unresolvedKinds, unresolvedAmount, items.size(), visible);
     }
 
     private static boolean publish(UUID uuid, ColdLoadAdmission.Ticket ticket, LoadResult result) {
@@ -264,7 +350,8 @@ public class MEStorageCellCache implements IStorage {
                 reportFailure(uuid, ticket, result.failedStage(), result.failure());
                 return false;
             }
-            new MEStorageCellCache(result.storage(), result.filter());
+            MEStorageCellCache cell = new MEStorageCellCache(result.storage(), result.filter());
+            if (result.preview() != null) cell.setLorePreview(result.preview());
         }
         diagnostics.clear(uuid);
         templateCircuitBreaker.recordSuccess(uuid);
@@ -549,6 +636,8 @@ public class MEStorageCellCache implements IStorage {
             filterData.setFilterItemTypes(new java.util.HashSet<>());
             filterData.setReversed(false);
             filterData.setFuzzy(false);
+            lorePreview = null;
+            loreRevision.incrementAndGet();
         } finally {
             rwLock.writeLock().unlock();
         }
@@ -645,6 +734,7 @@ public class MEStorageCellCache implements IStorage {
                             templateSource,
                             amount + toAdd,
                             storageData.nextDirtySequence());
+            markLoreDirty();
         } finally {
             rwLock.writeLock().unlock();
         }
@@ -687,6 +777,7 @@ public class MEStorageCellCache implements IStorage {
                             itemStack,
                             amount + toAdd,
                             storageData.nextDirtySequence());
+            markLoreDirty();
         } finally {
             rwLock.writeLock().unlock();
         }
@@ -768,6 +859,7 @@ public class MEStorageCellCache implements IStorage {
             if (!dirtyBatch.isEmpty()) {
                 SlimeAEPlugin.getStorageCellStorageDataController()
                         .markDirtyBatch(storageData, dirtyBatch, storageData.nextDirtySequence());
+                markLoreDirty();
             }
         } finally {
             rwLock.writeLock().unlock();

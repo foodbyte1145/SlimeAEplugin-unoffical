@@ -1,7 +1,5 @@
 package me.ddggdd135.slimeae.core.slimefun;
 
-import static me.ddggdd135.slimeae.core.slimefun.terminals.METerminal.ALPHABETICAL_SORT;
-
 import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
@@ -213,26 +211,28 @@ public class MEItemStorageCell extends SlimefunItem implements NotPlaceable {
             return;
         }
         if (isCreativeCell(meStorageCellCache)) return;
-        MEStorageCellCache.LoreSnapshot snapshot = meStorageCellCache.snapshotForLore();
+        // 前 8 项由后台预计算，主线程只做 O(1) 读取与少量字符串格式化。
+        MEStorageCellCache.LorePreview preview = meStorageCellCache.lorePreview();
         List<String> lores = new ArrayList<>();
-        lores.add(ColorService.asLegacyString("&e已存储 " + snapshot.stored() + "/" + snapshot.size()));
-        if (snapshot.unresolvedKinds() > 0) {
-            lores.add(ColorService.asLegacyString("&c有 " + snapshot.unresolvedKinds() + " 种物品本地缺失（占用 "
-                    + snapshot.unresolvedAmount() + "），补装对应附属后重启恢复"));
+        lores.add(ColorService.asLegacyString("&e已存储 " + meStorageCellCache.getStored() + "/"
+                + meStorageCellCache.getSize()));
+        if (preview != null && preview.unresolvedKinds() > 0) {
+            lores.add(ColorService.asLegacyString("&c有 " + preview.unresolvedKinds() + " 种物品本地缺失（占用 "
+                    + preview.unresolvedAmount() + "），补装对应附属后重启恢复"));
         }
         lores.add("");
-        List<Map.Entry<ItemStack, Long>> visible = firstEight(snapshot.entries(), ALPHABETICAL_SORT);
+        List<Map.Entry<ItemStack, Long>> visible = preview == null ? List.of() : preview.top();
         for (Map.Entry<ItemStack, Long> entry : visible) {
             lores.add(ColorService.asLegacyString(
                     lorePrefix + ItemUtils.getItemName(entry.getKey()) + " - " + entry.getValue() + "&r"));
         }
-        int remaining = snapshot.entries().size() - visible.size();
+        int remaining = preview == null ? 0 : preview.totalKinds() - visible.size();
         if (remaining > 0) lores.add(ColorService.asLegacyString("&e------还有" + remaining + "项------"));
         itemStack.setLore(lores);
     }
 
     /** 等价于稳定排序后取前八项。相同名称的后到条目排在已有条目之后。 */
-    static <T> List<T> firstEight(List<T> entries, Comparator<? super T> order) {
+    public static <T> List<T> firstEight(List<T> entries, Comparator<? super T> order) {
         List<T> top = new ArrayList<>(8);
         for (T item : entries) {
             int index = top.size();

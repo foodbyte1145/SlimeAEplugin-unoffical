@@ -34,7 +34,8 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.inventory.ItemStack;
 
 public class MEDrive extends SlimefunItem implements IMEStorageObject, InventoryBlock {
-    private static final Map<Location, long[]> lastStoredSnapshot = new ConcurrentHashMap<>();
+    /** [0]=各槽 stored 快照，[1]=各槽后台 Lore 预览版本号。 */
+    private static final Map<Location, long[][]> lastStoredSnapshot = new ConcurrentHashMap<>();
 
     public MEDrive(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {
         super(itemGroup, item, recipeType, recipe);
@@ -184,12 +185,16 @@ public class MEDrive extends SlimefunItem implements IMEStorageObject, Inventory
         if (!blockMenu.hasViewer()) return;
 
         int[] slots = getMEItemStorageCellSlots();
-        long[] lastStored = lastStoredSnapshot.get(location);
-        boolean firstView = lastStored == null;
+        long[][] last = lastStoredSnapshot.get(location);
+        boolean firstView = last == null;
         if (firstView) {
-            lastStored = new long[slots.length];
-            lastStoredSnapshot.put(location, lastStored);
+            last = new long[][] {new long[slots.length], new long[slots.length]};
+            java.util.Arrays.fill(last[0], -1);
+            java.util.Arrays.fill(last[1], -1);
+            lastStoredSnapshot.put(location, last);
         }
+        long[] lastStored = last[0];
+        long[] lastLoreRev = last[1];
 
         for (int i = 0; i < slots.length; i++) {
             ItemStack itemStack = blockMenu.getItemInSlot(slots[i]);
@@ -210,10 +215,12 @@ public class MEDrive extends SlimefunItem implements IMEStorageObject, Inventory
             }
 
             long currentStored = cache.getStored();
-            if (currentStored != lastStored[i]) {
+            long currentLoreRev = cache.loreRevision();
+            if (currentStored != lastStored[i] || currentLoreRev != lastLoreRev[i]) {
                 MEItemStorageCell.updateLore(itemStack);
                 saveSlot(blockMenu, slots[i]);
                 lastStored[i] = currentStored;
+                lastLoreRev[i] = currentLoreRev;
             }
         }
     }

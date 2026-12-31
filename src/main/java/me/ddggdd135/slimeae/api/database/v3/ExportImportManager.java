@@ -320,7 +320,11 @@ public class ExportImportManager {
                 if (!rs.next()) return null;
                 long tplId = rs.getLong(1);
                 // 空模板或被修改的旧记录可能仍带着原始物品的哈希，不能据此绑定新库存。
-                if ("CUSTOM".equals(itemId) && !itemData.equals(rs.getString(2))) {
+                // MIME 换行、字面 \r\n 与 compact 单行归一化后等价的模板允许复用。
+                String dbItemData = rs.getString(2);
+                if ("CUSTOM".equals(itemId) && !java.util.Objects.equals(
+                        ItemTemplateRegistry.normalizeItemData(itemData),
+                        ItemTemplateRegistry.normalizeItemData(dbItemData))) {
                     throw new SQLException("CUSTOM 模板数据与导入内容不一致，tpl_id=" + tplId);
                 }
                 return tplId;

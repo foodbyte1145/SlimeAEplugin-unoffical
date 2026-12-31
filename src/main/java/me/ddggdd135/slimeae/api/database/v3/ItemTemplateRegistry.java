@@ -30,6 +30,8 @@ public class ItemTemplateRegistry {
     private final Map<Long, ItemTemplate> tplIdToTemplate = BoundedCache.create(TEMPLATE_CACHE_LIMIT);
     /** 模板已解析 ItemKey 的只读缓存，避免冷加载时重复 sfItem.getItem().clone() 与 new ItemKey。 */
     private final Map<Long, ItemKey> tplIdToItemKey = BoundedCache.create(TEMPLATE_CACHE_LIMIT);
+    /** 物品内容到模板 ID 的反向索引：同一物品存在等价的不同序列化表示时复用已有模板。 */
+    private final Map<ItemKey, Long> itemKeyToTplId = BoundedCache.create(TEMPLATE_CACHE_LIMIT);
     // 仅供失败后的诊断与本地缺失判别使用，不保留原始 NBT，也不阻止下一次查库。
     private final Map<Long, FailedTemplate> failures = BoundedCache.create(4096);
     private record FailedTemplate(String itemId, String reason) {}
@@ -47,14 +49,35 @@ public class ItemTemplateRegistry {
         return itemId + "|" + dataHash;
     }
 
+    private void rememberItemKey(@Nullable ItemKey key, long tplId) {
+        if (key != null) itemKeyToTplId.put(key, tplId);
+    }
+
     /** 与 DDLProvider 中的 MySQL TEXT 一致，防止 INSERT IGNORE 静默截断单条记录。 */
     static boolean exceedsMysqlText(String value) {
         // UTF-8 每个 UTF-16 代码单元最多占 3 字节，常规小物品不必分配字节数组。
         return value.length() > 65_535 / 3 && value.getBytes(StandardCharsets.UTF_8).length > 65_535;
     }
 
+    /**
+     * 将等价的 CUSTOM Base64 表示归一化为 compact 单行：
+     * 去掉 MIME CRLF 与旧导入流程遗留的字面 \r\n，避免同一物品生成不同模板。
+     */
+    @Nullable public static String normalizeItemData(@Nullable String itemData) {
+        if (itemData == null) return null;
+        String data = itemData;
+        if (data.indexOf('\\') >= 0) {
+            data = data.replace("\\r\\n", "\r\n").replace("\\r", "\r").replace("\\n", "\n");
+        }
+        if (data.indexOf('\r') >= 0 || data.indexOf('\n') >= 0) {
+            data = data.replace("\r", "").replace("\n", "");
+        }
+        return data.trim();
+    }
+
     public static long computeItemDataHash(@Nonnull String itemId, @Nullable String itemData) {
-        String input = itemId + "|" + (itemData != null ? itemData : "");
+        String normalized = "CUSTOM".equals(itemId) ? normalizeItemData(itemData) : itemData;
+        String input = itemId + "|" + (normalized != null ? normalized : "");
         byte[] bytes = input.getBytes(StandardCharsets.UTF_8);
         return murmurHash3_128(bytes);
     }
@@ -174,15 +197,30 @@ public class ItemTemplateRegistry {
                 throw new IllegalStateException("拒绝登记空 CUSTOM 模板");
             }
         }
+        // 内容级查重：历史模板可能以 MIME 换行或坏转义入库，哈希不同但反序列化为同一物品。
+        ItemKey itemKey = null;
+        try {
+            itemKey = new ItemKey(itemStack);
+            Long byContent = itemKeyToTplId.get(itemKey);
+            if (byContent != null) return byContent;
+        } catch (RuntimeException | LinkageError ignored) {
+            // 纯 JVM 单测可能没有 Bukkit Server，此时退回按规范化哈希查重。
+            itemKey = null;
+        }
+
         long dataHash = computeItemDataHash(itemId, itemData);
         String cacheKey = compositeKey(itemId, dataHash);
 
         Long cached = compositeKeyToTplId.get(cacheKey);
-        if (cached != null) return cached;
+        if (cached != null) {
+            rememberItemKey(itemKey,cached);
+            return cached;
+        }
 
         Long dbTplId = queryTplIdFromDb(itemId, dataHash, itemData);
         if (dbTplId != null) {
             compositeKeyToTplId.put(cacheKey, dbTplId);
+            rememberItemKey(itemKey,dbTplId);
             return dbTplId;
         }
 
@@ -190,12 +228,14 @@ public class ItemTemplateRegistry {
         if (newTplId > 0) {
             compositeKeyToTplId.put(cacheKey, newTplId);
             tplIdToTemplate.put(newTplId, new ItemTemplate(newTplId, itemId, itemData, dataHash));
+            rememberItemKey(itemKey,newTplId);
             return newTplId;
         }
 
         dbTplId = queryTplIdFromDb(itemId, dataHash, itemData);
         if (dbTplId != null) {
             compositeKeyToTplId.put(cacheKey, dbTplId);
+            rememberItemKey(itemKey,dbTplId);
             return dbTplId;
         }
 
@@ -236,7 +276,9 @@ public class ItemTemplateRegistry {
                 if (rs.next()) {
                     String dbItemData = rs.getString("item_data");
                     long tplId = rs.getLong("tpl_id");
-                    if (Objects.equals(dbItemData, expectedItemData)) {
+                    if (Objects.equals(
+                            "CUSTOM".equals(itemId) ? normalizeItemData(dbItemData) : dbItemData,
+                            "CUSTOM".equals(itemId) ? normalizeItemData(expectedItemData) : expectedItemData)) {
                         return tplId;
                     }
                     // 唯一键已占用。损坏的旧模板可能保留原哈希，不得绑定、覆盖或一次性扫描全服 CUSTOM。
@@ -322,12 +364,14 @@ public class ItemTemplateRegistry {
 
     void invalidate(long tplId) {
         failures.remove(tplId);
-        tplIdToItemKey.remove(tplId);
+        ItemKey key = tplIdToItemKey.remove(tplId);
+        if (key != null) itemKeyToTplId.remove(key, tplId);
         ItemTemplate tpl = tplIdToTemplate.remove(tplId);
         if (tpl != null) compositeKeyToTplId.remove(compositeKey(tpl.itemId(), tpl.itemDataHash()), tplId);
     }
 
     void invalidateConflicts(ItemKey key) {
+        itemKeyToTplId.remove(key);
         List<Long> ids;
         synchronized (tplIdToItemKey) {
             ids = tplIdToItemKey.entrySet().stream()
@@ -352,6 +396,7 @@ public class ItemTemplateRegistry {
             throw e;
         }
         tplIdToItemKey.put(tplId, key);
+        itemKeyToTplId.put(key, tplId);
         return key;
     }
 

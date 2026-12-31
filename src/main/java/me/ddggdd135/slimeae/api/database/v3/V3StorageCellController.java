@@ -74,17 +74,27 @@ public class V3StorageCellController {
     public static class UnresolvableTemplateException extends IllegalStateException {
         private final UUID cellUuid;
         private final long tplId;
+        private final Long conflictTplId;
         private final String reason;
 
         public UnresolvableTemplateException(@Nonnull UUID cellUuid, long tplId) {
             this(cellUuid, tplId, "模板解析失败");
         }
 
-        private UnresolvableTemplateException(UUID cellUuid, long tplId, String reason) {
+        UnresolvableTemplateException(@Nonnull UUID cellUuid, long tplId, @Nullable Long conflictTplId, String reason) {
             super("Cannot resolve tpl_id=" + tplId + " for cell " + cellUuid + " (" + reason + ")");
             this.cellUuid = cellUuid;
             this.tplId = tplId;
+            this.conflictTplId = conflictTplId;
             this.reason = reason;
+        }
+
+        private UnresolvableTemplateException(UUID cellUuid, long tplId, String reason) {
+            this(cellUuid, tplId, null, reason);
+        }
+
+        @Nullable public Long getConflictTplId() {
+            return conflictTplId;
         }
 
         public String getReason() {
@@ -267,8 +277,12 @@ public class V3StorageCellController {
                 var items = data.getStorage();
                 if (items.putKey(key, amount) != null && !(items instanceof CreativeItemMap)) {
                     // 合并后也无法安全写回：一次绝对数量更新只会覆盖其中一个 tpl_id。
+                    TemplateRef previous = data.getTemplateRef(key);
+                    Long conflictTplId = previous == null ? null : previous.id();
                     bridge.invalidateConflicts(key);
-                    throw new UnresolvableTemplateException(data.getUuid(), tplId, "同一元件的多个模板解析为相同物品");
+                    String reason = conflictTplId == null ? "同一元件的多个模板解析为相同物品"
+                            : "同一元件的多个模板解析为相同物品，冲突 tpl_id=" + conflictTplId;
+                    throw new UnresolvableTemplateException(data.getUuid(), tplId, conflictTplId, reason);
                 }
                 data.setTemplateRef(key, new TemplateRef(tplId));
             }

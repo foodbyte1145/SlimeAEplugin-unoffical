@@ -281,7 +281,7 @@ public class V3StorageCellController {
                     Long conflictTplId = previous == null ? null : previous.id();
                     bridge.invalidateConflicts(key);
                     String reason = conflictTplId == null ? "同一元件的多个模板解析为相同物品"
-                            : "同一元件的多个模板解析为相同物品，冲突 tpl_id=" + conflictTplId;
+                            : "同一元件的多个模板解析为相同物品，冲突 tpl_id=" + conflictTplId + " 运行/ae repair --level=5 --cell=" + data.getUuid() + " 以进行修复！";
                     throw new UnresolvableTemplateException(data.getUuid(), tplId, conflictTplId, reason);
                 }
                 data.setTemplateRef(key, new TemplateRef(tplId));

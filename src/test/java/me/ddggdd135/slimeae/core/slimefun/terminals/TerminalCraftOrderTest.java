@@ -1,10 +1,13 @@
 package me.ddggdd135.slimeae.core.slimefun.terminals;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 
+import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -16,17 +19,162 @@ import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
 import me.ddggdd135.slimeae.api.exceptions.NoEnoughMaterialsException;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.api.items.ItemKey;
+import me.ddggdd135.slimeae.api.items.StorageCollection;
+import me.ddggdd135.slimeae.core.NetworkData;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.slimefun.terminals.TerminalCraftOrder.Quantity;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
+import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.block.Block;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataContainer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 class TerminalCraftOrderTest {
+    @Test
+    void singleProductHintIgnoresReturnedToolsButRejectsExtraProducts() {
+        var target = ItemKey.fromSingle(mock(ItemStack.class));
+        var returnedTool = ItemKey.fromSingle(mock(ItemStack.class));
+        var byproduct = ItemKey.fromSingle(mock(ItemStack.class));
+
+        var inputs = new ItemHashMap<Long>();
+        inputs.putKey(returnedTool, 1L);
+        var outputs = new ItemHashMap<Long>();
+        outputs.putKey(target, 1L);
+        outputs.putKey(returnedTool, 1L);
+
+        var recipe = mock(CraftingRecipe.class);
+        when(recipe.getInputAmounts()).thenReturn(inputs);
+        when(recipe.getOutputAmounts()).thenReturn(outputs);
+        when(recipe.netOutput(any())).thenCallRealMethod();
+        assertTrue(TerminalCraftOrder.singleProduct(recipe, target));
+
+        outputs.putKey(byproduct, 1L);
+        assertFalse(TerminalCraftOrder.singleProduct(recipe, target));
+
+        outputs.putKey(byproduct, 0L);
+        outputs.putKey(target, 2L);
+        assertFalse(TerminalCraftOrder.singleProduct(recipe, target));
+
+        inputs.putKey(target, 1L);
+        assertTrue(TerminalCraftOrder.singleProduct(recipe, target));
+    }
+
+    private static CraftingRecipe produces(ItemKey target, long amount) {
+        var recipe = mock(CraftingRecipe.class);
+        var outputs = new ItemHashMap<Long>();
+        outputs.putKey(target, amount);
+        when(recipe.getOutputAmounts()).thenReturn(outputs);
+        when(recipe.getInputAmounts()).thenReturn(new ItemHashMap<>());
+        when(recipe.netOutput(any())).thenCallRealMethod();
+        return recipe;
+    }
+
+    @Test
+    void combinedHintKeepsQuantityControlsWhenAnyPatternHasMultipleNetProducts() {
+        var target = ItemKey.fromSingle(mock(ItemStack.class));
+        var single = produces(target, 1);
+        var multi = produces(target, 2);
+        var snapshot = mock(NetworkInfo.PlanningSnapshot.class);
+        when(snapshot.candidates()).thenReturn(Map.of(target, List.of(single, multi)));
+        assertEquals("&b右键按批次下单 &7| &bShift 右键按成品数量下单",
+                TerminalCraftOrder.combinedHint(snapshot, target));
+
+        var anotherSingle = produces(target, 1);
+        when(snapshot.candidates()).thenReturn(Map.of(target, List.of(single, anotherSingle)));
+        assertEquals("&b右键下单", TerminalCraftOrder.combinedHint(snapshot, target));
+
+        when(snapshot.candidates()).thenReturn(Map.of());
+        assertNull(TerminalCraftOrder.combinedHint(snapshot, target));
+    }
+
+    @ParameterizedTest(name = "同库存换样板，是否换网 = {0}")
+    @ValueSource(booleans = {false, true})
+    void combinedHintRefreshesWithUnchangedStockAfterRecipeOrNetworkChange(boolean switchNetwork) {
+        var location = new Location(null, 1, 2, 3);
+        var block = mock(Block.class);
+        var menu = mock(BlockMenu.class);
+        var inventory = mock(Inventory.class);
+        var player = mock(Player.class);
+        when(block.getLocation()).thenReturn(location);
+        when(menu.hasViewer()).thenReturn(true);
+        when(menu.getInventory()).thenReturn(inventory);
+        when(inventory.getViewers()).thenReturn(List.of(player));
+        var terminal = mock(MEAllInOneTerminal.class);
+        when(terminal.queryMode()).thenCallRealMethod();
+        when(terminal.getFilter(block)).thenReturn("paper");
+        when(terminal.getDisplaySlots()).thenReturn(new int[] {0});
+        doCallRealMethod().when(terminal).updateGui(block);
+        doCallRealMethod().when(terminal).renderSlot(
+                any(), any(), any(), any(), anyInt(), any(), any(), anyLong(), anyBoolean());
+
+        var stack = mock(ItemStack.class, RETURNS_SELF);
+        var meta = mock(ItemMeta.class);
+        when(stack.getType()).thenReturn(Material.PAPER);
+        when(stack.getMaxStackSize()).thenReturn(64);
+        when(stack.getItemMeta()).thenReturn(meta);
+        when(meta.getPersistentDataContainer()).thenReturn(mock(PersistentDataContainer.class));
+        var target = ItemKey.fromSingle(stack);
+        var stock = new ItemHashMap<Long>();
+        stock.putKey(target, 7L);
+        var storage = mock(StorageCollection.class);
+        when(storage.getStorageUnsafe()).thenReturn(stock);
+        var viewer = new METerminal.ViewerState(UUID.randomUUID(), List.of());
+        var templates = List.of(new TerminalSnapshot.Template(target, stack, null));
+        var rows = new TerminalQuery.Result(List.of(new TerminalQuery.Row(0, 7L, true, null)), 0);
+        var oldPage = new TerminalViews.Page(new METerminal.PageKey("stock", 1, "paper", 0, viewer), templates, rows);
+        long revision = switchNetwork ? 1 : 2;
+        var newPage = new TerminalViews.Page(
+                new METerminal.PageKey("stock", revision, "paper", 0, viewer), templates, rows);
+        try (var plugin = mockStatic(SlimeAEPlugin.class);
+                var cache = mockStatic(StorageCacheUtils.class);
+                var views = mockStatic(TerminalViews.class)) {
+            var instance = mock(SlimeAEPlugin.class);
+            when(instance.getConfig()).thenReturn(new YamlConfiguration());
+            plugin.when(SlimeAEPlugin::getInstance).thenReturn(instance);
+            var networks = mock(NetworkData.class);
+            plugin.when(SlimeAEPlugin::getNetworkData).thenReturn(networks);
+            cache.when(() -> StorageCacheUtils.getMenu(location)).thenReturn(menu);
+            var network = mock(NetworkInfo.class);
+            var current = switchNetwork ? mock(NetworkInfo.class) : network;
+            when(networks.getNetworkInfo(location)).thenReturn(network, current);
+            var initial = new NetworkInfo.PlanningSnapshot(1, Set.of(produces(target, 1)), Map.of(), Map.of());
+            var updated = new NetworkInfo.PlanningSnapshot(revision, Set.of(produces(target, 2)), Map.of(), Map.of());
+            when(network.isPowered()).thenReturn(true);
+            when(network.getStorage()).thenReturn(storage);
+            when(network.getRecipeRevision()).thenReturn(initial.revision());
+            when(network.getPlanningSnapshot()).thenReturn(initial);
+            // 换网时没有可复用的页面，换样板时查询队列会暂时返回旧页。
+            views.when(() -> TerminalViews.request(eq(terminal), eq(menu), any(), any(), eq(player), eq(stock)))
+                    .thenReturn(oldPage, switchNetwork ? null : oldPage, newPage);
+            terminal.updateGui(block);
+            verify(meta).setLore(ColorService.asLegacyString(List.of("", "&e物品数量 7", "&b右键下单")));
+
+            when(current.isPowered()).thenReturn(true);
+            when(current.getStorage()).thenReturn(storage);
+            when(current.getRecipeRevision()).thenReturn(updated.revision());
+            when(current.getPlanningSnapshot()).thenReturn(updated);
+            terminal.updateGui(block);
+            verify(menu, times(1)).replaceExistingItem(eq(0), any());
+            terminal.updateGui(block);
+            verify(meta).setLore(ColorService.asLegacyString(List.of(
+                    "", "&e物品数量 7", "&b右键按批次下单 &7| &bShift 右键按成品数量下单")));
+            terminal.updateGui(block);
+            verify(menu, times(2)).replaceExistingItem(eq(0), any());
+        } finally {
+            METerminal.clearAllSortedItemsCache();
+        }
+    }
+
     @Test
     void bothTerminalsOfferEveryNetProductAndSkipReturnedTools() {
         var recipe = mock(CraftingRecipe.class);

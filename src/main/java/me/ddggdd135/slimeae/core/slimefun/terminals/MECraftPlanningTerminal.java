@@ -56,6 +56,8 @@ public class MECraftPlanningTerminal extends METerminal {
         lore.add("");
         if (row.missingDevice() != null) {
             lore.add("&4缺少 " + row.missingDevice() + "！");
+        } else if (TerminalCraftOrder.singleProduct(recipe, template.key())) {
+            lore.add("&e点击下单");
         } else {
             lore.add("&7每批净产出 &f" + recipe.netOutput(template.key()) + " 个");
             lore.add("&e点击按批次下单 &7| &eShift 点击按成品数量下单");

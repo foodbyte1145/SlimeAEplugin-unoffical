@@ -44,30 +44,32 @@ public class MEAllInOneTerminal extends METerminal {
     }
 
     /**
-     * 显示项模板缓存：key = 物品内容指纹 + 显示量 + 置顶 + 可合成。
+     * 显示项模板缓存包含下单提示，避免同一种物品在不同网络或样板下沿用旧提示。
      * 同一物品无论翻到哪一页、翻回多少次，都复用同一模板（使用时 clone，clone 不触发 applyToItem），
      * 把头颅 setItemMeta → applyToItem → ownerProfile.update() 的 Mojang 查询从
      * "每次重建都触发"降为"每个物品仅首次触发"，从根本上消除 429 批量限流。
      */
-    private record DisplayKey(ItemStack item, long amount, boolean pinned, boolean craftable, String missingDevice) {}
+    private record DisplayKey(ItemStack item, long amount, boolean pinned, String orderHint, String missingDevice) {}
     private static final Map<DisplayKey, ItemStack> DISPLAY_ITEM_CACHE = BoundedCache.create(20_000);
 
     @Override
     void renderSlot(Block block, BlockMenu menu, NetworkInfo info, ItemHashMap<Long> storage, int slot,
                     TerminalSnapshot.Template template, TerminalQuery.Row row, long amount, boolean pinned) {
         ItemStack stack = template.stack();
-        ItemUtils.replaceMenuItem(menu, slot, cachedDisplayItem(stack, amount, pinned, row.craftable(), row.missingDevice()));
+        String orderHint = row.craftable()
+                ? TerminalCraftOrder.combinedHint(info.getPlanningSnapshot(), template.key()) : null;
+        ItemUtils.replaceMenuItem(menu, slot, cachedDisplayItem(stack, amount, pinned, orderHint, row.missingDevice()));
         menu.addMenuClickHandler(slot, handleAllInOneClick(
                 block, menu, template.key(), amount > 0, row.craftable(), row.missingDevice()));
     }
 
     /** 带内容缓存的显示项获取：命中返回模板 clone，未命中才走 clone+setItemMeta 全流程。 */
     private ItemStack cachedDisplayItem(
-            ItemStack itemStack, long amount, boolean isPinned, boolean craftable, String missingDevice) {
-        DisplayKey key = new DisplayKey(itemStack, amount, isPinned, craftable, missingDevice);
+            ItemStack itemStack, long amount, boolean isPinned, String orderHint, String missingDevice) {
+        DisplayKey key = new DisplayKey(itemStack, amount, isPinned, orderHint, missingDevice);
         ItemStack template = DISPLAY_ITEM_CACHE.get(key);
         if (template == null) {
-            template = ItemUtils.createDisplayItem(itemStack, amount, true, isPinned, craftable);
+            template = ItemUtils.createDisplayItem(itemStack, amount, true, isPinned, orderHint);
             if (missingDevice != null) {
                 ItemMeta meta = template.getItemMeta();
                 if (meta != null) {

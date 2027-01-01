@@ -343,7 +343,12 @@ public class METerminal extends TickingBlock implements IMEObject, InventoryBloc
         long recipes = queryMode() == TerminalQuery.Mode.STORAGE ? 0L : info.getRecipeRevision();
         PageKey key = new PageKey(signature, recipes, filter, sort, ViewerState.capture(viewer, filter));
         TerminalViews.Page view = TerminalViews.request(this, menu, info, key, viewer, storage);
-        if (view == null) return;
+        if (view == null || view.key().recipeRevision() != recipes) {
+            // 换网或换样板时保留屏幕上的旧内容，但不能混用旧页和新配方。
+            // 即使物品、库存和可合成状态相同，新页的下单提示也可能不同。
+            displaySlotCacheMap.remove(location);
+            return;
+        }
 
         int[] slots = getDisplaySlots();
         List<TerminalQuery.Row> rows = view.result().rows();

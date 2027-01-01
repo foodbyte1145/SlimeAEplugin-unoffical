@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.logging.Level;
+import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.AutoCraftingTask;
 import me.ddggdd135.slimeae.api.autocraft.CraftPlanningException;
@@ -40,6 +41,26 @@ final class TerminalCraftOrder {
     private final AEMenu planning = new AEMenu("&e合成规划");
     /** 点击“尽可能合成”后库存可能再次变化，重试原订单始终使用首次输入的数量。 */
     private Quantity original;
+
+    /** 只产出一件成品时简化操作提示。原样返还的工具不计作其他产物。 */
+    static boolean singleProduct(CraftingRecipe recipe, ItemKey target) {
+        if (recipe.netOutput(target) != 1) return false;
+        for (ItemKey output : recipe.getOutputAmounts().sourceKeySet()) {
+            if (!target.equals(output) && recipe.netOutput(output) > 0) return false;
+        }
+        return true;
+    }
+
+    /** 综合终端的库存行和置顶行都可能没有绑定样板，按目标物品检查全部可用样板。 */
+    @Nullable
+    static String combinedHint(NetworkInfo.PlanningSnapshot snapshot, ItemKey target) {
+        var recipes = snapshot.candidates().getOrDefault(target, List.of());
+        if (recipes.isEmpty()) return null;
+        for (var recipe : recipes) {
+            if (!singleProduct(recipe, target)) return ItemUtils.BATCH_ORDER_HINT;
+        }
+        return "&b右键下单";
+    }
 
     private TerminalCraftOrder(Player player, BlockMenu terminal, NetworkInfo network,
                                CraftingRecipe recipe, ItemKey target) {

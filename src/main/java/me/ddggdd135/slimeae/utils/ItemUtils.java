@@ -62,6 +62,7 @@ import org.bukkit.persistence.PersistentDataType;
  */
 public class ItemUtils {
     public static final String DISPLAY_ITEM_KEY = "display_item";
+    public static final String BATCH_ORDER_HINT = "&b右键按批次下单 &7| &bShift 右键按成品数量下单";
 
     @Nullable public static String getSlimefunId(@Nullable ItemStack itemStack) {
         if (itemStack == null || itemStack.getType().isAir()) return null;
@@ -762,6 +763,13 @@ public class ItemUtils {
     @Nonnull
     public static ItemStack createDisplayItem(
             @Nonnull ItemStack itemStack, long amount, boolean addLore, boolean addPinnedLore, boolean craftable) {
+        return createDisplayItem(itemStack, amount, addLore, addPinnedLore, craftable ? BATCH_ORDER_HINT : null);
+    }
+
+    @Nonnull
+    public static ItemStack createDisplayItem(
+            @Nonnull ItemStack itemStack, long amount, boolean addLore, boolean addPinnedLore,
+            @Nullable String orderHint) {
         ItemStack result = itemStack.clone();
 
         result.setAmount((int) Math.min(itemStack.getMaxStackSize(), Math.max(1, amount)));
@@ -780,7 +788,7 @@ public class ItemUtils {
 
                 lore.add("");
                 lore.add("&e物品数量 " + amount);
-                if (craftable) lore.add("&b右键按批次下单 &7| &bShift 右键按成品数量下单");
+                if (orderHint != null) lore.add(orderHint);
                 if (addPinnedLore) lore.add("&e===已置顶===");
                 meta.setLore(ColorService.asLegacyString(lore));
             }

@@ -24,6 +24,7 @@ import me.ddggdd135.slimeae.core.items.SlimeAEItemGroups;
 import me.ddggdd135.slimeae.core.items.SlimeAEItems;
 import me.ddggdd135.slimeae.core.listeners.*;
 import me.ddggdd135.slimeae.core.managers.PinnedManager;
+import me.ddggdd135.slimeae.core.managers.PlayerSoundManager;
 import me.ddggdd135.slimeae.core.slimefun.MECleaner;
 import me.ddggdd135.slimeae.core.slimefun.MECraftingTrigger;
 import me.ddggdd135.slimeae.core.slimefun.MELevelEmitter;
@@ -74,6 +75,7 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
     private TaskBackupTask taskBackupTask;
     private SlimeAECommand slimeAECommand = new SlimeAECommand();
     private PinnedManager pinnedManager;
+    private PlayerSoundManager playerSoundManager;
     private Metrics metrics;
     private static boolean debug = false;
 
@@ -101,6 +103,7 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
         slimeAECommand = new SlimeAECommand();
 
         pinnedManager = new PinnedManager();
+        playerSoundManager = new PlayerSoundManager(this);
 
         if (!getServer().getPluginManager().isPluginEnabled("GuizhanLibPlugin")) {
             getLogger().log(Level.SEVERE, "本插件需要 鬼斩前置库插件(GuizhanLibPlugin) 才能运行!");
@@ -200,6 +203,7 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
         slimeAECommand.addSubCommand(new ExportAllCommand());
         slimeAECommand.addSubCommand(new ImportAllCommand());
         slimeAECommand.addSubCommand(new StatusCommand());
+        slimeAECommand.addSubCommand(new SetSoundCommand());
 
         getCommand("SlimeAE").setExecutor(slimeAECommand);
         getCommand("SlimeAE").setTabCompleter(slimeAECommand);
@@ -462,6 +466,11 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
     @Nonnull
     public static PinnedManager getPinnedManager() {
         return getInstance().pinnedManager;
+    }
+
+    @Nonnull
+    public static PlayerSoundManager getPlayerSoundManager() {
+        return getInstance().playerSoundManager;
     }
 
     /**

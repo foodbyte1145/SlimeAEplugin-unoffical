@@ -37,6 +37,12 @@ public class SlimeAEItems {
             "",
             "&b项目地址：https://github.com/foodbyte1145/SlimeAEplugin-unoffical",
             "&e版本 " + SlimeAEPlugin.getInstance().getPluginVersion());
+    public static final SlimefunItemStack TIP = new SlimefunItemStack(
+            "AE_TIP",
+            new AdvancedCustomItemStack(Material.NOTE_BLOCK),
+            "&e提示",
+            "",
+            "&b可以使用 &l/ae setsound &r&b命令设置下单完成音效！");
     public static final SlimefunItemStack CONTRIBUTOR1 = new SlimefunItemStack(
             "AE_CONTRIBUTOR1",
             "85fffd0a33794006c5bacfc3082e70d59e96153f247ea3f787b559004515a02",
@@ -890,6 +896,7 @@ public class SlimeAEItems {
 
         // Infos
         new SlimefunItem(SlimeAEItemGroups.INFO, INFO, RecipeType.NULL, new ItemStack[0]).register(plugin);
+        new SlimefunItem(SlimeAEItemGroups.INFO, TIP, RecipeType.NULL, new ItemStack[0]).register(plugin);
         new SlimefunItem(SlimeAEItemGroups.INFO, CONTRIBUTOR1, RecipeType.NULL, new ItemStack[0]).register(plugin);
         new SlimefunItem(SlimeAEItemGroups.INFO, CONTRIBUTOR2, RecipeType.NULL, new ItemStack[0]).register(plugin);
         new SlimefunItem(SlimeAEItemGroups.INFO, DEBUGGER1, RecipeType.NULL, new ItemStack[0]).register(plugin);

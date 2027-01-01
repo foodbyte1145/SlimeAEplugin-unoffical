@@ -37,6 +37,7 @@ import me.ddggdd135.slimeae.api.items.ItemStorage;
 import me.ddggdd135.slimeae.api.items.StorageCollection;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
+import me.ddggdd135.slimeae.core.managers.PlayerSoundManager;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.ddggdd135.slimeae.utils.MaterialUtils;
 import me.ddggdd135.slimeae.utils.ToastUtils;
@@ -534,7 +535,12 @@ public class AutoCraftingTask implements IDisposable {
         ItemStack[] outputs = recipe.getOutput();
         ItemStack icon = outputs.length > 0 && outputs[0] != null ? outputs[0] : new ItemStack(Material.PAPER);
         ToastUtils.sendToast(player, icon, "&a&o任务完成！耗时" + time);
-        player.playSound(player.getLocation(), Sound.ENTITY_ARROW_HIT_PLAYER, 1.0f, 1.0f);
+        PlayerSoundManager manager = SlimeAEPlugin.getPlayerSoundManager();
+        if (manager == null) {
+            player.playSound(player.getLocation(), Sound.ENTITY_ARROW_HIT_PLAYER, 1.0f, 1.0f);
+        } else {
+            manager.playCompletionSound(player);
+        }
     }
 
     @Nonnull

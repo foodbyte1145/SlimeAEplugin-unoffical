@@ -136,7 +136,7 @@ storage:
   backend: sqlite
   # 是否使用独立数据库连接池（推荐开启）
   # 设为 false 则回退到共享 Slimefun 连接池
-  independent-pool: false
+  independent-pool: true
 
   sqlite:
     file: "plugins/SlimeAEPlugin/data/ae_storage.db"

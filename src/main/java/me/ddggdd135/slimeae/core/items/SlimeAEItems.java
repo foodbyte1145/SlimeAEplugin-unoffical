@@ -565,7 +565,7 @@ public class SlimeAEItems {
     public static final SlimefunItemStack INFINITE_PARALLEL_PROCESSOR = new SlimefunItemStack(
             "INFINITE_PARALLEL_PROCESSOR", new AdvancedCustomItemStack(Material.TROPICAL_FISH, "<#FFD700>无限并行元件"));
     public static final SlimefunItemStack PARALLEL_DRIVER = new SlimefunItemStack(
-            "PARALLEL_DRIVER", new AdvancedCustomItemStack(Material.RESPAWN_ANCHOR, "<#FFD700>并行驱动器"));
+            "PARALLEL_DRIVER", new AdvancedCustomItemStack(Material.RESPAWN_ANCHOR, "<#FFD700>并行驱动器", "", "&e可以放入并行处理器，用于提高并行处","&e在同一个合成任务中可以同时合成多种前置材料已有的物品","&7例如合成钢锭，有多并行情况下就可以同时合成碳与铁锭。"));
     public static final SlimefunItemStack GENESIS_COMPUTATION_UNIT = new SlimefunItemStack(
             "GENESIS_COMPUTATION_UNIT",
             new AdvancedCustomItemStack(

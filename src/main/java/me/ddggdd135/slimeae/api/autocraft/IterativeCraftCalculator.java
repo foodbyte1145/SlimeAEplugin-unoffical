@@ -1,37 +1,31 @@
 package me.ddggdd135.slimeae.api.autocraft;
 
-import java.util.*;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import me.ddggdd135.slimeae.api.items.ItemHashMap;
-import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.exceptions.NoEnoughMaterialsException;
-import me.ddggdd135.slimeae.api.items.ItemRequest;
 import me.ddggdd135.slimeae.api.items.ItemStorage;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 
+/**
+ * 旧 API 的兼容入口。仅做一次有总工作量上限的规划，任务执行使用逐步骤依赖。
+ * @deprecated 新订单使用 {@link AutoCraftingTask#createAsync}，避免在主线程进行规划。
+ */
+@Deprecated
 public class IterativeCraftCalculator {
-    private static final long TIME_BUDGET_NS = 5_000_000L;
+    public enum State { RUNNING, COMPLETED, FAILED }
 
-    public enum State {
-        RUNNING,
-        COMPLETED,
-        FAILED
-    }
-
-    private final NetworkInfo.PlanningSnapshot plan;
-    private final CraftingRecipe rootRecipe;
-    private final long rootCount;
+    private final NetworkInfo.PlanningSnapshot snapshot;
+    private final CraftingRecipe recipe;
+    private final long count;
     private final ItemStorage storage;
-
-    private final Deque<CalcFrame> stack = new ArrayDeque<>();
-    private final Set<CraftingRecipe> craftingPath = new HashSet<>();
-    private final Map<CraftingRecipe, CalcResult> resultMap = new LinkedHashMap<>();
-    private final Map<CraftingRecipe, Set<CraftingRecipe>> dependencyMap = new LinkedHashMap<>();
-
     private State state = State.RUNNING;
-    private NoEnoughMaterialsException failureException;
-    private List<CraftStep> finalSteps;
+    private NoEnoughMaterialsException failure;
+    private CraftPlan result;
 
     public IterativeCraftCalculator(
             @Nonnull NetworkInfo info, @Nonnull CraftingRecipe recipe, long count, @Nonnull ItemStorage storage) {
@@ -39,14 +33,11 @@ public class IterativeCraftCalculator {
     }
 
     IterativeCraftCalculator(
-            @Nonnull NetworkInfo.PlanningSnapshot plan, @Nonnull CraftingRecipe recipe, long count,
-            @Nonnull ItemStorage storage) {
-        this.plan = plan;
-        this.rootRecipe = recipe;
-        this.rootCount = count;
+            NetworkInfo.PlanningSnapshot snapshot, CraftingRecipe recipe, long count, ItemStorage storage) {
+        this.snapshot = snapshot;
+        this.recipe = recipe;
+        this.count = count;
         this.storage = storage;
-
-        pushFrame(recipe, count, null);
     }
 
     public State getState() {
@@ -54,287 +45,52 @@ public class IterativeCraftCalculator {
     }
 
     @Nullable public NoEnoughMaterialsException getFailureException() {
-        return failureException;
+        return failure;
     }
 
     @Nonnull
     public List<CraftStep> getResult() {
-        if (finalSteps == null) {
-            throw new IllegalStateException("Calculation not completed");
-        }
-        return finalSteps;
+        if (result == null) throw new IllegalStateException("Calculation not completed");
+        return result.steps();
     }
 
     @Nonnull
     public Map<CraftingRecipe, Set<CraftingRecipe>> getDependencyMap() {
-        if (state != State.COMPLETED) {
-            throw new IllegalStateException("Calculation not completed");
+        Map<CraftingRecipe, Set<CraftingRecipe>> dependencies = new LinkedHashMap<>();
+        for (CraftStep step : getResult()) {
+            for (CraftStep source : result.dependencies().get(step)) {
+                if (!step.getRecipe().equals(source.getRecipe())) {
+                    dependencies.computeIfAbsent(step.getRecipe(), k -> new LinkedHashSet<>()).add(source.getRecipe());
+                }
+            }
         }
-        return Collections.unmodifiableMap(dependencyMap);
+        return Map.copyOf(dependencies);
     }
 
     public void processAll() {
-        while (state == State.RUNNING) {
-            processSlice();
+        if (state != State.RUNNING) return;
+        try {
+            result = new CraftPlanner(snapshot, storage.getStorageUnsafe(), new PlanningBudget())
+                    .plan(recipe, count, false);
+            state = State.COMPLETED;
+        } catch (NoEnoughMaterialsException e) {
+            failure = e;
+            state = State.FAILED;
+        } catch (CraftPlanningException e) {
+            // 旧接口只支持返回缺料明细，其他预期的规划失败以 FAILED 表示。
+            state = State.FAILED;
         }
     }
 
+    /** 仅保留二进制兼容。一次执行完整的有界规划。 */
     public boolean processSlice() {
-        return processSlice(TIME_BUDGET_NS);
-    }
-
-    public boolean processSlice(long budgetNs) {
-        if (state != State.RUNNING) return true;
-
-        long deadline = System.nanoTime() + budgetNs;
-
-        while (!stack.isEmpty()) {
-            CalcFrame frame = stack.peek();
-
-            try {
-                processFrame(frame);
-            } catch (NoEnoughMaterialsException e) {
-                state = State.FAILED;
-                failureException = e;
-                return true;
-            } catch (IllegalStateException e) {
-                state = State.FAILED;
-                failureException = null;
-                return true;
-            }
-
-            if (System.nanoTime() > deadline) {
-                return false;
-            }
-        }
-
-        buildFinalSteps();
-        state = State.COMPLETED;
+        processAll();
         return true;
     }
 
-    private void processFrame(CalcFrame frame) {
-        if (frame.phase == CalcFrame.Phase.INIT) {
-            if (!craftingPath.add(frame.recipe)) {
-                throw new IllegalStateException("Circular dependency detected");
-            }
-
-            if (!plan.recipes().contains(frame.recipe)) {
-                craftingPath.remove(frame.recipe);
-                ItemStorage missing = new ItemStorage();
-                ItemHashMap<Long> in = frame.recipe.getInputAmounts();
-                for (ItemKey key : in.sourceKeySet()) {
-                    long amount = storage.getStorageUnsafe().getOrDefault(key, 0L);
-                    long need = in.getKey(key) * frame.count;
-                    if (amount < need) {
-                        missing.addItem(key, need - amount);
-                    }
-                }
-                if (missing.getStorageUnsafe().isEmpty()) {
-                    for (ItemKey key : in.sourceKeySet()) {
-                        missing.addItem(key, in.getKey(key) * frame.count);
-                    }
-                }
-                stack.pop();
-                throw new NoEnoughMaterialsException(missing.getStorageUnsafe());
-            }
-
-            frame.inputKeys = new ArrayList<>(frame.recipe.getInputAmounts().sourceKeySet());
-            frame.keyIndex = 0;
-            frame.missing = new ItemStorage();
-            frame.phase = CalcFrame.Phase.PROCESS_INPUTS;
-        }
-
-        if (frame.phase == CalcFrame.Phase.PROCESS_INPUTS) {
-            processInputs(frame);
-        }
-    }
-
-    private void processInputs(CalcFrame frame) {
-        ItemHashMap<Long> in = frame.recipe.getInputAmounts();
-
-        while (frame.keyIndex < frame.inputKeys.size()) {
-            if (frame.waitingForChild) {
-                frame.waitingForChild = false;
-                CraftingRecipe childRecipe = frame.pendingChildRecipe;
-                long countToCraft = frame.pendingCountToCraft;
-                ItemKey key = frame.inputKeys.get(frame.keyIndex);
-                long remainingNeed = frame.pendingRemainingNeed;
-
-                if (frame.childFailed) {
-                    frame.childFailed = false;
-                    if (frame.childException != null) {
-                        for (Map.Entry<ItemKey, Long> entry :
-                                frame.childException.getMissingMaterials().keyEntrySet()) {
-                            frame.missing.addItem(entry.getKey(), entry.getValue());
-                        }
-                        frame.childException = null;
-                    }
-                } else {
-                    ItemHashMap<Long> output = childRecipe.getOutputAmounts();
-                    for (Map.Entry<ItemKey, Long> o : output.keyEntrySet()) {
-                        storage.addItem(o.getKey(), o.getValue() * countToCraft);
-                    }
-                    storage.takeItem(new ItemRequest(key, remainingNeed));
-
-                    addDependency(frame.recipe, childRecipe);
-                }
-
-                frame.keyIndex++;
-                continue;
-            }
-
-            ItemKey key = frame.inputKeys.get(frame.keyIndex);
-            long amount = storage.getStorageUnsafe().getOrDefault(key, 0L);
-            long need = in.getKey(key) * frame.count;
-
-            if (amount >= need) {
-                storage.takeItem(new ItemRequest(key, need));
-                frame.keyIndex++;
-            } else {
-                long remainingNeed = need - amount;
-                if (amount > 0) {
-                    storage.takeItem(new ItemRequest(key, amount));
-                }
-
-                CraftingRecipe childRecipe = plan.byOutput().get(key);
-                if (childRecipe == null) {
-                    frame.missing.addItem(key, remainingNeed);
-                    frame.keyIndex++;
-                    continue;
-                }
-
-                ItemHashMap<Long> output = childRecipe.getOutputAmounts();
-                ItemHashMap<Long> input = childRecipe.getInputAmounts();
-
-                long out = output.getOrDefault(key, 0L) - input.getOrDefault(key, 0L);
-                if (out <= 0) {
-                    // 配方对该物品没有净产出（输出即输入或净消耗），无法用它补齐缺口，
-                    // 否则 countToCraft 会变成负数或 Infinity(Long.MAX_VALUE) 导致复制/异常
-                    frame.missing.addItem(key, remainingNeed);
-                    frame.keyIndex++;
-                    continue;
-                }
-                long countToCraft = (long) Math.ceil(remainingNeed / (double) out);
-                if (countToCraft <= 0) {
-                    frame.missing.addItem(key, remainingNeed);
-                    frame.keyIndex++;
-                    continue;
-                }
-
-                frame.waitingForChild = true;
-                frame.pendingChildRecipe = childRecipe;
-                frame.pendingCountToCraft = countToCraft;
-                frame.pendingRemainingNeed = remainingNeed;
-
-                pushFrame(childRecipe, countToCraft, frame);
-                return;
-            }
-        }
-
-        if (!frame.missing.getStorageUnsafe().isEmpty()) {
-            craftingPath.remove(frame.recipe);
-            stack.pop();
-            NoEnoughMaterialsException ex = new NoEnoughMaterialsException(frame.missing.getStorageUnsafe());
-
-            if (frame.parent != null) {
-                frame.parent.childFailed = true;
-                frame.parent.childException = ex;
-            } else {
-                throw ex;
-            }
-            return;
-        }
-
-        mergeResult(frame.recipe, frame.count);
-        craftingPath.remove(frame.recipe);
-        stack.pop();
-    }
-
-    private void pushFrame(CraftingRecipe recipe, long count, @Nullable CalcFrame parent) {
-        CalcFrame frame = new CalcFrame();
-        frame.recipe = recipe;
-        frame.count = count;
-        frame.parent = parent;
-        frame.phase = CalcFrame.Phase.INIT;
-        stack.push(frame);
-    }
-
-    private void mergeResult(CraftingRecipe recipe, long count) {
-        CalcResult existing = resultMap.get(recipe);
-        if (existing != null) {
-            existing.count += count;
-        } else {
-            resultMap.put(recipe, new CalcResult(recipe, count));
-        }
-    }
-
-    private void addDependency(CraftingRecipe parent, CraftingRecipe child) {
-        dependencyMap.computeIfAbsent(parent, k -> new LinkedHashSet<>()).add(child);
-    }
-
-    private void buildFinalSteps() {
-        finalSteps = new ArrayList<>();
-        Set<CraftingRecipe> visited = new HashSet<>();
-        Set<CraftingRecipe> inStack = new HashSet<>();
-
-        for (CraftingRecipe recipe : resultMap.keySet()) {
-            if (!visited.contains(recipe)) {
-                topoSort(recipe, visited, inStack);
-            }
-        }
-    }
-
-    private void topoSort(CraftingRecipe recipe, Set<CraftingRecipe> visited, Set<CraftingRecipe> inStack) {
-        if (inStack.contains(recipe)) return;
-        if (visited.contains(recipe)) return;
-        inStack.add(recipe);
-
-        Set<CraftingRecipe> deps = dependencyMap.get(recipe);
-        if (deps != null) {
-            for (CraftingRecipe dep : deps) {
-                topoSort(dep, visited, inStack);
-            }
-        }
-
-        visited.add(recipe);
-        inStack.remove(recipe);
-        CalcResult result = resultMap.get(recipe);
-        if (result != null) {
-            finalSteps.add(new CraftStep(result.recipe, result.count));
-        }
-    }
-
-    private static class CalcFrame {
-        enum Phase {
-            INIT,
-            PROCESS_INPUTS
-        }
-
-        CraftingRecipe recipe;
-        long count;
-        CalcFrame parent;
-        Phase phase;
-
-        List<ItemKey> inputKeys;
-        int keyIndex;
-        ItemStorage missing;
-
-        boolean waitingForChild;
-        CraftingRecipe pendingChildRecipe;
-        long pendingCountToCraft;
-        long pendingRemainingNeed;
-        boolean childFailed;
-        NoEnoughMaterialsException childException;
-    }
-
-    private static class CalcResult {
-        final CraftingRecipe recipe;
-        long count;
-
-        CalcResult(CraftingRecipe recipe, long count) {
-            this.recipe = recipe;
-            this.count = count;
-        }
+    /** 旧的纳秒时间片已由统一工作量预算替代。 */
+    public boolean processSlice(long budgetNs) {
+        if (state == State.RUNNING && budgetNs <= 0) return false;
+        return processSlice();
     }
 }

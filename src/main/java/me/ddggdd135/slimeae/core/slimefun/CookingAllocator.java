@@ -44,12 +44,11 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
     private static final String DATA_KEY_RECIPE_INPUT = "cooking_recipe_input";
     private static final String DATA_KEY_RECIPE_OUTPUT = "cooking_recipe_output";
     private static final String DATA_KEY_OUTPUT_BASELINE = "cooking_output_baseline";
+    private static final String DATA_KEY_TASK = "cooking_task";
 
-    private static final Map<Location, CraftingRecipe> recipeCache = new ConcurrentHashMap<>();
-
-    private static final Map<Location, ItemHashMap<Long>> baselineCache = new ConcurrentHashMap<>();
-
-    private static final Set<Location> runningCache = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    /** 旧存档无任务 ID，按原有配方匹配。新订单即使使用同一样板也不能相互收取或取消。 */
+    private record RunningCraft(CraftingRecipe recipe, ItemHashMap<Long> baseline, @Nullable UUID taskId) {}
+    private static final Map<Location, RunningCraft> running = new ConcurrentHashMap<>();
 
     public CookingAllocator(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {
         super(itemGroup, item, recipeType, recipe);
@@ -57,15 +56,17 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
         addItemHandler(onBlockBreak());
     }
 
-    private void saveState(
-            @Nonnull Location location, @Nonnull CraftingRecipe recipe, @Nonnull ItemHashMap<Long> baseline) {
+    private void saveState(@Nonnull Location location, @Nonnull RunningCraft craft) {
         SlimefunBlockData blockData = StorageCacheUtils.getBlock(location);
-        if (blockData == null) return;
-        StorageCacheUtils.setData(location, DATA_KEY_RUNNING, "true");
+        if (blockData == null) throw new IllegalStateException("CookingAllocator disappeared at " + location);
+        CraftingRecipe recipe = craft.recipe();
+        if (craft.taskId() != null) StorageCacheUtils.setData(location, DATA_KEY_TASK, craft.taskId().toString());
+        else StorageCacheUtils.removeData(location, DATA_KEY_TASK);
         StorageCacheUtils.setData(
                 location, DATA_KEY_RECIPE_TYPE, recipe.getCraftType().name());
 
-        ItemStack[] inputs = ItemUtils.trimItems(recipe.getInput());
+        // 与任务存档保留相同的槽位。实际投料时才移除空槽，避免重启后配方身份改变。
+        ItemStack[] inputs = recipe.getInput();
         StringBuilder inputBuilder = new StringBuilder();
         for (int i = 0; i < inputs.length; i++) {
             if (i > 0) inputBuilder.append("|");
@@ -73,20 +74,23 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
         }
         StorageCacheUtils.setData(location, DATA_KEY_RECIPE_INPUT, inputBuilder.toString());
 
-        ItemStack[] outputs = ItemUtils.trimItems(recipe.getOutput());
+        ItemStack[] outputs = recipe.getOutput();
         StringBuilder outputBuilder = new StringBuilder();
         for (int i = 0; i < outputs.length; i++) {
             if (i > 0) outputBuilder.append("|");
             outputBuilder.append(serializeItemStack(outputs[i]));
         }
         StorageCacheUtils.setData(location, DATA_KEY_RECIPE_OUTPUT, outputBuilder.toString());
-        StorageCacheUtils.setData(location, DATA_KEY_OUTPUT_BASELINE, serializeBaseline(recipe.getOutput(), baseline));
+        StorageCacheUtils.setData(location, DATA_KEY_OUTPUT_BASELINE, serializeBaseline(recipe.getOutput(), craft.baseline()));
+        StorageCacheUtils.setData(location, DATA_KEY_RUNNING, "true");
     }
 
     private void clearState(@Nonnull Location location) {
+        running.remove(location);
         SlimefunBlockData blockData = StorageCacheUtils.getBlock(location);
         if (blockData == null) return;
         StorageCacheUtils.removeData(location, DATA_KEY_RUNNING);
+        StorageCacheUtils.removeData(location, DATA_KEY_TASK);
         StorageCacheUtils.removeData(location, DATA_KEY_RECIPE_TYPE);
         StorageCacheUtils.removeData(location, DATA_KEY_RECIPE_INPUT);
         StorageCacheUtils.removeData(location, DATA_KEY_RECIPE_OUTPUT);
@@ -99,8 +103,7 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
             clearState(location);
             return;
         }
-        String running = blockData.getData(DATA_KEY_RUNNING);
-        if (!"true".equals(running)) {
+        if (!"true".equals(blockData.getData(DATA_KEY_RUNNING))) {
             clearState(location);
             return;
         }
@@ -135,9 +138,9 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
             }
             CraftingRecipe recipe = new CraftingRecipe(
                     craftType, inputList.toArray(new ItemStack[0]), outputList.toArray(new ItemStack[0]));
-            recipeCache.put(location, recipe);
-            baselineCache.put(location, deserializeBaseline(recipe.getOutput(), baselineStr));
-            runningCache.add(location);
+            String task = blockData.getData(DATA_KEY_TASK);
+            running.put(location, new RunningCraft(recipe, deserializeBaseline(recipe.getOutput(), baselineStr),
+                    task == null ? null : UUID.fromString(task)));
         } catch (Exception e) {
             SlimeAEPlugin.getInstance()
                     .getLogger()
@@ -147,8 +150,12 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
     }
 
     @Nonnull
-    private String serializeItemStack(@Nonnull ItemStack itemStack) {
-        return SerializeUtils.object2String(itemStack);
+    static String serializeItemStack(@Nonnull ItemStack itemStack) {
+        // 分配器的旧记录以 | 分隔，未另存数量。多件粘液物品不能缩写成仅含 ID 的字符串。
+        if (itemStack.getType().isAir()) return "VANILLA_AIR";
+        return itemStack.getAmount() == 1
+                ? SerializeUtils.object2String(itemStack)
+                : SerializeUtils.object2StringFull(itemStack);
     }
 
     @Nonnull
@@ -219,13 +226,13 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
      * 回滚已部分写入目标机器的输入。仅回收本次实际写入的数量，保留机器原有内容，
      * 避免旧实现用快照整体覆盖导致“已写入的输入凭空消失”。
      */
-    private void rollbackInsertedInputs(
+    void rollbackInsertedInputs(
             @Nonnull BlockMenu targetMenu,
             @Nonnull IStorage targetStorage,
-            @Nonnull ItemStack[] originals,
+            @Nonnull ItemStorage batch,
             @Nonnull ItemStack[] afterPush) {
-        ItemHashMap<Long> originalAmounts = ItemUtils.getAmounts(originals);
-        ItemHashMap<Long> remainingAmounts = ItemUtils.getAmounts(afterPush);
+        ItemHashMap<Long> originalAmounts = batch.getStorageUnsafe();
+        ItemHashMap<Long> remainingAmounts = ItemUtils.getAmounts(ItemUtils.trimItems(afterPush));
         ItemHashMap<Long> inserted = new ItemHashMap<>();
         for (Map.Entry<ItemKey, Long> entry : originalAmounts.keyEntrySet()) {
             long remaining = remainingAmounts.getOrDefault(entry.getKey(), 0L);
@@ -233,8 +240,21 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
             if (pushed > 0) inserted.putKey(entry.getKey(), pushed);
         }
         if (inserted.isEmpty()) return;
+        // 先把已投部分移出可退款清单，再逐项记回确实取出的物品。回收途中抛错也不能退整批。
+        ItemRequest[] requests = ItemUtils.createRequests(inserted);
+        batch.takeItem(requests);
+        try {
+            recoverInsertedInputs(targetMenu, targetStorage, batch, inserted, requests);
+        } catch (RuntimeException e) {
+            SlimeAEPlugin.getInstance().getLogger().log(Level.SEVERE,
+                    "CookingAllocator could not recover all inputs at " + targetMenu.getLocation(), e);
+        }
+    }
 
+    private void recoverInsertedInputs(BlockMenu targetMenu, IStorage targetStorage, ItemStorage batch,
+            ItemHashMap<Long> inserted, ItemRequest[] requests) {
         if (targetStorage instanceof BlockMenuStorage) {
+            // 不从输出槽补差，里面可能已有同物品的旧产物。
             for (Map.Entry<ItemKey, Long> entry : inserted.keyEntrySet()) {
                 ItemKey key = entry.getKey();
                 long need = entry.getValue();
@@ -246,37 +266,24 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
                         if (item == null || item.getType().isAir()) continue;
                         if (!new ItemKey(item).equals(key)) continue;
                         long taken = Math.min(item.getAmount(), need);
-                        need -= taken;
                         if (taken >= item.getAmount()) {
                             targetMenu.replaceExistingItem(slot, null);
                         } else {
                             item.setAmount((int) (item.getAmount() - taken));
                         }
+                        batch.addItem(key, taken);
+                        need -= taken;
                     }
-                }
-                if (need > 0) {
-                    ItemStorage recovered = targetStorage.takeItem(new ItemRequest[] {new ItemRequest(key, need)});
-                    if (!recovered.contains(new ItemRequest(key, need))) {
-                        SlimeAEPlugin.getInstance()
-                                .getLogger()
-                                .log(Level.SEVERE, "CookingAllocator rollback could not recover all inserted inputs at {0}", targetMenu.getLocation());
-                    }
-                    ItemHashMap<Long> leftover = new ItemHashMap<>(recovered.getStorageUnsafe());
-                    ItemUtils.trim(leftover);
-                    dropItemMap(targetMenu.getBlock(), leftover);
                 }
             }
             targetMenu.markDirty();
         } else {
-            ItemStorage recovered = targetStorage.takeItem(ItemUtils.createRequests(inserted));
-            if (!recovered.contains(ItemUtils.createRequests(inserted))) {
-                SlimeAEPlugin.getInstance()
-                        .getLogger()
-                        .log(Level.SEVERE, "CookingAllocator rollback could not recover all inserted inputs at {0}", targetMenu.getLocation());
+            ItemStorage recovered = targetStorage.takeItem(requests);
+            for (Map.Entry<ItemKey, Long> entry : inserted.keyEntrySet()) {
+                ItemKey key = entry.getKey();
+                long taken = Math.min(entry.getValue(), recovered.getStorageUnsafe().getOrDefault(key, 0L));
+                if (taken > 0) batch.addItem(key, taken);
             }
-            ItemHashMap<Long> leftover = new ItemHashMap<>(recovered.getStorageUnsafe());
-            ItemUtils.trim(leftover);
-            dropItemMap(targetMenu.getBlock(), leftover);
         }
     }
 
@@ -333,21 +340,29 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
     }
 
     private boolean checkAndCleanup(@Nonnull Location location) {
-        if (!runningCache.contains(location)) return false;
+        if (!running.containsKey(location)) return false;
+        if (StorageCacheUtils.getMenu(location) == null) return true;
         Block block = location.getBlock();
         Block target = getTargetBlock(block);
+        if (target != null && !target.getLocation().isChunkLoaded()) return true;
         if (target == null || target.getType().isAir()) {
             SlimeAEPlugin.getInstance()
                     .getLogger()
                     .log(Level.WARNING, "CookingAllocator at {0} lost target block, clearing state", location);
-            recipeCache.remove(location);
-            baselineCache.remove(location);
-            runningCache.remove(location);
             clearState(location);
             return false;
         }
 
         return true;
+    }
+
+    @Override
+    public void setDirection(@Nonnull BlockMenu blockMenu, @Nonnull BlockFace blockFace) {
+        // 变更目标时解除旧占用，避免在新机器上按旧基线领取同种产物。
+        if (running.containsKey(blockMenu.getLocation()) && getDirection(blockMenu) != blockFace) {
+            clearState(blockMenu.getLocation());
+        }
+        super.setDirection(blockMenu, blockFace);
     }
 
     @Nonnull
@@ -357,9 +372,6 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
             @Override
             public void onBlockBreak(@Nonnull Block block) {
                 Location loc = block.getLocation();
-                recipeCache.remove(loc);
-                baselineCache.remove(loc);
-                runningCache.remove(loc);
                 clearState(loc);
 
                 BlockMenu blockMenu = StorageCacheUtils.getMenu(loc);
@@ -400,10 +412,8 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
         Location loc = block.getLocation();
 
         if (checkAndCleanup(loc)) return false;
-        if (runningCache.contains(loc)) return false;
-
         Block target = getTargetBlock(block);
-        if (target == null) return false;
+        if (target == null || !target.getLocation().isChunkLoaded()) return false;
         if (target.getType().isAir()) return false;
 
         BlockMenu targetMenu = StorageCacheUtils.getMenu(target.getLocation());
@@ -434,53 +444,75 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
 
     @Override
     public boolean startCrafting(@Nonnull Block block, @Nonnull CraftingRecipe recipe) {
-        Location loc = block.getLocation();
-        Block target = getTargetBlock(block);
-        if (target == null) return false;
+        return startCrafting(block, recipe, new ItemStorage(recipe.getInputAmounts()));
+    }
 
-        BlockMenu targetMenu = StorageCacheUtils.getMenu(target.getLocation());
-        if (targetMenu == null) return false;
+    @Override
+    public boolean startCrafting(@Nonnull Block block, @Nonnull CraftingRecipe recipe, @Nonnull ItemStorage batch) {
+        return startCrafting(block, recipe, batch, null);
+    }
 
-        IStorage targetStorage = ItemUtils.getStorage(target, false, false);
-        if (targetStorage == null) return false;
-
-        ItemStack[] originals = Arrays.stream(ItemUtils.trimItems(recipe.getInput()))
-                .map(ItemStack::clone)
-                .toArray(ItemStack[]::new);
-        ItemStack[] inputs = Arrays.stream(originals).map(ItemStack::clone).toArray(ItemStack[]::new);
-        ItemHashMap<Long> baseline = getOutputAmounts(targetMenu, recipe);
-        targetStorage.pushItem(inputs);
-
-        for (ItemStack input : inputs) {
-            if (input != null && !input.getType().isAir() && input.getAmount() > 0) {
-                rollbackInsertedInputs(targetMenu, targetStorage, originals, inputs);
-                recipeCache.remove(loc);
-                baselineCache.remove(loc);
-                runningCache.remove(loc);
-                return false;
-            }
+    @Override
+    public boolean startCrafting(
+            @Nonnull Block block, @Nonnull CraftingRecipe recipe, @Nonnull ItemStorage batch, @Nullable UUID taskId) {
+        Location loc;
+        BlockMenu targetMenu;
+        IStorage targetStorage;
+        ItemStack[] inputs;
+        ItemHashMap<Long> baseline;
+        try {
+            loc = block.getLocation();
+            if (running.containsKey(loc)) return false;
+            Block target = getTargetBlock(block);
+            if (target == null || !target.getLocation().isChunkLoaded()) return false;
+            targetMenu = StorageCacheUtils.getMenu(target.getLocation());
+            if (targetMenu == null) return false;
+            targetStorage = ItemUtils.getStorage(target, false, false);
+            if (targetStorage == null) return false;
+            inputs = Arrays.stream(ItemUtils.trimItems(recipe.getInput()))
+                    .map(ItemStack::clone)
+                    .toArray(ItemStack[]::new);
+            baseline = getOutputAmounts(targetMenu, recipe);
+        } catch (RuntimeException e) {
+            // 尚未投料，保留完整 batch 交回任务。开始写入后只能按实际余量回滚。
+            SlimeAEPlugin.getInstance().getLogger().log(Level.SEVERE,
+                    "CookingAllocator failed to prepare craft for task " + taskId, e);
+            return false;
         }
+        try {
+            targetStorage.pushItem(inputs);
+            if (Arrays.stream(inputs).noneMatch(item -> item != null && !item.getType().isAir() && item.getAmount() > 0)) {
+                RunningCraft craft = new RunningCraft(recipe, baseline, taskId);
+                // saveState 最后写入运行标记。持久化失败时不发布占用，也不能遗失本批投料。
+                saveState(loc, craft);
+                running.put(loc, craft);
+                return true;
+            }
+        } catch (RuntimeException e) {
+            SlimeAEPlugin.getInstance().getLogger().log(Level.SEVERE,
+                    "CookingAllocator failed to start craft at " + loc, e);
+        }
+        rollbackInsertedInputs(targetMenu, targetStorage, batch, inputs);
+        return false;
+    }
 
-        recipeCache.put(loc, recipe);
-        baselineCache.put(loc, baseline);
-        runningCache.add(loc);
-        saveState(loc, recipe, baseline);
-        return true;
+    @Override
+    public boolean ownsCraft(@Nonnull Block block, @Nonnull CraftingRecipe recipe, @Nonnull UUID taskId) {
+        RunningCraft craft = running.get(block.getLocation());
+        return craft != null && (craft.taskId() == null || craft.taskId().equals(taskId))
+                && craft.recipe().equals(recipe);
     }
 
     @Override
     public boolean isFinished(@Nonnull Block block) {
         Location loc = block.getLocation();
-
-        if (!runningCache.contains(loc)) return false;
-        CraftingRecipe recipe = recipeCache.get(loc);
-        if (recipe == null) return false;
+        RunningCraft craft = running.get(loc);
+        if (craft == null || StorageCacheUtils.getMenu(loc) == null) return false;
+        CraftingRecipe recipe = craft.recipe();
         if (!isSupport(block, recipe)) return false;
         Block target = getTargetBlock(block);
-        if (target == null) {
-            recipeCache.remove(loc);
-            baselineCache.remove(loc);
-            runningCache.remove(loc);
+        if (target != null && !target.getLocation().isChunkLoaded()) return false;
+        if (target == null || target.getType().isAir()) {
             clearState(loc);
             return false;
         }
@@ -488,17 +520,7 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
         BlockMenu targetMenu = StorageCacheUtils.getMenu(target.getLocation());
         if (targetMenu == null) return false;
 
-        ItemHashMap<Long> baseline = baselineCache.get(loc);
-        if (baseline == null) {
-            SlimeAEPlugin.getInstance()
-                    .getLogger()
-                    .log(Level.WARNING, "CookingAllocator at {0} missing output baseline, aborting state", loc);
-            recipeCache.remove(loc);
-            baselineCache.remove(loc);
-            runningCache.remove(loc);
-            clearState(loc);
-            return false;
-        }
+        ItemHashMap<Long> baseline = craft.baseline();
         for (Map.Entry<ItemKey, Long> entry : recipe.getOutputAmounts().keyEntrySet()) {
             long current = getItemAmount(targetMenu, entry.getKey().getItemStack());
             long start = baseline.getOrDefault(entry.getKey(), 0L);
@@ -509,24 +531,20 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
 
     @Override
     @Nullable public CraftingRecipe getFinishedCraftingRecipe(@Nonnull Block block) {
-        return recipeCache.getOrDefault(block.getLocation(), null);
+        RunningCraft craft = running.get(block.getLocation());
+        return craft == null ? null : craft.recipe();
     }
 
     @Override
     @Nonnull
     public ItemStorage finishCrafting(@Nonnull Block block) {
         Location loc = block.getLocation();
-        CraftingRecipe recipe = recipeCache.get(loc);
-        if (recipe == null) return new ItemStorage();
+        RunningCraft craft = running.get(loc);
+        if (craft == null || StorageCacheUtils.getMenu(loc) == null) return new ItemStorage();
+        CraftingRecipe recipe = craft.recipe();
 
         Block target = getTargetBlock(block);
-        if (target == null) {
-            recipeCache.remove(loc);
-            baselineCache.remove(loc);
-            runningCache.remove(loc);
-            clearState(loc);
-            return new ItemStorage();
-        }
+        if (target == null || !target.getLocation().isChunkLoaded()) return new ItemStorage();
 
         IStorage targetStorage = ItemUtils.getStorage(target, false, false);
         if (targetStorage == null) return new ItemStorage();
@@ -543,20 +561,13 @@ public class CookingAllocator extends MEBus implements IMERealCraftDevice {
             }
             return new ItemStorage();
         }
-        recipeCache.remove(loc);
-        baselineCache.remove(loc);
-        runningCache.remove(loc);
         clearState(loc);
         return taken;
     }
 
     @Override
     public void cancelCrafting(@Nonnull Block block) {
-        Location loc = block.getLocation();
-        recipeCache.remove(loc);
-        baselineCache.remove(loc);
-        runningCache.remove(loc);
-        clearState(loc);
+        clearState(block.getLocation());
     }
 
     @Override

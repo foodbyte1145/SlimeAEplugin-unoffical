@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -25,14 +26,11 @@ import java.util.logging.Logger;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
-import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.*;
 import me.ddggdd135.slimeae.api.items.ItemStorage;
-import me.ddggdd135.slimeae.api.items.StorageCollection;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.libs.gugulib.GuguLibSupport;
-import me.ddggdd135.slimeae.utils.ItemUtils;
 import org.bukkit.Location;
 
 public class CraftTaskPersistence {
@@ -48,6 +46,12 @@ public class CraftTaskPersistence {
     private final Map<UUID, Suspension> failed = new LinkedHashMap<>();
     private final Set<UUID> recovering = new HashSet<>();
     private final Set<UUID> quarantined = new HashSet<>();
+    // 已经交付的版本不能因 DELETE 暂时失败而再次恢复。后续同 UUID 的新挂起独立处理。
+    private record Applied(UUID id, long version) {
+        String marker() { return id + "." + version + ".applied"; }
+    }
+    private final Set<Applied> pendingDeletes = ConcurrentHashMap.newKeySet();
+    private final Set<Applied> recoveredDeletes = new HashSet<>();
     private final Path recoveryRoot;
     private volatile CraftTaskRecovery recovery;
     private boolean recoveryUnavailable;
@@ -102,6 +106,16 @@ public class CraftTaskPersistence {
                             + " for recovery in " + recovery.directory());
                 } catch (IOException | RuntimeException e) {
                     logger.log(Level.SEVERE, "Cannot preserve unconfirmed craft task " + item.snapshot().taskId(), e);
+                }
+            }
+            for (Applied applied : List.copyOf(pendingDeletes)) {
+                try {
+                    if (recovery == null) throw new IOException("No recovery directory available");
+                    Files.createDirectories(recovery.directory());
+                    // 只用文件名记录版本。新挂起快照仍用原始 .json 文件，两者不能互相覆盖。
+                    Files.write(recovery.directory().resolve(applied.marker()), new byte[0]);
+                } catch (IOException | RuntimeException e) {
+                    logger.log(Level.SEVERE, "Cannot preserve applied craft task " + applied, e);
                 }
             }
         }
@@ -264,7 +278,7 @@ public class CraftTaskPersistence {
                 return new TaskSnapshot(
                         task.getTaskId(),
                         ControllerKey.of(task.getNetworkInfo().getController()),
-                        CraftTaskSerializer.serializeRecipe(task.getRecipe()),
+                        CraftTaskSerializer.serializeRecipe(task.getRecipe(), task.getTarget()),
                         task.getCount(),
                         CraftTaskSerializer.serializeSteps(steps),
                         CraftTaskSerializer.serializeDeps(task.getStepDependencies(), steps),
@@ -342,6 +356,21 @@ public class CraftTaskPersistence {
                 quarantined.add(id);
                 logger.log(Level.SEVERE, "Quarantined unreadable craft recovery file for " + id, error);
             });
+            // 先重放挂起快照，最后才清理已交付的版本，避免同版本的旧快照复活。
+            if (Files.notExists(recovery.directory())) return;
+            try (var markers = Files.newDirectoryStream(recovery.directory(), "*.applied")) {
+                for (Path file : markers) {
+                    String name = file.getFileName().toString();
+                    String[] fields = name.split("\\.");
+                    if (fields.length != 3) throw new IOException("Invalid craft marker " + name);
+                    Applied applied = new Applied(UUID.fromString(fields[0]), Long.parseLong(fields[1]));
+                    if (!name.equals(applied.marker())) throw new IOException("Invalid craft marker " + name);
+                    persistenceVersion.accumulateAndGet(applied.version(), Math::max);
+                    recoveredDeletes.add(applied);
+                    pendingDeletes.add(applied);
+                    deleteApplied(applied);
+                }
+            }
         } catch (IOException | SQLException | RuntimeException e) {
             // 无法枚举应急目录时不能让网络误用数据库中的旧行。
             recoveryUnavailable = true;
@@ -350,6 +379,7 @@ public class CraftTaskPersistence {
     }
 
     private void retryFailed(@Nullable ControllerKey controller) {
+        for (Applied applied : List.copyOf(pendingDeletes)) deleteApplied(applied);
         for (Suspension entry : List.copyOf(failed.values())) {
             if (controller == null || controller.equals(entry.snapshot().controller())) persistSuspension(entry);
         }
@@ -440,11 +470,22 @@ public class CraftTaskPersistence {
         ps.setString(20, snap.taskId().toString());
     }
 
+    /** 关服和网络销毁都要移交满仓余量。只有写队列接管后才清空，失败时保留原物品。 */
+    public void saveTemporaryItems(@Nonnull NetworkInfo info) {
+        synchronized (info) {
+            ItemHashMap<Long> remainder = info.getTempStorage().getStorageUnsafe();
+            if (remainder.isEmpty()) return;
+            savePendingRefund(info.getController(), remainder);
+            remainder.clear();
+            info.getStorage().invalidateStorageCache();
+        }
+    }
+
     /** 网络销毁后仍有放不回网络的余量时，持久化为待领取记录，重启后自动回填。 */
     public void savePendingRefund(@Nonnull Location controller, @Nonnull ItemHashMap<Long> remainder) {
         if (remainder.isEmpty()) return;
         ControllerKey key = ControllerKey.of(controller);
-        byte[] storageData = CraftTaskSerializer.serializeStorage(new ItemStorage(new ItemHashMap<>(remainder)));
+        byte[] storageData = CraftTaskSerializer.serializeStorage(new ItemStorage(remainder));
         // 退款和普通挂起共享重试、关机保护和恢复屏障。同一次重试必须复用同一个 UUID。
         TaskSnapshot refund = new TaskSnapshot(UUID.randomUUID(), key, PENDING_REFUND_MARKER, 0,
                 new byte[0], new byte[0], "", storageData, 0, 0, 0, System.currentTimeMillis(), null, 0);
@@ -461,37 +502,57 @@ public class CraftTaskPersistence {
 
     /** 与保存、挂起共用 FIFO。已恢复记录只允许删除查询时的同一挂起版本。 */
     public void delete(UUID taskId) {
-        enqueueDelete(taskId, null);
+        writeExecutor.execute(() -> deleteTask(taskId, null));
     }
 
     void deleteSuspended(UUID taskId, long version) {
-        enqueueDelete(taskId, version);
+        Applied applied = new Applied(taskId, version);
+        // 写线程可能在前一条 SQL 阻塞，关服超时也必须能找到已交付的记录。
+        pendingDeletes.add(applied);
+        writeExecutor.execute(() -> deleteApplied(applied));
         appliedRestores++;
     }
 
-    private void enqueueDelete(UUID taskId, @Nullable Long version) {
-        writeExecutor.execute(() -> {
-            // 取消同一条失败写入的后续重试，旧版本的条件删除不能取消新的挂起。
-            Suspension previous = failed.get(taskId);
-            if (previous != null && (version == null || previous.version() == version)) {
-                try {
-                    confirmSuspension(previous);
-                } catch (IOException e) {
-                    logger.log(Level.SEVERE, "Failed to clear pending craft file for " + taskId, e);
-                    return;
-                }
+    private void deleteApplied(Applied applied) {
+        if (!deleteTask(applied.id(), applied.version())) {
+            pendingDeletes.add(applied);
+            return;
+        }
+        if (recoveredDeletes.contains(applied)) {
+            try {
+                Files.deleteIfExists(recovery.directory().resolve(applied.marker()));
+            } catch (IOException e) {
+                logger.log(Level.SEVERE, "Failed to clear applied craft task " + applied, e);
+                return;
             }
-            String sql = "DELETE FROM ae_v3_craft_tasks WHERE task_id = ?"
-                    + (version == null ? "" : " AND is_suspended = 1 AND state_version = ?");
-            try (Connection conn = connMgr.getWriteConnection();
-                    PreparedStatement ps = conn.prepareStatement(sql)) {
-                ps.setString(1, taskId.toString());
-                if (version != null) ps.setLong(2, version);
-                ps.executeUpdate();
-            } catch (SQLException e) {
-                logger.log(Level.SEVERE, "Failed to delete craft task " + taskId, e);
+            recoveredDeletes.remove(applied);
+        }
+        pendingDeletes.remove(applied);
+    }
+
+    private boolean deleteTask(UUID taskId, @Nullable Long version) {
+        // 取消同一条失败写入的后续重试，旧版本的条件删除不能取消新的挂起。
+        Suspension previous = failed.get(taskId);
+        if (previous != null && (version == null || previous.version() == version)) {
+            try {
+                confirmSuspension(previous);
+            } catch (IOException e) {
+                logger.log(Level.SEVERE, "Failed to clear pending craft file for " + taskId, e);
+                return false;
             }
-        });
+        }
+        String sql = "DELETE FROM ae_v3_craft_tasks WHERE task_id = ?"
+                + (version == null ? "" : " AND is_suspended = 1 AND state_version = ?");
+        try (Connection conn = connMgr.getWriteConnection();
+                PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, taskId.toString());
+            if (version != null) ps.setLong(2, version);
+            ps.executeUpdate();
+            return true;
+        } catch (SQLException | RuntimeException e) {
+            logger.log(Level.SEVERE, "Failed to delete craft task " + taskId, e);
+            return false;
+        }
     }
 
     record ControllerKey(String world, int x, int y, int z) {
@@ -516,7 +577,16 @@ public class CraftTaskPersistence {
         return appliedRestores;
     }
 
-    private record RestoreRead(NetworkInfo info, CompletableFuture<Deque<TaskRecord>> result) {}
+    private static final class RestoreRead {
+        final NetworkInfo info;
+        final CompletableFuture<Deque<TaskRecord>> result;
+        boolean retry;
+
+        RestoreRead(NetworkInfo info, CompletableFuture<Deque<TaskRecord>> result) {
+            this.info = info;
+            this.result = result;
+        }
+    }
 
     public void requestRestore(NetworkInfo info) {
         if (!info.isRestoreAttempted() && pending.add(info)) waiting.addLast(info);
@@ -542,11 +612,11 @@ public class CraftTaskPersistence {
 
             if (reads.isEmpty()) return;
             RestoreRead read = reads.getFirst();
-            if (!read.result().isDone()) return;
-            NetworkInfo info = read.info();
+            if (!read.result.isDone()) return;
+            NetworkInfo info = read.info;
             try {
                 if (info.isCurrentNetwork() && info.getController().isChunkLoaded()) {
-                    Deque<TaskRecord> records = read.result().getNow(null);
+                    Deque<TaskRecord> records = read.result.getNow(null);
                     if (!records.isEmpty()) {
                         if (info.needsChildrenUpdate()) {
                             // 不阻塞队列中其它网络，等下一轮从库中重新读取尚未处理的行。
@@ -554,10 +624,17 @@ public class CraftTaskPersistence {
                             pending.remove(info);
                             continue;
                         }
-                        restoreRecord(info, records.removeFirst());
+                        // 某条任务的真实设备可能在另一个尚未加载的世界，继续处理同网络其余任务。
+                        TaskRecord rec = records.removeFirst();
+                        try {
+                            restoreRecord(info, rec);
+                        } catch (CraftTaskSerializer.DeviceWorldUnavailable e) {
+                            logger.log(Level.FINE, "Deferring craft task " + rec.taskId, e);
+                            read.retry = true;
+                        }
                         if (!records.isEmpty()) continue;
                     }
-                    info.setRestoreAttempted(true);
+                    if (!read.retry) info.setRestoreAttempted(true);
                 }
             } catch (RuntimeException | LinkageError e) {
                 // 查询失败或网络被替换时保留未应用的行，下一轮重新查询。
@@ -578,11 +655,12 @@ public class CraftTaskPersistence {
                     throw new IllegalStateException("Uncommitted craft task " + entry.snapshot().taskId());
                 }
             }
-            return ctrl;
-        }, writeExecutor).thenApplyAsync(this::loadSuspended, readExecutor);
+            // 将屏障时尚未删除的版本传给读线程，防止慢查询看到重试前的旧行。
+            return Set.copyOf(pendingDeletes);
+        }, writeExecutor).thenApplyAsync(skip -> loadSuspended(ctrl, skip), readExecutor);
     }
 
-    private Deque<TaskRecord> loadSuspended(ControllerKey ctrl) {
+    private Deque<TaskRecord> loadSuspended(ControllerKey ctrl, Set<Applied> skip) {
         Deque<TaskRecord> records = new ArrayDeque<>();
         try (Connection conn = connMgr.getReadConnection();
                 PreparedStatement ps = conn.prepareStatement(
@@ -604,6 +682,7 @@ public class CraftTaskPersistence {
                         continue;
                     }
                     rec.version = rs.getLong("state_version");
+                    if (skip.contains(new Applied(rec.taskId, rec.version))) continue;
                     rec.recipeData = rs.getBytes("recipe_data");
                     rec.taskCount = rs.getLong("task_count");
                     rec.stepsData = rs.getBytes("steps_data");
@@ -627,8 +706,8 @@ public class CraftTaskPersistence {
                 rec.refund = Arrays.equals(rec.recipeData, PENDING_REFUND_MARKER);
                 rec.storage = JsonParser.parseString(new String(rec.storageData, StandardCharsets.UTF_8)).getAsJsonArray();
                 if (rec.refund) continue;
-                rec.recipe = JsonParser.parseString(new String(rec.recipeData, StandardCharsets.UTF_8)).getAsJsonObject();
                 rec.steps = JsonParser.parseString(new String(rec.stepsData, StandardCharsets.UTF_8)).getAsJsonArray();
+                rec.recipe = JsonParser.parseString(new String(rec.recipeData, StandardCharsets.UTF_8)).getAsJsonObject();
                 rec.deps = JsonParser.parseString(new String(rec.depsData, StandardCharsets.UTF_8)).getAsJsonObject();
                 rec.completedIndices = CraftTaskSerializer.deserializeCompletedIndices(rec.completedIdx);
             } catch (RuntimeException e) {
@@ -687,9 +766,10 @@ public class CraftTaskPersistence {
             Set<Integer> completedIndices = rec.completedIndices;
             Set<CraftStep> completedSteps = new HashSet<>();
             for (int idx : completedIndices) {
-                if (idx >= 0 && idx < steps.size()) {
-                    completedSteps.add(steps.get(idx));
+                if (idx < 0 || idx >= steps.size() || !steps.get(idx).isCompleted()) {
+                    throw new IllegalArgumentException("已完成步骤与剩余批次或在制设备冲突");
                 }
+                completedSteps.add(steps.get(idx));
             }
             ItemStorage storage = CraftTaskSerializer.deserializeStorage(rec.storage);
             if (storage == null) {
@@ -697,22 +777,8 @@ public class CraftTaskPersistence {
                 return;
             }
 
-            for (CraftStep step : steps) {
-                if (step.getVirtualRunning() > 0) {
-                    ItemHashMap<Long> refund = new ItemHashMap<>();
-                    for (Map.Entry<ItemKey, Long> entry :
-                            step.getRecipe().getInputAmounts().keyEntrySet()) {
-                        refund.putKey(entry.getKey(), entry.getValue() * step.getVirtualRunning());
-                    }
-                    storage.addItem(refund);
-                    step.setAmount(step.getAmount() + step.getVirtualRunning());
-                    step.setVirtualRunning(0);
-                    step.setVirtualProcess(0);
-                }
-
-                // 未加载区块中的在制设备必须保留跟踪：Slimefun 会在区块重载后恢复机器容器，
-                // 届时任务才能继续收取产物；提前解除跟踪会永久吞掉在制原料。
-            }
+            // 仅撤销虚拟在途投料。真实设备与未加载区块仍持有自己的原料，保留跟踪。
+            for (CraftStep step : steps) step.rewindVirtual(storage);
 
             AutoCraftingTask task = AutoCraftingTask.restore(
                     rec.taskId,
@@ -728,7 +794,8 @@ public class CraftTaskPersistence {
                     rec.isCancelling,
                     rec.createdAt,
                     rec.playerUuid,
-                    rec.submittedAt);
+                    rec.submittedAt,
+                    CraftTaskSerializer.deserializeTarget(rec.recipe));
 
             if (task.start()) {
                 deleteSuspended(rec.taskId, rec.version);
@@ -742,6 +809,8 @@ public class CraftTaskPersistence {
             } else {
                 logger.severe("Quarantined task " + rec.taskId + ": network unavailable and materials unreadable");
             }
+        } catch (CraftTaskSerializer.DeviceWorldUnavailable e) {
+            throw e;
         } catch (Exception e) {
             for (AutoCraftingTask active : info.getAutoCraftingSessions()) {
                 if (active.getTaskId().equals(rec.taskId)) {
@@ -776,8 +845,9 @@ public class CraftTaskPersistence {
         List<TaskRecord> expired = new ArrayList<>();
         try (Connection conn = connMgr.getReadConnection();
                 PreparedStatement ps = conn.prepareStatement(
-                        "SELECT task_id, controller_world, controller_x, controller_y, controller_z, storage_data "
-                                + "FROM ae_v3_craft_tasks WHERE suspended_at < ? AND suspended_at > 0")) {
+                        "SELECT task_id, controller_world, controller_x, controller_y, controller_z, storage_data, "
+                                + "steps_data, recipe_data, state_version FROM ae_v3_craft_tasks "
+                                + "WHERE is_suspended = 1 AND suspended_at < ? AND suspended_at > 0")) {
             ps.setLong(1, cutoff);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -788,6 +858,10 @@ public class CraftTaskPersistence {
                     rec.controllerY = rs.getInt("controller_y");
                     rec.controllerZ = rs.getInt("controller_z");
                     rec.storageData = rs.getBytes("storage_data");
+                    rec.stepsData = rs.getBytes("steps_data");
+                    rec.refund = Arrays.equals(rs.getBytes("recipe_data"), PENDING_REFUND_MARKER);
+                    rec.version = rs.getLong("state_version");
+                    if (pendingDeletes.contains(new Applied(rec.taskId, rec.version))) continue;
                     expired.add(rec);
                 }
             }
@@ -809,7 +883,7 @@ public class CraftTaskPersistence {
                         + " because materials could not be returned safely");
                 continue;
             }
-            delete(rec.taskId);
+            deleteSuspended(rec.taskId, rec.version);
             deleted++;
         }
         if (deleted > 0) {
@@ -840,18 +914,14 @@ public class CraftTaskPersistence {
                     ? CraftTaskSerializer.deserializeStorage(rec.storageData)
                     : CraftTaskSerializer.deserializeStorage(rec.storage);
             if (storage == null) return false;
-            ItemHashMap<Long> toReturn = new ItemHashMap<>(storage.getStorageUnsafe());
-            StorageCollection currentStorage = info.getStorage();
-            currentStorage.clearNotIncluded();
-            currentStorage.clearTakeAndPushCache();
-            currentStorage.pushItem(toReturn);
-            ItemUtils.trim(toReturn);
-            if (!toReturn.isEmpty()) {
-                synchronized (info) {
-                    info.getTempStorage().addItem(toReturn, true);
-                }
+            if (!rec.refund) {
+                if (rec.steps == null && rec.stepsData == null) return false;
+                JsonArray steps = rec.steps != null ? rec.steps
+                        : JsonParser.parseString(new String(rec.stepsData, StandardCharsets.UTF_8)).getAsJsonArray();
+                CraftTaskSerializer.refundVirtualInputs(steps, storage);
             }
-            currentStorage.invalidateStorageCache();
+            // 网络写入可能在部分物品已入库后抛错。逐项结清并只暂存余量，避免重读整条记录再退一次。
+            AutoCraftingTask.returnHeldItems(info, storage);
             return true;
         } catch (Exception e) {
             logger.log(Level.SEVERE, "Failed to return materials for task " + rec.taskId, e);

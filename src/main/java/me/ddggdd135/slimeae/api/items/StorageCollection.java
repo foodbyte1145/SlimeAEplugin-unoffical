@@ -4,6 +4,7 @@ import it.unimi.dsi.fastutil.objects.ObjectIntImmutablePair;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.ToLongFunction;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
@@ -32,6 +33,8 @@ public class StorageCollection implements IStorage {
     // 新建的网络快照不能与旧快照复用同一个版本，哪怕键数和总量相同。
     private static final AtomicLong NEXT_REVISION = new AtomicLong();
     private long contentRevision = NEXT_REVISION.incrementAndGet();
+    /** 同一份聚合缓存只为后台规划复制一次，调用方只能按键读取，不能修改或枚举底层库存。 */
+    private ToLongFunction<ItemKey> planningInventory;
 
     /** 仅关联同一网络同时发布的视图。没有全局引用，整组会随旧网络一起回收。 */
     public static void linkViews(StorageCollection... views) {
@@ -210,10 +213,25 @@ public class StorageCollection implements IStorage {
     @Override
     @Nonnull
     public ItemStorage takeItem(@Nonnull ItemRequest[] requests) {
-        requests = mergeRequests(requests);
         ItemStorage found = new ItemStorage();
-        if (requests.length == 0) return found;
+        takeInto(requests, found);
+        return found;
+    }
 
+    /** 将每个底层存储已交付的物品直接放进接收方。后续存储异常时调用方仍可退回已收到的部分。 */
+    public void takeInto(@Nonnull ItemRequest[] requests, @Nonnull ItemStorage found) {
+        if (!found.getStorageUnsafe().isEmpty()) throw new IllegalArgumentException("接收库存必须为空");
+        requests = mergeRequests(requests);
+        if (requests.length == 0) return;
+        try {
+            collectItems(requests, found);
+        } catch (RuntimeException | Error e) {
+            invalidateStorageCache();
+            throw e;
+        }
+    }
+
+    private void collectItems(ItemRequest[] requests, ItemStorage found) {
         long[] remaining = new long[requests.length];
         for (int i = 0; i < requests.length; i++) {
             remaining[i] = requests[i].getAmount();
@@ -349,7 +367,6 @@ public class StorageCollection implements IStorage {
             }
         }
 
-        return found;
     }
 
     public void invalidateStorageCache() {
@@ -395,6 +412,55 @@ public class StorageCollection implements IStorage {
 
     private final Object cacheLock = new Object();
 
+    public ToLongFunction<ItemKey> snapshotForPlanning() {
+        synchronized (cacheLock) {
+            ItemHashMap<Long> current = getStorageUnsafe();
+            if (planningInventory == null) {
+                if (current instanceof CreativeItemMap) {
+                    planningInventory = key -> CreativeItemMap.amount;
+                } else {
+                    Map<ItemKey, Long> amounts = HashMap.newHashMap(current.size());
+                    for (var entry : current.keyEntrySet()) amounts.put(entry.getKey(), entry.getValue());
+                    planningInventory = key -> amounts.getOrDefault(key, 0L);
+                }
+            }
+            return planningInventory;
+        }
+    }
+
+    /** 主线程只复核本次规划涉及的物品。总线可直接改底层容器，不能只看聚合缓存版本。 */
+    public Map<ItemKey, Long> readCurrentAmounts(Set<ItemKey> keys) {
+        if (keys.isEmpty()) return Map.of();
+        Map<ItemKey, Long> amounts = HashMap.newHashMap(keys.size());
+        for (IStorage storage : storages) {
+            var items = storage.getStorageUnsafe();
+            if (items instanceof CreativeItemMap) {
+                for (ItemKey key : keys) amounts.put(key, CreativeItemMap.amount);
+                break;
+            }
+            if (items.size() < keys.size()) {
+                for (var entry : items.keyEntrySet()) {
+                    if (keys.contains(entry.getKey())) amounts.merge(entry.getKey(), entry.getValue(), Math::addExact);
+                }
+            } else {
+                for (ItemKey key : keys) {
+                    Long value = items.getKey(key);
+                    if (value != null) amounts.merge(key, value, Math::addExact);
+                }
+            }
+        }
+        ItemHashMap<Long> cached = getStorageUnsafeIfCached();
+        if (cached != null) {
+            for (ItemKey key : keys) {
+                if (!Objects.equals(cached.getOrDefault(key, 0L), amounts.getOrDefault(key, 0L))) {
+                    invalidateStorageCache();
+                    break;
+                }
+            }
+        }
+        return amounts;
+    }
+
     private void adjustCache(@Nonnull ItemKey key, long delta) {
         invalidatePeers();
         synchronized (cacheLock) {
@@ -409,7 +475,7 @@ public class StorageCollection implements IStorage {
             } else {
                 cached.putKey(key, newValue);
             }
-            // 增量维护指纹（顺序无关求和，与 recomputeFingerprint 一致）
+            planningInventory = null;
             contentRevision = NEXT_REVISION.incrementAndGet();
         }
     }
@@ -462,6 +528,7 @@ public class StorageCollection implements IStorage {
 
     @Nonnull
     private ItemHashMap<Long> rebuildStorageCacheLocked(long currentVersion) {
+        planningInventory = null;
         List<IStorage> snapshot = new ArrayList<>(storages);
         List<ItemHashMap<Long>> maps = new ArrayList<>(snapshot.size());
         for (IStorage storage : snapshot) {

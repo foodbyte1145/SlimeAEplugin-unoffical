@@ -41,11 +41,7 @@ public enum CraftType {
     ASSEMBLY_TABLE("&f星系装配台", Material.SMITHING_TABLE, GridSize.LARGE_6x6),
     OBSIDIAN_FORGE("&5黑曜石锻造桌", Material.SMITHING_TABLE, GridSize.LARGE_6x6),
     QUANTUM_WORKBENCH("&b量子工作台", Material.DRIED_KELP_BLOCK, GridSize.SMALL_3x3),
-    BUG_CRAFTER(
-            "&cBUG工作台",
-            PlayerHead.getItemStack(
-                    PlayerSkin.fromHashCode("f2fdb5a1477cb38109030fc9e41691668e4fe05c86aad46c6ad01f4ce4dabd52")),
-            GridSize.LARGE_6x6),
+    BUG_CRAFTER("&cBUG工作台", Material.PLAYER_HEAD, GridSize.LARGE_6x6),
     MATRIX_CRAFTING_TABLE("&d矩阵合成台", Material.LECTERN, GridSize.LARGE_6x6),
     BEDROCK_CRAFT_TABLE("&c不合理合成台", Material.CRAFTING_TABLE, GridSize.LARGE_6x6);
 
@@ -67,10 +63,10 @@ public enum CraftType {
         this.gridSize = gridSize;
     }
 
-    CraftType(@Nonnull String displayName, @Nonnull ItemStack iconItem, @Nonnull GridSize gridSize) {
-        this.displayName = displayName;
-        this.iconItem = iconItem;
-        this.gridSize = gridSize;
+    /** 只在菜单第一次需要玩家头颅时加载皮肤，规划与任务恢复无需初始化服务端图标。 */
+    private static final class BugCrafterIcon {
+        static final ItemStack ITEM = PlayerHead.getItemStack(
+                PlayerSkin.fromHashCode("f2fdb5a1477cb38109030fc9e41691668e4fe05c86aad46c6ad01f4ce4dabd52"));
     }
 
     @Nonnull
@@ -85,7 +81,7 @@ public enum CraftType {
 
     @Nonnull
     public ItemStack getIconItem() {
-        return iconItem.clone();
+        return (this == BUG_CRAFTER ? BugCrafterIcon.ITEM : iconItem).clone();
     }
 
     @Nonnull

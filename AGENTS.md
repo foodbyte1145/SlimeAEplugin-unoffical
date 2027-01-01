@@ -28,7 +28,7 @@
 | --- | --- |
 | `me.ddggdd135.slimeae`（根） | `SlimeAEPlugin` 主类：启动顺序、集成实例化、任务调度、命令注册 |
 | `api.abstracts` | ME 物品与机器基类包括 `MEObject`、`MEBus`、`MEAdvancedBus`、`MEChainedBus`、`AEMachineBlock`、`Card` |
-| `api.autocraft` | `AutoCraftingTask` 管理合成任务，`IterativeCraftCalculator` 计算步骤，`CraftTypeRegistry` 管理配方类型映射，`CraftTaskSerializer` 负责序列化 |
+| `api.autocraft` | `CraftPlanner` 生成 `CraftPlan`，`CraftingSimulation` 试算复杂配方，`AutoCraftingTask` 执行任务，`CraftTypeRegistry` 管理配方类型映射，`CraftTaskSerializer` 负责序列化。详见 2.4 节 |
 | `api.items` | `StorageCollection` 聚合各类 `IStorage`，`MEStorageCellCache` 缓存存储元件数据并标记变更 |
 | `api.database.v3` | `V3DatabaseManager` 管理连接、变更日志、检查点、备份与 v2 → v3 迁移，`CraftTaskPersistence` 负责合成任务持久化 |
 | `api.blockdata` / `api.interfaces` | 方块数据持久化（各总线/接口的 `*Data` + `*DataAdapter`）、能力接口 |
@@ -73,6 +73,28 @@
 - `build.yml` 在推送到 `main` 或提交目标为 `main` 的 PR 时构建并上传 JAR。
 - `release.yml` 在推送到 `main` 且变更涉及 `gradle.properties`、`build.gradle.kts` 或 `.github/workflows/release.yml` 时触发。工作流读取 `gradle.properties` 的版本号，若标签 `v<version>` 已存在则跳过构建和发布，否则构建并创建 GitHub Release。
 
+### 2.4 自动合成规划与执行
+
+**下单与数量**
+
+- `MECraftPlanningTerminal` 和 `MEAllInOneTerminal` 共用 `TerminalCraftOrder`。默认输入批次，按住 Shift 下单时输入成品净增数量。手动订单锁定所选根样板，前置材料允许混用多张样板。成品预览按整条链计算，包含前置步骤消耗的目标物品、额外产物和整批余量。
+- 缺料时 `NoEnoughMaterialsException` 携带缺口和可选数量。保留原订单，玩家点「尽可能合成」后重新规划并再次确认。预览和关闭预览均不扣料。
+- 合成卡和触发器经 `NetworkUtils.requestRestock` 按净缺口补货，允许组合多个根样板。按网络与 `ItemKey` 去重，回调时复核来源、缺口和任务名额。`AutoCraftingTask.getCount()` 对手动订单表示实际根样板批次，对自动补货表示目标净增量，后者用 `getTarget()` 标识。
+
+**快照与规划**
+
+- 主线程先申请 `PLAN_ADMISSION`（最多 64 个在途请求），再取得 `NetworkInfo.PlanningSnapshot` 和 `StorageCollection.snapshotForPlanning()`。后台由 `ASYNC_PLAN_PERMITS` 限制为 2～4 个并发计算。回到主线程复核网络身份、刷新状态、配方代次和相关库存，最多重算一次。补货等待期间若已到货，放弃旧缺口，由来源重新判断。
+- `NetworkInfo.RecipeRefreshState` 按接口坐标和样板槽位建立 `candidates`。只索引净产出为正的物品，`byOutput` 仅提供首选样板。使用完整 `ItemKey` 区分 NBT、PDC，保留配方内部空槽。真实设备按方块去重，后台只读已发布的能力数据。
+- `CraftPlanner` 对无环、单候选且中间步骤为单产物的链按拓扑顺序汇总需求。多样板、返还和循环等复杂情况由 `CraftingSimulation` 显式栈试算，失败时回滚余额和步骤。严格试算失败后可模拟补齐基础材料来统计缺口，模拟物品不得入库。`IterativeCraftCalculator` 仅保留兼容入口，不恢复旧版 `match()` 回退。
+- 数量运算使用 `Math.addExact`、`Math.multiplyExact` 和整数 `Math.ceilDiv`。单次规划、缺料模拟和缩单探测共享 `PlanningBudget` 的 100 万次工作额度，支持中断。每个模拟实例有 16 次换序与拆分重试，有限搜索不保证全局最优。用 `CraftPlanningException.Reason` 区分循环、设备不可用、溢出和预算耗尽等情况。
+
+**实际扣料、执行与恢复**
+
+- `CraftPlan.build` 按执行顺序先扣输入再记输出，按来源批次建立 `CraftStep` 实例间依赖。同一样板可出现多次，使用余料或副产物也要记录生产者。跨工序返还的模具按轮次复用，增殖配方必须有可用种子。
+- `requiredMaterials` 是历史最大缺口对应的最低开工量，`requestedMaterials` 另含设备可利用的等量返还工具。`AutoCraftingTask.start()` 通过 `StorageCollection.takeInto` 记录实收量，额外工具不足时可降低并发。启动失败或取消只退实际持有量，部分入库失败只重试未接收的余量。
+- `CraftStep.launchVirtual` 按实有材料限制投料，`rewindVirtual` 只退未完成的虚拟批次。真实设备通过 `IMERealCraftDevice.ownsCraft` 核对归属，`CookingAllocator` 交接失败只能退未投或已回收的材料。已投入外部机器的物品不能再次退款。
+- `CraftTaskSerializer` 按步骤索引保存依赖，兼容缺少补货目标的旧存档。`CraftTaskPersistence` 按 `state_version` 条件写入和删除，重试时跳过已应用的版本。网络销毁和正常停服都要通过 `saveTemporaryItems` 移交临时库存余量，避免满仓退款丢失或重复发放。
+
 ## 3. 决策树
 
 - **新增物品或机器**时，在 `core.slimefun` 及其子包选择相应的基类和能力接口（如 `MEObject`、`AEMachineBlock`、`MEBus` 或 `TickingBlock` 配合 `IMEObject`）。在 `SlimeAEItems` 定义并注册物品，使用 `SlimeAEItemGroups` 中的分组和 `SlimefunAERecipeTypes` 或标准 `RecipeType`。
@@ -91,6 +113,14 @@
 3. `git ls-files -s gradlew` 为 `100755`。
 4. 修改工作流时，目标分支使用 `main`，调用 `./gradlew` 前执行 `chmod +x gradlew`，禁止裸调 `gradle`。
 5. `plugin.yml` 版本占位符保持 `${version}`；禁止改回 `${project.version}`。
+
+修改自动合成时，重点核对以下回归场景。
+
+| 测试 | 验收要点 |
+| --- | --- |
+| `CraftPlannerTest` | 4096 步深链、10 万批订单、11 层 64 倍压缩溢出、多样板拆分、跨步骤返还。16 层共享图含 48 张配方，成功与缺料各自最多读取 192 次输入表。该计数衡量算法工作量，不能换算为服务器 TPS。 |
+| `PlanningSnapshotTest`、`TerminalCraftOrderTest`、`MECraftingTriggerTest`、`RestockSourceTest` | 多样板顺序与设备去重、两个终端的下单单位、缺料缩单、补货来源复核。 |
+| `AutoCraftingTaskReservationTest`、`AutoCraftingTaskDeviceTest`、`CraftTaskSuspensionTest` | 预览不扣料、库存变化、并行模具、真实设备交接、取消与重启恢复、退款失败后的幂等重试。 |
 
 ## 5. 红线
 

@@ -427,10 +427,13 @@ public class SlimeAEItems {
     public static final SlimefunItemStack ME_CRAFTING_TERMINAL = new SlimefunItemStack(
             "ME_CRAFTING_TERMINAL", new AdvancedCustomItemStack(Material.CRAFTING_TABLE, "&fME合成终端"));
     public static final SlimefunItemStack ME_CRAFT_PLANNING_TERMINAL = new SlimefunItemStack(
-            "ME_CRAFT_PLANNING_TERMINAL", new AdvancedCustomItemStack(Material.SEA_LANTERN, "&fME合成计划终端"));
+            "ME_CRAFT_PLANNING_TERMINAL",
+            new AdvancedCustomItemStack(Material.SEA_LANTERN, "&fME合成计划终端", "",
+                    "&e点击按批次下单", "&eShift 点击按成品数量下单"));
     public static final SlimefunItemStack ME_ALL_IN_ONE_TERMINAL = new SlimefunItemStack(
             "ME_ALL_IN_ONE_TERMINAL",
-            new AdvancedCustomItemStack(Material.SEA_LANTERN, "&fME综合终端", "", "<#3366ff>左<#336dfe>键<#3374fd>/<#337afd>右<#3381fc>键<#3388fb>存<#338ffa>取<#3396f9>物<#339cf9>品<#33a3f8> <#33aaf7>中<#33b1f6>键<#33b8f5>下<#33bef5>单<#33c5f4>合<#33ccf3>成"));
+            new AdvancedCustomItemStack(Material.SEA_LANTERN, "&fME综合终端", "",
+                    "&e左键取出物品", "&e右键按批次下单", "&eShift 右键按成品数量下单"));
     public static final SlimefunItemStack ME_PATTERN_TERMINAL = new SlimefunItemStack(
             "ME_PATTERN_TERMINAL",
             new AdvancedCustomItemStack(Material.LOOM, "&fME样板终端", "", "<#3366ff>可<#3375fd>以<#3383fc>制<#3392fa>作<#33a0f8>编<#33aff6>码<#33bdf5>样<#33ccf3>板"));

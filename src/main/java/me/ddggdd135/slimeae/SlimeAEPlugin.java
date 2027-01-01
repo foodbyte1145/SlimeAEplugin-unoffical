@@ -252,6 +252,12 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
                         getLogger().log(Level.SEVERE, "Failed to suspend craft task " + task.getTaskId(), e);
                     }
                 }
+                // 满仓或部分入库失败的退款可能仍在临时存储里，正常停服不会调用 NetworkInfo.dispose()。
+                try {
+                    craftTaskPersistence.saveTemporaryItems(info);
+                } catch (RuntimeException | LinkageError e) {
+                    getLogger().log(Level.SEVERE, "Failed to save temporary storage at " + info.getController(), e);
+                }
             }
         }
 

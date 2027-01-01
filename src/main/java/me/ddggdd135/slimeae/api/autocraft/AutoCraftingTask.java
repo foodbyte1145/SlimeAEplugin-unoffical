@@ -7,7 +7,6 @@ import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -17,12 +16,14 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Semaphore;
 import java.util.function.Consumer;
+import java.util.function.ToLongFunction;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
 import me.ddggdd135.slimeae.api.items.ItemKey;
+import me.ddggdd135.slimeae.api.items.ItemInfo;
 import me.ddggdd135.slimeae.utils.ColorService;
 import de.tr7zw.changeme.nbtapi.NBT;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
@@ -61,15 +62,16 @@ public class AutoCraftingTask implements IDisposable {
     /** 限制后台配方计算并发，防止大量自动触发同时打满 CPU 拖低 TPS。 */
     private static final Semaphore ASYNC_PLAN_PERMITS = new Semaphore(
             Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors() / 2)));
-    /** 主线程复制整网库存前先申请名额：限制排队中的规划数，避免等待者各自持有整网库存副本。 */
+    /** 获取共享库存快照前先申请名额，限制排队中的规划数。 */
     private static final int MAX_PENDING_PLANS = 64;
     private static final Semaphore PLAN_ADMISSION = new Semaphore(MAX_PENDING_PLANS);
 
-    private record ComputationResult(
-            List<CraftStep> steps,
-            Map<CraftStep, Set<CraftStep>> stepDependencies,
-            boolean newAlgorithm) {}
-
+    private final ItemKey target;
+    private final long plannedRevision;
+    /** 仅未提交的预览持有需求清单，真实库存始终只包含已取出的物品。 */
+    private ItemHashMap<Long> requiredMaterials;
+    private ItemHashMap<Long> requestedMaterials;
+    private ItemHashMap<Long> previewOutputs;
     private final UUID taskId;
     private final CraftingRecipe recipe;
     private final NetworkInfo info;
@@ -82,7 +84,7 @@ public class AutoCraftingTask implements IDisposable {
     private volatile List<CraftStep> lastActiveSteps = Collections.emptyList();
     private final AEMenu menu;
     private boolean isCancelling = false;
-    private ItemStorage storage;
+    private final ItemStorage storage;
     private volatile TaskState taskState = TaskState.RUNNING;
     private final long createdAt;
     /** 提交（确认启动）该任务的玩家 UUID；自动触发（加速卡/触发器）创建的任务为 null。 */
@@ -97,330 +99,166 @@ public class AutoCraftingTask implements IDisposable {
     }
 
     public AutoCraftingTask(@Nonnull NetworkInfo info, @Nonnull CraftingRecipe recipe, long count) {
-        this(info, recipe, count, computeRecipeSteps(info, recipe, count, captureSnapshot(info)));
+        this(info, new Order(recipe, null, count),
+                new CraftPlanner(info.getPlanningSnapshot(), info.getStorage().snapshotForPlanning(), new PlanningBudget())
+                        .plan(recipe, count, false));
     }
 
-    /**
-     * 异步创建合成任务：配方计算（快照、迭代计算、依赖图）在后台线程执行，
-     * AEMenu 构造与网络扣料回到主线程完成。onSuccess/onFailure 均在主线程回调。
-     * 调用方必须处于主线程。
-     */
+    /** 手动订单锁定根样板，缺料时额外试算可执行的批次。创建预览不会扣料。 */
     public static void createAsync(
-            @Nonnull NetworkInfo info,
-            @Nonnull CraftingRecipe recipe,
-            long count,
-            @Nonnull Consumer<AutoCraftingTask> onSuccess,
-            @Nonnull Consumer<Throwable> onFailure) {
-        createAsync(info, recipe, count, onSuccess, onFailure, 0);
+            @Nonnull NetworkInfo info, @Nonnull CraftingRecipe recipe, long count,
+            @Nonnull Consumer<AutoCraftingTask> onSuccess, @Nonnull Consumer<Throwable> onFailure) {
+        createAsync(info, new Order(recipe, null, count), onSuccess, onFailure, false);
     }
 
-    private static void createAsync(
-            @Nonnull NetworkInfo info,
-            @Nonnull CraftingRecipe recipe,
-            long count,
-            @Nonnull Consumer<AutoCraftingTask> onSuccess,
-            @Nonnull Consumer<Throwable> onFailure,
-            int attempt) {
-        if (!PLAN_ADMISSION.tryAcquire()) {
-            onFailure.accept(new IllegalStateException("合成规划队列已满，请稍后重试"));
-            return;
+    /** 自动补货指定需要新增的物品数量，允许多个根样板共同满足。 */
+    public static void createForOutputAsync(
+            @Nonnull NetworkInfo info, @Nonnull ItemKey target, long netAmount,
+            @Nonnull Consumer<AutoCraftingTask> onSuccess, @Nonnull Consumer<Throwable> onFailure) {
+        createAsync(info, new Order(null, target, netAmount), onSuccess, onFailure, false);
+    }
+
+    /** 玩家指定成品数量。锁定选择的根样板，预览和持久化仍使用实际执行批次。 */
+    public static void createForOutputAsync(
+            @Nonnull NetworkInfo info, @Nonnull CraftingRecipe recipe, @Nonnull ItemKey target, long netAmount,
+            @Nonnull Consumer<AutoCraftingTask> onSuccess, @Nonnull Consumer<Throwable> onFailure) {
+        createAsync(info, new Order(recipe, target, netAmount), onSuccess, onFailure, false);
+    }
+
+    private record Order(@Nullable CraftingRecipe recipe, @Nullable ItemKey target, long count) {
+        ItemKey restockTarget() {
+            return recipe == null ? target : null;
         }
-        java.util.concurrent.atomic.AtomicBoolean released = new java.util.concurrent.atomic.AtomicBoolean(false);
-        Runnable releaseSlot = () -> {
-            if (released.compareAndSet(false, true)) PLAN_ADMISSION.release();
-        };
-        if (info.isDisposed() || !SlimeAEPlugin.getNetworkData().AllNetworkData.contains(info)) {
-            releaseSlot.run();
-            onFailure.accept(new IllegalStateException("网络状态已变化"));
-            return;
+
+        CraftPlan calculate(NetworkInfo.PlanningSnapshot snapshot, ToLongFunction<ItemKey> inventory) {
+            CraftPlanner planner = new CraftPlanner(snapshot, inventory, new PlanningBudget());
+            if (target == null) return planner.plan(recipe, count, true);
+            if (recipe == null) return planner.planOutput(target, count);
+            return planner.planOutput(recipe, target, count, true);
         }
-        ItemHashMap<Long> snapshot;
-        String fingerprint;
-        NetworkInfo.PlanningSnapshot plan;
-        try {
-            snapshot = captureSnapshot(info);
-            fingerprint = info.getStorage().getContentFingerprint();
-            plan = info.getPlanningSnapshot();
-        } catch (Throwable t) {
-            releaseSlot.run();
-            onFailure.accept(t);
-            return;
-        }
-        try {
-            Bukkit.getScheduler().runTaskAsynchronously(SlimeAEPlugin.getInstance(), () -> {
+    }
+
+    /** 成功只复核实际预扣量，失败还要检查可能改变结论的候选材料。 */
+    private record Outcome(@Nullable CraftPlan plan, @Nullable Throwable failure, Set<ItemKey> checked) {
+        static Outcome calculate(Order order, NetworkInfo.PlanningSnapshot snapshot, ToLongFunction<ItemKey> inventory) {
+            Set<ItemKey> checked = new HashSet<>();
+            try {
+                ASYNC_PLAN_PERMITS.acquire();
                 try {
-                    ASYNC_PLAN_PERMITS.acquire();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
-                        releaseSlot.run();
-                        onFailure.accept(e);
+                    CraftPlan plan = order.calculate(snapshot, key -> {
+                        checked.add(key);
+                        return inventory.applyAsLong(key);
                     });
-                    return;
-                }
-                ComputationResult computed;
-                try {
-                    computed = computeRecipeSteps(info, plan, recipe, count, snapshot);
-                } catch (Throwable t) {
+                    checked.clear();
+                    checked.addAll(plan.requiredMaterials().sourceKeySet());
+                    return new Outcome(plan, null, checked);
+                } finally {
                     ASYNC_PLAN_PERMITS.release();
-                    Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
-                        releaseSlot.run();
-                        onFailure.accept(t);
-                    });
-                    return;
                 }
-                ASYNC_PLAN_PERMITS.release();
-                Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
-                    try {
-                        if (info.isDisposed() || !SlimeAEPlugin.getNetworkData().AllNetworkData.contains(info)) {
-                            onFailure.accept(new IllegalStateException("网络状态已变化"));
-                            return;
-                        }
-                        // 计算期间存储或配方/设备能力可能变化；任一不一致时最多重算一次
-                        info.getStorage().invalidateStorageCache();
-                        if ((plan.revision() != info.getRecipeRevision()
-                                        || !fingerprint.equals(info.getStorage().getContentFingerprint()))
-                                && attempt < 1) {
-                            releaseSlot.run();
-                            createAsync(info, recipe, count, onSuccess, onFailure, attempt + 1);
-                            return;
-                        }
-                        AutoCraftingTask created = null;
-                        try {
-                            created = new AutoCraftingTask(info, recipe, count, computed);
-                            onSuccess.accept(created);
-                        } catch (Throwable t) {
-                            // 回调异常时归还预扣原料，避免未注册的任务把物品带走
-                            if (created != null) created.dispose();
-                            onFailure.accept(t);
-                        }
-                    } finally {
-                        releaseSlot.run();
-                    }
-                });
-            });
-        } catch (IllegalStateException e) {
-            // 关服阶段调度器已停止，退回同步执行以保留原有行为
-            try {
-                AutoCraftingTask created = null;
-                try {
-                    created = new AutoCraftingTask(
-                            info, recipe, count, computeRecipeSteps(info, recipe, count, snapshot));
-                    onSuccess.accept(created);
-                } catch (Throwable t) {
-                    if (created != null) created.dispose();
-                    onFailure.accept(t);
-                }
-            } finally {
-                releaseSlot.run();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return new Outcome(null, new CraftPlanningException(
+                        CraftPlanningException.Reason.INTERRUPTED, "合成规划已中断"), Set.of());
+            } catch (Throwable e) {
+                return new Outcome(null, e, checked);
             }
+        }
+
+        boolean needsRetry(StorageCollection storage, ToLongFunction<ItemKey> inventory, @Nullable ItemKey restock) {
+            if (failure instanceof CraftPlanningException e
+                    && e.getReason() != CraftPlanningException.Reason.CYCLE
+                    && e.getReason() != CraftPlanningException.Reason.UNAVAILABLE) return false;
+            if (restock != null) checked.add(restock);
+            var current = storage.readCurrentAmounts(checked);
+            // 自动补货的缺口由触发器/合成卡重新计算，不能带着旧缺口重试。
+            if (restock != null && current.getOrDefault(restock, 0L) > inventory.applyAsLong(restock)) throw changed();
+            for (ItemKey key : checked) {
+                long available = current.getOrDefault(key, 0L);
+                if (plan == null ? available != inventory.applyAsLong(key)
+                        : available < plan.requiredMaterials().getOrDefault(key, 0L)) return true;
+            }
+            return false;
         }
     }
 
-    /** 主线程强制刷新存储缓存并拷贝一份独立快照，避免后台计算与共享缓存竞争。 */
-    private static ItemHashMap<Long> captureSnapshot(@Nonnull NetworkInfo info) {
-        // 强制使存储缓存失效，确保获取最新数据快照
-        // （防止 dispose 归还物品后 F3 缓存仍保存旧数据）
-        info.getStorage().invalidateStorageCache();
-        info.getStorage().clearNotIncluded();
-        return new ItemHashMap<>(info.getStorage().getStorageUnsafe());
+    private static CraftPlanningException changed() {
+        return new CraftPlanningException(CraftPlanningException.Reason.CHANGED, "网络、库存或样板已变化，请稍后重新下单");
     }
 
-    /** 纯计算阶段：只依赖主线程捕获的存储快照与网络配方快照，可在异步线程执行。 */
-    private static ComputationResult computeRecipeSteps(
-            @Nonnull NetworkInfo info,
-            @Nonnull CraftingRecipe recipe,
-            long count,
-            @Nonnull ItemHashMap<Long> baseSnapshot) {
-        return computeRecipeSteps(info, info.getPlanningSnapshot(), recipe, count, baseSnapshot);
-    }
-
-    private static ComputationResult computeRecipeSteps(
-            @Nonnull NetworkInfo info,
-            @Nonnull NetworkInfo.PlanningSnapshot plan,
-            @Nonnull CraftingRecipe recipe,
-            long count,
-            @Nonnull ItemHashMap<Long> baseSnapshot) {
-        List<CraftStep> newSteps = null;
-        IterativeCraftCalculator successCalculator = null;
-
-        List<CraftStep> usingSteps;
-
-        // === 调试日志 ===
-        java.util.logging.Logger debugLog = SlimeAEPlugin.getInstance().getLogger();
-        if (SlimeAEPlugin.isDebug()) {
-            debugLog.info("[AutoCraft-Debug] === 开始创建合成任务 ===");
-            debugLog.info("[AutoCraft-Debug] 配方输出: " + ItemUtils.getItemName(recipe.getOutput()[0]) + " x" + count);
-            debugLog.info(
-                    "[AutoCraft-Debug] recipe在getRecipes中: " + info.getRecipes().contains(recipe));
-            debugLog.info("[AutoCraft-Debug] getRecipes大小: " + info.getRecipes().size());
-            for (Map.Entry<ItemKey, Long> de : baseSnapshot.keyEntrySet()) {
-                if (de.getValue() > 0) {
-                    debugLog.info("[AutoCraft-Debug] 存储内容: "
-                            + ItemUtils.getItemName(de.getKey().getItemStack()) + " = " + de.getValue());
-                }
-            }
+    /** 在主线程申请名额并捕获一次快照。异步线程不读取实时网络，回调和扣料均在主线程。 */
+    private static void createAsync(
+            NetworkInfo info, Order order, Consumer<AutoCraftingTask> onSuccess,
+            Consumer<Throwable> onFailure, boolean retried) {
+        if (!PLAN_ADMISSION.tryAcquire()) {
+            onFailure.accept(new CraftPlanningException(
+                    CraftPlanningException.Reason.BUSY, "合成规划队列已满，请稍后重试"));
+            return;
         }
-        // === 调试日志结束 ===
-
         try {
-            ItemStorage calcStorage = new ItemStorage(baseSnapshot);
-            IterativeCraftCalculator calculator = new IterativeCraftCalculator(plan, recipe, count, calcStorage);
-            calculator.processAll();
-            if (calculator.getState() == IterativeCraftCalculator.State.COMPLETED) {
-                newSteps = calculator.getResult();
-                if (!checkCraftStepsValid(newSteps, new ItemStorage(baseSnapshot)))
-                    throw new IllegalStateException("新版算法出错，退回旧版算法");
-                usingSteps = newSteps;
-                successCalculator = calculator;
-            } else if (calculator.getFailureException() != null) {
-                throw calculator.getFailureException();
-            } else {
-                throw new IllegalStateException("新版算法出错，退回旧版算法");
-            }
-        } catch (Exception ignored) {
-            // 新版算法出错，退回旧版算法
-            if (SlimeAEPlugin.isDebug()) {
-                debugLog.info("[AutoCraft-Debug] 新版算法异常: " + ignored.getClass().getSimpleName() + " - "
-                        + ignored.getMessage());
-                if (ignored instanceof NoEnoughMaterialsException nee) {
-                    debugLog.info("[AutoCraft-Debug] 新版算法缺失材料:");
-                    for (Map.Entry<ItemStack, Long> me :
-                            nee.getMissingMaterials().entrySet()) {
-                        debugLog.info(
-                                "[AutoCraft-Debug]   " + ItemUtils.getItemName(me.getKey()) + " x " + me.getValue());
-                    }
+            if (!info.isReadyForPlanning()) throw changed();
+            NetworkInfo.PlanningSnapshot snapshot = info.getPlanningSnapshot();
+            var inventory = info.getStorage().snapshotForPlanning();
+            var plugin = SlimeAEPlugin.getInstance();
+            Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+                Outcome result = Outcome.calculate(order, snapshot, inventory);
+                try {
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        PLAN_ADMISSION.release();
+                        finishPlanning(info, order, snapshot.revision(), inventory, result, onSuccess, onFailure, retried);
+                    });
+                } catch (RuntimeException e) {
+                    // 关服时调度器可能拒绝回调，不能在异步线程操作网络或菜单。
+                    PLAN_ADMISSION.release();
+                    plugin.getLogger().log(java.util.logging.Level.WARNING, "无法调度合成规划回调", e);
                 }
-                debugLog.info("[AutoCraft-Debug] 回退到旧版算法 match()");
-            }
-            try {
-                usingSteps = match(plan, recipe, count, new ItemStorage(baseSnapshot), new HashSet<>());
-                if (SlimeAEPlugin.isDebug()) {
-                    debugLog.info("[AutoCraft-Debug] 旧版算法成功，步骤数: " + usingSteps.size());
-                }
-            } catch (NoEnoughMaterialsException matchEx) {
-                if (SlimeAEPlugin.isDebug()) {
-                    debugLog.info("[AutoCraft-Debug] 旧版算法也失败了! 缺失材料:");
-                    for (Map.Entry<ItemStack, Long> me :
-                            matchEx.getMissingMaterials().entrySet()) {
-                        debugLog.info(
-                                "[AutoCraft-Debug]   " + ItemUtils.getItemName(me.getKey()) + " x " + me.getValue());
-                    }
-                }
-                throw matchEx;
-            }
+            });
+        } catch (Throwable t) {
+            PLAN_ADMISSION.release();
+            onFailure.accept(t);
         }
-
-        Map<CraftStep, Set<CraftStep>> deps = Collections.emptyMap();
-        if (successCalculator != null) {
-            Map<CraftingRecipe, Set<CraftingRecipe>> recipeDeps = successCalculator.getDependencyMap();
-            Map<CraftingRecipe, CraftStep> recipeToStep = new HashMap<>();
-            for (CraftStep step : usingSteps) {
-                recipeToStep.put(step.getRecipe(), step);
-            }
-            Map<CraftStep, Set<CraftStep>> stepDeps = new HashMap<>();
-            for (CraftStep step : usingSteps) {
-                Set<CraftingRecipe> recipeDep = recipeDeps.get(step.getRecipe());
-                if (recipeDep != null) {
-                    Set<CraftStep> stepDep = new HashSet<>();
-                    for (CraftingRecipe r : recipeDep) {
-                        CraftStep depStep = recipeToStep.get(r);
-                        if (depStep != null) {
-                            stepDep.add(depStep);
-                        }
-                    }
-                    if (!stepDep.isEmpty()) {
-                        stepDeps.put(step, stepDep);
-                    }
-                }
-            }
-            deps = stepDeps;
-        }
-
-        return new ComputationResult(usingSteps, deps, successCalculator != null);
     }
 
-    /** 计算完成后的主线程构造：创建 GUI 并从网络实际预扣原料。 */
-    private AutoCraftingTask(
-            @Nonnull NetworkInfo info,
-            @Nonnull CraftingRecipe recipe,
-            long count,
-            @Nonnull ComputationResult computed) {
+    private static void finishPlanning(
+            NetworkInfo info, Order order, long revision, ToLongFunction<ItemKey> inventory, Outcome result,
+            Consumer<AutoCraftingTask> onSuccess, Consumer<Throwable> onFailure, boolean retried) {
+        AutoCraftingTask task = null;
+        try {
+            if (result.failure() != null && !(result.failure() instanceof NoEnoughMaterialsException
+                    || result.failure() instanceof CraftPlanningException)) throw result.failure();
+            if (!info.isReadyForPlanning()) throw changed();
+            if (result.needsRetry(info.getStorage(), inventory, order.restockTarget()) || revision != info.getRecipeRevision()) {
+                if (retried) throw changed();
+                createAsync(info, order, onSuccess, onFailure, true);
+                return;
+            }
+            if (result.failure() != null) throw result.failure();
+            task = new AutoCraftingTask(info, order, result.plan());
+            onSuccess.accept(task);
+        } catch (Throwable t) {
+            if (task != null && !task.submitted) task.dispose();
+            onFailure.accept(t);
+        }
+    }
+
+    private AutoCraftingTask(NetworkInfo info, Order order, CraftPlan plan) {
         this.taskId = UUID.randomUUID();
         this.createdAt = System.currentTimeMillis();
         this.info = info;
-        this.recipe = recipe;
-        this.count = count;
-        this.craftingSteps = computed.steps();
-        this.stepDependencies = computed.stepDependencies();
-
-        String TitleInfo = computed.newAlgorithm() ? "&2(新版算法)" : "&7(旧版算法)";
-        menu = new AEMenu("&e合成任务" + TitleInfo);
-        menu.setSize(54);
-        menu.addMenuCloseHandler(player -> dispose());
-
+        this.recipe = order.recipe() != null ? order.recipe() : plan.steps().getLast().getRecipe();
+        this.target = order.restockTarget();
+        this.count = target == null ? plan.finalRecipeBatches() : order.count();
+        this.craftingSteps = new ArrayList<>(plan.steps());
+        this.stepDependencies = plan.dependencies();
+        this.plannedRevision = plan.revision();
+        this.requiredMaterials = plan.requiredMaterials();
+        this.requestedMaterials = plan.requestedMaterials();
+        this.previewOutputs = plan.remainingItems();
         this.storage = new ItemStorage();
-
-        try {
-            // 所有材料都能拿到
-            for (CraftStep step : craftingSteps) {
-                for (Map.Entry<ItemKey, Long> entry :
-                        step.getRecipe().getInputAmounts().keyEntrySet()) {
-                    storage.addItem(entry.getKey(), entry.getValue() * step.getAmount());
-                }
-            }
-
-            for (int i = 0; i < craftingSteps.size() - 1; i++) {
-                CraftStep step = craftingSteps.get(i);
-                for (Map.Entry<ItemKey, Long> entry :
-                        step.getRecipe().getOutputAmounts().keyEntrySet()) {
-                    storage.takeItem(new ItemRequest(entry.getKey(), entry.getValue() * step.getAmount()));
-                }
-            }
-
-            ItemHashMap<Long> requested = storage.copyStorage();
-            storage = info.getStorage().takeItem(ItemUtils.createRequests(requested));
-
-            ItemHashMap<Long> actual = storage.getStorageUnsafe();
-            ItemStorage missingStorage = new ItemStorage();
-            for (Map.Entry<ItemKey, Long> entry : requested.keyEntrySet()) {
-                long need = entry.getValue();
-                long got = actual.getOrDefault(entry.getKey(), 0L);
-                if (got < need) {
-                    missingStorage.addItem(entry.getKey(), need - got);
-                }
-            }
-            if (!missingStorage.getStorageUnsafe().isEmpty()) {
-                ItemHashMap<Long> toReturn = new ItemHashMap<>(actual);
-                info.getStorage().pushItem(toReturn);
-                ItemUtils.trim(toReturn);
-                if (!toReturn.isEmpty()) {
-                    synchronized (info) {
-                        info.getTempStorage().addItem(toReturn, true);
-                    }
-                }
-                storage = new ItemStorage();
-                throw new NoEnoughMaterialsException(missingStorage.getStorageUnsafe());
-            }
-        } catch (RuntimeException | Error e) {
-            // 构造期间任何异常都必须把已经从网络取出的原料退还，
-            // 否则任务对象未注册、不会走 dispose()，物品会随 GC 永久丢失。
-            ItemHashMap<Long> remaining = new ItemHashMap<>(storage.getStorageUnsafe());
-            if (!remaining.isEmpty()) {
-                StorageCollection currentStorage = info.getStorage();
-                currentStorage.clearNotIncluded();
-                currentStorage.clearTakeAndPushCache();
-                currentStorage.pushItem(remaining);
-                ItemUtils.trim(remaining);
-                if (!remaining.isEmpty()) {
-                    synchronized (info) {
-                        info.getTempStorage().addItem(remaining, true);
-                    }
-                }
-                currentStorage.invalidateStorageCache();
-            }
-            throw e;
-        }
+        this.menu = new AEMenu("&e合成任务");
+        menu.setSize(54);
+        menu.addMenuCloseHandler(player -> {
+            if (!submitted) dispose();
+        });
     }
 
     private AutoCraftingTask(
@@ -437,7 +275,10 @@ public class AutoCraftingTask implements IDisposable {
             boolean isCancelling,
             long createdAt,
             @Nullable UUID ownerPlayer,
-            long submittedAt) {
+            long submittedAt,
+            @Nullable ItemKey target) {
+        this.target = target;
+        this.plannedRevision = -1;
         this.taskId = taskId;
         this.info = info;
         this.recipe = recipe;
@@ -454,7 +295,6 @@ public class AutoCraftingTask implements IDisposable {
         this.submittedAt = submittedAt > 0 ? submittedAt : createdAt;
         this.menu = new AEMenu("&e合成任务 &d(恢复)");
         this.menu.setSize(54);
-        this.menu.addMenuCloseHandler(player -> dispose());
     }
 
     public static AutoCraftingTask restore(
@@ -472,6 +312,26 @@ public class AutoCraftingTask implements IDisposable {
             long createdAt,
             @Nullable UUID ownerPlayer,
             long submittedAt) {
+        return restore(taskId, info, recipe, count, steps, deps, completed, storage, globalFailTimes,
+                cancelFailTimes, isCancelling, createdAt, ownerPlayer, submittedAt, null);
+    }
+
+    public static AutoCraftingTask restore(
+            UUID taskId,
+            NetworkInfo info,
+            CraftingRecipe recipe,
+            long count,
+            List<CraftStep> steps,
+            Map<CraftStep, Set<CraftStep>> deps,
+            Set<CraftStep> completed,
+            ItemStorage storage,
+            int globalFailTimes,
+            int cancelFailTimes,
+            boolean isCancelling,
+            long createdAt,
+            @Nullable UUID ownerPlayer,
+            long submittedAt,
+            @Nullable ItemKey target) {
         return new AutoCraftingTask(
                 taskId,
                 info,
@@ -486,15 +346,22 @@ public class AutoCraftingTask implements IDisposable {
                 isCancelling,
                 createdAt,
                 ownerPlayer,
-                submittedAt);
+                submittedAt,
+                target);
     }
 
     /** @return true 表示已挂起并移交快照，false 表示快照未入队，调用方仍负责任务及原料。 */
     public synchronized boolean suspend() {
-        if (taskState != TaskState.RUNNING && taskState != TaskState.CANCELLING) return true;
+        if (!submitted || (taskState != TaskState.RUNNING && taskState != TaskState.CANCELLING)) return true;
 
         // 先结算在制进度，提交期间持锁排除备份。写入失败由队列重试，避免晚到的写入和退款并存。
-        settleInProgress();
+        try {
+            settleInProgress();
+        } catch (RuntimeException | LinkageError e) {
+            // 设备在卸载时可能无法访问。仍须移交任务库存和未结算的步骤，恢复时再检查设备归属。
+            SlimeAEPlugin.getInstance().getLogger().log(java.util.logging.Level.WARNING,
+                    "Failed to settle in-flight work, saving current craft task state " + taskId, e);
+        }
         if (SlimeAEPlugin.getCraftTaskPersistence() == null
                 || !SlimeAEPlugin.getCraftTaskPersistence().saveSuspended(this)) {
             SlimeAEPlugin.getInstance()
@@ -512,10 +379,9 @@ public class AutoCraftingTask implements IDisposable {
      * 不删除挂起记录、也不把挂起记录里保存的 task storage 再次退回网络（否则形成复制）。
      */
     public synchronized void discardSuspended() {
-        if (taskState == TaskState.DISPOSED) return;
+        if (taskState != TaskState.SUSPENDED) return;
         taskState = TaskState.DISPOSED;
-        AutoCraftingTaskDisposingEvent e = new AutoCraftingTaskDisposingEvent(this);
-        Bukkit.getPluginManager().callEvent(e);
+        Bukkit.getPluginManager().callEvent(new AutoCraftingTaskDisposingEvent(this));
         info.removeAutoCraftingTask(this);
         Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> menu.getInventory().close());
     }
@@ -526,7 +392,7 @@ public class AutoCraftingTask implements IDisposable {
      * 重新 {@link #start()}。这样流程配方的在制原料/设备与虚拟合成进度都不会丢失。
      */
     public synchronized void restartForPriority() {
-        if (taskState != TaskState.RUNNING) return;
+        if (!submitted || taskState != TaskState.RUNNING) return;
         settleInProgress();
         info.removeAutoCraftingTask(this);
         // 菜单签名会随步骤进度变化而重建，无需强制刷新
@@ -536,56 +402,10 @@ public class AutoCraftingTask implements IDisposable {
     private void settleInProgress() {
         pass = null;
         for (CraftStep step : craftingSteps) {
-            if (step.getVirtualRunning() > 0) {
-                ItemHashMap<Long> refund = new ItemHashMap<>();
-                for (Map.Entry<ItemKey, Long> entry :
-                        step.getRecipe().getInputAmounts().keyEntrySet()) {
-                    refund.putKey(entry.getKey(), entry.getValue() * step.getVirtualRunning());
-                }
-                storage.addItem(refund);
-                step.setAmount(step.getAmount() + step.getVirtualRunning());
-                step.setVirtualRunning(0);
-                step.setVirtualProcess(0);
-            }
+            step.rewindVirtual(storage);
 
-            if (step.getRecipe().getCraftType().isProcess()) {
-                Set<Location> toRemove = new HashSet<>();
-                for (Location deviceLoc : step.getRunningDevices()) {
-                    if (!deviceLoc.isChunkLoaded()) continue;
-                    Block deviceBlock = deviceLoc.getBlock();
-                    var blockData = StorageCacheUtils.getBlock(deviceLoc);
-                    if (blockData == null) {
-                        // 区块已加载但分配器已失联，原料可能已投进外部机器；不得按配方整份退款，否则复制物品。
-                        SlimeAEPlugin.getInstance()
-                                .getLogger()
-                                .warning("Process allocator at " + deviceLoc
-                                        + " is gone; input remains in the external machine (no refund)");
-                        toRemove.add(deviceLoc);
-                        continue;
-                    }
-                    SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
-                    if (!(sfItem instanceof IMERealCraftDevice device)) {
-                        // 方块已被替换为非分配器：同样不能据此判定外部原料已收回。
-                        SlimeAEPlugin.getInstance()
-                                .getLogger()
-                                .warning("Process allocator at " + deviceLoc
-                                        + " is no longer a crafting device; skipping refund");
-                        toRemove.add(deviceLoc);
-                        continue;
-                    }
-                    if (device.isFinished(deviceBlock)) {
-                        CraftingRecipe finished = device.getFinishedCraftingRecipe(deviceBlock);
-                        if (finished != null && finished.equals(step.getRecipe())) {
-                            if (collectFinishedOutput(device, deviceBlock, step.getRecipe())) {
-                                toRemove.add(deviceLoc);
-                            }
-                        }
-                    }
-                }
-                for (Location loc : toRemove) {
-                    step.removeRunningDevice(loc);
-                }
-            }
+            if (!step.getRecipe().getCraftType().isProcess()) continue;
+            for (Location loc : step.getRunningDevices()) pollDevice(step, loc);
         }
     }
 
@@ -599,8 +419,19 @@ public class AutoCraftingTask implements IDisposable {
         return info;
     }
 
+    /** 自动补货返回目标物品，手动订单和旧存档返回 null。 */
+    @Nullable public ItemKey getTarget() {
+        return target;
+    }
+
     public long getCount() {
         return count;
+    }
+
+    /** 仅在预览时可用。扣除借出的种子、模具等以及前置步骤消耗的目标物品。 */
+    public long getPlannedNetOutput(@Nonnull ItemKey key) {
+        if (previewOutputs == null) throw new IllegalStateException("任务已离开预览阶段");
+        return previewOutputs.getOrDefault(key, 0L) - requiredMaterials.getOrDefault(key, 0L);
     }
 
     public UUID getTaskId() {
@@ -651,22 +482,20 @@ public class AutoCraftingTask implements IDisposable {
         return ownerPlayer;
     }
 
-    /** 仅用于任务内部失败重建时继承提交者信息（同实例私有字段访问）。 */
-    private void copySubmitterFrom(@Nonnull AutoCraftingTask other) {
-        this.ownerPlayer = other.ownerPlayer;
-        this.submittedAt = other.submittedAt;
-    }
-
     public long getSubmittedAt() {
         return submittedAt > 0 ? submittedAt : createdAt;
     }
 
     /**
      * 任务正常完成：向提交任务的玩家弹出成就 toast 并播放提示音，然后销毁任务（等价的结算/归还逻辑走 dispose）。
-     * 取消、挂起、失败重建等非正常结束路径不会调用此方法。
+     * 取消、挂起、未提交订单不会发送完成通知。
      */
     public synchronized void complete() {
-        if (taskState == TaskState.DISPOSED || taskState == TaskState.SUSPENDED) return;
+        if (!submitted || taskState == TaskState.DISPOSED || taskState == TaskState.SUSPENDED) return;
+        if (isCancelling) {
+            dispose();
+            return;
+        }
         if (!completionNotified) {
             completionNotified = true;
             try {
@@ -701,123 +530,6 @@ public class AutoCraftingTask implements IDisposable {
     @Nonnull
     public List<CraftStep> getCraftingSteps() {
         return craftingSteps;
-    }
-
-    private static boolean checkCraftStepsValid(List<CraftStep> steps, ItemStorage storage) {
-        for (CraftStep step : steps) {
-            for (Map.Entry<ItemKey, Long> input :
-                    step.getRecipe().getInputAmounts().keyEntrySet()) {
-                long amount = input.getValue() * step.getAmount();
-                if (amount > storage.getStorageUnsafe().getOrDefault(input.getKey(), 0L)) return false;
-                storage.takeItem(new ItemRequest(input.getKey(), amount));
-            }
-            for (Map.Entry<ItemKey, Long> output :
-                    step.getRecipe().getOutputAmounts().keyEntrySet()) {
-                storage.addItem(output.getKey(), output.getValue() * step.getAmount());
-            }
-        }
-        return true;
-    }
-
-    private static List<CraftStep> match(
-            @Nonnull NetworkInfo.PlanningSnapshot plan,
-            CraftingRecipe recipe,
-            long count,
-            ItemStorage storage,
-            @Nonnull Set<CraftingRecipe> craftingPath) {
-        if (!craftingPath.add(recipe)) {
-            throw new IllegalStateException("检测到循环依赖的合成配方");
-        }
-
-        try {
-            if (!plan.recipes().contains(recipe)) {
-                // 配方不可用，记录所有所需材料作为缺失
-                ItemStorage missing = new ItemStorage();
-                ItemHashMap<Long> in = recipe.getInputAmounts();
-                for (ItemKey key : in.sourceKeySet()) {
-                    long amount = storage.getStorageUnsafe().getOrDefault(key, 0L);
-                    long need = in.getKey(key) * count;
-                    if (amount < need) {
-                        missing.addItem(key, need - amount);
-                    }
-                }
-                // 如果所有材料够用但配方不可用，仍然报告所有输入为缺失
-                if (missing.getStorageUnsafe().isEmpty()) {
-                    for (ItemKey key : in.sourceKeySet()) {
-                        missing.addItem(key, in.getKey(key) * count);
-                    }
-                }
-                throw new NoEnoughMaterialsException(missing.getStorageUnsafe());
-            }
-
-            List<CraftStep> result = new ArrayList<>();
-            ItemStorage missing = new ItemStorage();
-            ItemHashMap<Long> in = recipe.getInputAmounts();
-
-            // 遍历所需材料
-            for (ItemKey key : in.sourceKeySet()) {
-                long amount = storage.getStorageUnsafe().getOrDefault(key, 0L);
-                long need = in.getKey(key) * count;
-
-                if (amount >= need) {
-                    storage.takeItem(new ItemRequest(key, need));
-                } else {
-                    long remainingNeed = need - amount;
-                    if (amount > 0) {
-                        storage.takeItem(new ItemRequest(key, amount));
-                    }
-
-                    // 尝试合成缺少的材料
-                    CraftingRecipe craftingRecipe = plan.byOutput().get(key);
-                    if (craftingRecipe == null) {
-                        missing.addItem(key, remainingNeed);
-                        continue;
-                    }
-
-                    ItemHashMap<Long> output = craftingRecipe.getOutputAmounts();
-                    ItemHashMap<Long> input = craftingRecipe.getInputAmounts();
-
-                    // 计算需要合成多少次
-                    long out = output.getOrDefault(key, 0L) - input.getOrDefault(key, 0L);
-                    if (out <= 0) {
-                        // 配方对该物品没有净产出（输出即输入或净消耗），无法用它补齐缺口，
-                        // 否则 countToCraft 会变成负数或 Infinity(Long.MAX_VALUE) 导致复制/异常
-                        missing.addItem(key, remainingNeed);
-                        continue;
-                    }
-                    long countToCraft = (long) Math.ceil(remainingNeed / (double) out);
-                    if (countToCraft <= 0) {
-                        missing.addItem(key, remainingNeed);
-                        continue;
-                    }
-
-                    try {
-                        result.addAll(match(plan, craftingRecipe, countToCraft, storage, craftingPath));
-                        for (Map.Entry<ItemKey, Long> o : output.keyEntrySet()) {
-                            storage.addItem(o.getKey(), o.getValue() * countToCraft);
-                        }
-                        storage.takeItem(new ItemRequest(key, remainingNeed));
-                    } catch (NoEnoughMaterialsException e) {
-                        // 合并子合成缺少的材料
-                        for (Map.Entry<ItemKey, Long> entry :
-                                e.getMissingMaterials().keyEntrySet()) {
-                            missing.addItem(entry.getKey(), entry.getValue());
-                        }
-                    }
-                }
-            }
-
-            // 如果有缺少的材料就抛出异常
-            if (!missing.getStorageUnsafe().isEmpty()) {
-                throw new NoEnoughMaterialsException(missing.getStorageUnsafe());
-            }
-
-            result.add(new CraftStep(recipe, count));
-            return result;
-        } finally {
-            // 无论是否成功,都要从路径中移除当前配方
-            craftingPath.remove(recipe);
-        }
     }
 
     public synchronized boolean hasNext() {
@@ -861,6 +573,9 @@ public class AutoCraftingTask implements IDisposable {
     }
 
     private CraftPass pass;
+    /** 恢复或调位时任务已经持有在制材料，不能当作刚确认的预览再次校验。 */
+    private boolean submitted;
+    private boolean starting;
 
     public synchronized void moveNext(int maxDevices) {
         moveNextUntil(maxDevices, Long.MAX_VALUE);
@@ -868,7 +583,7 @@ public class AutoCraftingTask implements IDisposable {
 
     /** 只在整轮完成后统计阻塞次数，预算耗尽不能触发失败重试。 */
     public synchronized boolean moveNextUntil(int maxDevices, long deadline) {
-        if (taskState == TaskState.DISPOSED || taskState == TaskState.SUSPENDED) return true;
+        if (!submitted || taskState == TaskState.DISPOSED || taskState == TaskState.SUSPENDED) return true;
         if (isCancelling) {
             pass = null;
             handleCancellation();
@@ -877,6 +592,7 @@ public class AutoCraftingTask implements IDisposable {
         }
         if (pass == null) {
             int parallelism = 1;
+            // 旧串行存档没有依赖图。新计划即使所有根步骤都独立也包含各自的空依赖集。
             if (!stepDependencies.isEmpty() && NetworkInfo.isParallelEnabled()) {
                 parallelism = resolveParallelism(
                         info.getParallelProcessorCount(),
@@ -886,6 +602,7 @@ public class AutoCraftingTask implements IDisposable {
             List<CraftStep> ready = getReadySteps(parallelism);
             if (ready.isEmpty()) {
                 cleanupCompletedSteps();
+                if (!craftingSteps.isEmpty()) abortBlockedTask();
                 return true;
             }
             lastActiveSteps = List.copyOf(ready);
@@ -901,6 +618,10 @@ public class AutoCraftingTask implements IDisposable {
                     pass.devices = new DeviceCursor(step, info.getRecipeRevision());
                 }
                 if (!advanceDevices(step, pass.devices, maxDevices, deadline)) return false;
+                if (isCancelling) {
+                    pass = null;
+                    return true;
+                }
             }
             pass.results.add(processStep(step, maxDevices, pass.devices));
             pass.devices = null;
@@ -917,19 +638,8 @@ public class AutoCraftingTask implements IDisposable {
         cleanupCompletedSteps();
 
         if (globalFailTimes >= 32) {
-            dispose();
-            AutoCraftingTask failed = this;
-            // 异步重建，避免 tick 线程同步执行配方计算
-            createAsync(
-                    info,
-                    recipe,
-                    count,
-                    retry -> {
-                        // 失败自动重建的新任务继承提交者与原始提交时间，避免完成后提示丢失/耗时被重置
-                        retry.copySubmitterFrom(failed);
-                        retry.start();
-                    },
-                    ignored -> {});
+            // 部分步骤可能已经交付，混合补货也可能有多个根步骤。不能按原始批次重下单。
+            abortBlockedTask();
             return true;
         }
 
@@ -968,130 +678,98 @@ public class AutoCraftingTask implements IDisposable {
     }
 
     private void cleanupCompletedSteps() {
-        Iterator<CraftStep> it = craftingSteps.iterator();
-        while (it.hasNext()) {
-            CraftStep step = it.next();
-            if (step.isCompleted()) {
-                completedSteps.add(step);
-                it.remove();
+        craftingSteps.removeIf(step -> {
+            if (!step.isCompleted()) return false;
+            completedSteps.add(step);
+            return true;
+        });
+    }
+
+    private void abortBlockedTask() {
+        SlimeAEPlugin.getInstance().getLogger().warning("Stopping stalled craft task " + taskId);
+        dispose();
+        if (ownerPlayer == null) return;
+        Player player = Bukkit.getPlayer(ownerPlayer);
+        if (player != null && player.isOnline()) {
+            player.sendMessage(ColorService.component("&c合成任务长时间无法推进，已停止并退回任务持有的物品。请检查设备与样板。"));
+        }
+    }
+
+    /** 推进、挂起和取消共用。外部设备丢失占用时不能按配方补造原料，也不能接收新订单的产物。 */
+    private StepProcessResult pollDevice(CraftStep step, Location loc) {
+        if (!loc.isChunkLoaded()) return StepProcessResult.WAITING;
+        SlimefunBlockData data = StorageCacheUtils.getBlock(loc);
+        if (data != null && !data.isPendingRemove()) {
+            if (!data.isDataLoaded()) {
+                StorageCacheUtils.requestLoad(data);
+                return StepProcessResult.WAITING;
+            }
+            if (SlimefunItem.getById(data.getSfId()) instanceof IMERealCraftDevice device) {
+                Block block = loc.getBlock();
+                CraftingRecipe recipe = step.getRecipe();
+                if (device.ownsCraft(block, recipe, taskId)) {
+                    if (device.isFinished(block) && recipe.equals(device.getFinishedCraftingRecipe(block))
+                            && collectFinishedOutput(device, block, recipe)) {
+                        step.removeRunningDevice(loc);
+                        return StepProcessResult.PROGRESSED;
+                    }
+                    // 检测或收取时也可能发现目标机器已拆除，从而解除占用。
+                    if (device.ownsCraft(block, recipe, taskId)) return StepProcessResult.WAITING;
+                }
             }
         }
+        step.removeRunningDevice(loc);
+        isCancelling = true;
+        SlimeAEPlugin.getInstance().getLogger().warning(
+                "Lost process allocator ownership at " + loc + " for craft task " + taskId
+                        + "; stopping without refunding external input");
+        return StepProcessResult.BLOCKED;
     }
 
     private boolean collectFinishedOutput(
             @Nonnull IMERealCraftDevice device, @Nonnull Block deviceBlock, @Nonnull CraftingRecipe recipe) {
+        // 真实设备完成交接前先检查容量，避免收取后才发现数量溢出。
+        CraftStep.checkCredit(storage, recipe.getOutputAmounts(), 1);
         ItemStorage output = device.finishCrafting(deviceBlock);
         ItemRequest[] outputRequests = ItemUtils.createRequests(recipe.getOutputAmounts());
         if (!output.contains(outputRequests)) return false;
-        storage.addItem(output.getStorageUnsafe());
+        CraftStep.credit(storage, output.getStorageUnsafe(), 1);
         return true;
     }
 
     private void handleCancellation() {
-        boolean anyRunning = false;
-        for (CraftStep step : craftingSteps) {
-            if (step.getRunning() > 0 || step.getVirtualRunning() > 0) {
-                anyRunning = true;
-                CraftingRecipe nextRecipe = step.getRecipe();
-                CraftType craftType = nextRecipe.getCraftType();
-
-                if (craftType.isProcess()) {
-                    Set<Location> toRemove = new HashSet<>();
-                    for (Location deviceLoc : step.getRunningDevices()) {
-                        if (!deviceLoc.isChunkLoaded()) continue;
-                        Block deviceBlock = deviceLoc.getBlock();
-                        var blockData = StorageCacheUtils.getBlock(deviceLoc);
-                        if (blockData == null) {
-                            // 原料已投料到外部目标机器；只解除跟踪，不按配方退款。
-                            SlimeAEPlugin.getInstance()
-                                    .getLogger()
-                                    .warning("Process allocator at " + deviceLoc
-                                            + " unavailable; skipping input refund");
-                            toRemove.add(deviceLoc);
-                            continue;
-                        }
-                        if (!(SlimefunItem.getById(blockData.getSfId())
-                                instanceof IMERealCraftDevice device)) {
-                            SlimeAEPlugin.getInstance()
-                                    .getLogger()
-                                    .warning("Process allocator at " + deviceLoc
-                                            + " is no longer a crafting device; skipping input refund");
-                            toRemove.add(deviceLoc);
-                            continue;
-                        }
-                        if (device.isFinished(deviceBlock)) {
-                            CraftingRecipe finished = device.getFinishedCraftingRecipe(deviceBlock);
-                            if (finished != null && finished.equals(nextRecipe)) {
-                                if (collectFinishedOutput(device, deviceBlock, nextRecipe)) {
-                                    toRemove.add(deviceLoc);
-                                }
-                            }
-                        }
-                    }
-                    for (Location loc : toRemove) {
-                        step.removeRunningDevice(loc);
-                    }
-                }
-
-                if (step.getVirtualRunning() > 0) {
-                    ItemHashMap<Long> resultItems = new ItemHashMap<>();
-                    for (Map.Entry<ItemKey, Long> entry :
-                            nextRecipe.getInputAmounts().keyEntrySet()) {
-                        resultItems.putKey(entry.getKey(), entry.getValue() * step.getVirtualRunning());
-                    }
-                    storage.addItem(resultItems);
-                    step.setVirtualRunning(0);
-                }
-            }
-        }
-
-        if (!anyRunning) {
+        // 取消与挂起在同一处收回虚拟投料、领取已完成的产物，避免重复补偿。
+        settleInProgress();
+        if (craftingSteps.stream().allMatch(CraftStep::isIdle)) {
             dispose();
             return;
         }
+        if (cancelFailTimes < 64) cancelFailTimes++;
+        if (cancelFailTimes < 64) return;
 
-        cancelFailTimes++;
-        if (cancelFailTimes >= 64) {
-            // 只要还有未加载区块中的在制设备，就必须继续等待其重载，不能清理跟踪或销毁任务
-            boolean anyUnloadedDevice = false;
-            for (CraftStep step : craftingSteps) {
-                if (step.getRunning() > 0 || !step.getRunningDevices().isEmpty()) {
-                    CraftingRecipe nextRecipe = step.getRecipe();
-                    if (nextRecipe.getCraftType().isProcess()) {
-                        // 真实机器内仍持有原料，不能退款（否则与机器内原料/产物形成复制）；
-                        // 仅解除任务对已加载设备的占用并清理分配器状态，物品保留在目标机器中。
-                        for (Location loc : new HashSet<>(step.getRunningDevices())) {
-                            if (!loc.isChunkLoaded()) {
-                                anyUnloadedDevice = true;
-                                continue;
-                            }
-                            SlimefunBlockData blockData = StorageCacheUtils.getBlock(loc);
-                            if (blockData != null) {
-                                SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
-                                if (sfItem instanceof IMERealCraftDevice device) {
-                                    device.cancelCrafting(loc.getBlock());
-                                }
-                            }
-                            step.removeRunningDevice(loc);
-                        }
-                    } else {
-                        int remaining = step.getRunning();
-                        if (remaining > 0) {
-                            ItemHashMap<Long> refund = new ItemHashMap<>();
-                            for (Map.Entry<ItemKey, Long> entry :
-                                    nextRecipe.getInputAmounts().keyEntrySet()) {
-                                refund.putKey(entry.getKey(), entry.getValue() * remaining);
-                            }
-                            storage.addItem(refund);
-                        }
-                        for (Location loc : new HashSet<>(step.getRunningDevices())) {
-                            step.removeRunningDevice(loc);
-                        }
-                    }
-                }
+        // 已投进外部机器的物品留在机器中；未加载的区块先保留跟踪，等待可安全解除占用。
+        for (CraftStep step : craftingSteps) {
+            for (Location loc : new HashSet<>(step.getRunningDevices())) {
+                if (step.getRecipe().getCraftType().isProcess() && !releaseDevice(step, loc)) continue;
+                step.removeRunningDevice(loc);
             }
-            if (!anyUnloadedDevice) dispose();
         }
+        if (craftingSteps.stream().allMatch(CraftStep::isIdle)) dispose();
+    }
+
+    private boolean releaseDevice(CraftStep step, Location loc) {
+        if (!loc.isChunkLoaded()) return false;
+        SlimefunBlockData data = StorageCacheUtils.getBlock(loc);
+        if (data == null || data.isPendingRemove()) return true;
+        if (!data.isDataLoaded()) {
+            StorageCacheUtils.requestLoad(data);
+            return false;
+        }
+        if (SlimefunItem.getById(data.getSfId()) instanceof IMERealCraftDevice device) {
+            Block block = loc.getBlock();
+            if (device.ownsCraft(block, step.getRecipe(), taskId)) device.cancelCrafting(block);
+        }
+        return true;
     }
 
     private boolean advanceDevices(CraftStep step, DeviceCursor cursor, int maxDevices, long deadline) {
@@ -1099,26 +777,13 @@ public class AutoCraftingTask implements IDisposable {
         // runningDevices 来自 ConcurrentHashMap；单个设备结算后立即解除跟踪，不跨帧保存待删除列表。
         while (cursor.running.hasNext()) {
             if (System.nanoTime() >= deadline) return false;
-            Location loc = cursor.running.next();
-            if (!loc.isChunkLoaded()) {
-                cursor.waiting = true;
-                continue;
-            }
-            SlimefunBlockData data = StorageCacheUtils.getBlock(loc);
-            if (data == null || !(SlimefunItem.getById(data.getSfId()) instanceof IMERealCraftDevice device)) {
-                step.removeRunningDevice(loc);
-                continue;
-            }
-            Block block = loc.getBlock();
-            if (device.isFinished(block) && recipe.equals(device.getFinishedCraftingRecipe(block))
-                    && collectFinishedOutput(device, block, recipe)) {
-                step.removeRunningDevice(loc);
-                cursor.progressed = true;
-            } else {
-                cursor.waiting = true;
+            switch (pollDevice(step, cursor.running.next())) {
+                case PROGRESSED -> cursor.progressed = true;
+                case WAITING -> cursor.waiting = true;
+                case BLOCKED -> { return true; }
             }
         }
-        if (step.getAmount() <= 0) return true;
+        if (step.getAmount() <= 0 || step.getVirtualRunning() > 0) return true;
 
         List<Location> holders = info.getRecipeToHolders().getOrDefault(recipe, Collections.emptyList());
         Map<Location, Block[]> cache = info.getCachedCraftingDevices();
@@ -1148,22 +813,36 @@ public class AutoCraftingTask implements IDisposable {
                     continue;
                 }
                 SlimefunBlockData data = StorageCacheUtils.getBlock(target);
-                if (data == null || !(SlimefunItem.getById(data.getSfId()) instanceof IMERealCraftDevice device)) {
+                if (data == null || data.isPendingRemove()
+                        || !(SlimefunItem.getById(data.getSfId()) instanceof IMERealCraftDevice device)) {
                     continue;
                 }
+                if (!device.isSupport(block, recipe)) continue;
                 cursor.hasReal = true;
-                if (!device.isSupport(block, recipe) || !device.canStartCrafting(block, recipe)) continue;
+                if (!data.isDataLoaded()) {
+                    StorageCacheUtils.requestLoad(data);
+                    cursor.waiting = true;
+                    continue;
+                }
+                if (step.getRunningDevices().contains(target) || !device.canStartCrafting(block, recipe)) continue;
                 if (requests == null) requests = ItemUtils.createRequests(recipe.getInputAmounts());
                 if (!storage.contains(requests)) return true;
 
                 // 不在扣料和启动/回填之间让出。
-                storage.takeItem(requests);
-                if (device.startCrafting(block, recipe)) {
+                ItemStorage taken = storage.takeItem(requests);
+                if (device.startCrafting(block, recipe, taken, taskId)) {
                     step.addRunningDevice(target);
                     step.decreaseAmount(1);
                     cursor.progressed = true;
                 } else {
-                    storage.addItem(new ItemHashMap<>(recipe.getInputAmounts()));
+                    CraftStep.credit(storage, taken.getStorageUnsafe(), 1);
+                    if (!taken.contains(requests)) {
+                        // 目标机器保留了部分输入，不能补造原料或再次投放整批。
+                        isCancelling = true;
+                        SlimeAEPlugin.getInstance().getLogger().warning(
+                                "Incomplete input rollback at " + target + " for craft task " + taskId);
+                        return true;
+                    }
                 }
             }
             cursor.holder++;
@@ -1181,19 +860,8 @@ public class AutoCraftingTask implements IDisposable {
 
         int totalSpeed = info.getVirtualCraftingDeviceSpeeds().getOrDefault(craftType, 0);
         int used = info.getVirtualCraftingDeviceUsed().getOrDefault(craftType, 0);
-        int available = totalSpeed - used;
-        if (available > 0) {
-            // 使用 long 计算并饱和到 int，避免创世计算单元(Integer.MAX_VALUE)与绕过设备预算时溢出
-            long neededSpeed =
-                    Math.min(Math.max(0, step.getVirtualRunning()) * 4L, (long) maxDevices * 4L);
-            long speed = Math.min(Math.min((long) totalSpeed, neededSpeed), (long) available);
-            if (speed > 0) {
-                int granted = (int) Math.min(speed, Integer.MAX_VALUE);
-                step.addVirtualProcess(granted);
-                info.getVirtualCraftingDeviceUsed()
-                        .put(craftType, (int) Math.min((long) used + granted, Integer.MAX_VALUE));
-            }
-        }
+        int granted = step.advanceVirtual(totalSpeed - used, maxDevices);
+        if (granted > 0) info.getVirtualCraftingDeviceUsed().put(craftType, Math.addExact(used, granted));
 
         int result = Math.min(step.getVirtualProcess() / 4, step.getVirtualRunning());
         if (result > 0 && me.ddggdd135.slimeae.api.power.PowerConfig.isEnabled()) {
@@ -1201,41 +869,25 @@ public class AutoCraftingTask implements IDisposable {
             if (perCraft > 0) {
                 long affordable = me.ddggdd135.slimeae.api.power.NetworkPower.getAvailablePower(info) / perCraft;
                 result = (int) Math.min(result, affordable);
-                if (result > 0) {
-                    me.ddggdd135.slimeae.api.power.NetworkPower.consume(info, perCraft * result);
+                if (result > 0 && !me.ddggdd135.slimeae.api.power.NetworkPower.consume(
+                        info, Math.multiplyExact(perCraft, result))) {
+                    result = 0;
                 }
             }
         }
-        step.setVirtualProcess(step.getVirtualProcess() - result * 4);
-
-        step.setVirtualRunning(step.getVirtualRunning() - result);
         if (result > 0) {
-            for (Map.Entry<ItemKey, Long> entry : nextRecipe.getOutputAmounts().keyEntrySet()) {
-                storage.addItem(entry.getKey(), entry.getValue() * result);
-            }
+            step.completeVirtual(storage, result);
             hasProgress = true;
         }
 
-        long actualAmount = Math.min(maxDevices - step.getVirtualRunning(), step.getAmount());
-        // 等待区块重载时不能把暂时不可见的真实设备当成缺失，改走虚拟合成。
-        if (actualAmount > 0 && !isCancelling && totalSpeed > 0 && !hasRealDevices && !hasWaiting) {
-            ItemHashMap<Long> inputAmounts = nextRecipe.getInputAmounts();
-            ItemHashMap<Long> neededItems = new ItemHashMap<>();
-            for (Map.Entry<ItemKey, Long> entry : inputAmounts.keyEntrySet()) {
-                neededItems.putKey(entry.getKey(), entry.getValue() * actualAmount);
-            }
-
-            ItemRequest[] requests = ItemUtils.createRequests(neededItems);
-            if (storage.contains(requests)) {
-                storage.takeItem(requests);
-                step.setVirtualRunning(step.getVirtualRunning() + (int) actualAmount);
-                step.decreaseAmount(actualAmount);
-                return StepProcessResult.PROGRESSED;
-            }
+        // 未加载或在制的真实机器仍持有投料，不能将同一批次改走虚拟设备。
+        if (!isCancelling && totalSpeed > 0 && !hasRealDevices && !hasWaiting && step.getRunning() == 0
+                && step.launchVirtual(storage, maxDevices)) {
+            return StepProcessResult.PROGRESSED;
         }
 
         if (hasProgress) return StepProcessResult.PROGRESSED;
-        if (hasWaiting || step.getVirtualRunning() > 0) return StepProcessResult.WAITING;
+        if (hasWaiting || (step.getVirtualRunning() > 0 && totalSpeed > 0)) return StepProcessResult.WAITING;
         return StepProcessResult.BLOCKED;
     }
 
@@ -1253,7 +905,10 @@ public class AutoCraftingTask implements IDisposable {
 
         // 该方法每个网络 tick 都可能被调用；步骤进度未变化时跳过整轮 ItemStack/Lore/NBT 重建
         StringBuilder signature = new StringBuilder(64);
-        for (CraftStep step : getCraftingSteps()) {
+        // 只显示首屏以及折叠摘要，深层配方不能每 tick 遍历所有步骤重建签名。
+        List<CraftStep> process = getCraftingSteps();
+        signature.append(process.size()).append('|');
+        for (CraftStep step : process.subList(0, Math.min(process.size(), maxSize + MAX_LORE_LINES))) {
             signature.append(step.getRecipe().hashCode())
                     .append(':')
                     .append(step.getAmount())
@@ -1268,11 +923,10 @@ public class AutoCraftingTask implements IDisposable {
         if (currentSignature.equals(lastGuiSignature)) return;
         lastGuiSignature = currentSignature;
 
-        List<CraftStep> process = getCraftingSteps();
-        List<CraftStep> process2 = new ArrayList<>();
-        if (process.size() > maxSize - 1) {
-            process2 = process.subList(maxSize, process.size());
-            process = process.subList(0, maxSize);
+        List<CraftStep> process2 = List.of();
+        if (process.size() > maxSize) {
+            process2 = process.subList(maxSize - 1, process.size());
+            process = process.subList(0, maxSize - 1);
         }
 
         int filledUpTo = -1;
@@ -1296,8 +950,8 @@ public class AutoCraftingTask implements IDisposable {
             if (lore == null) lore = new ArrayList<>();
             lore.add("");
             lore.add("&a计划合成 &e" + item.getAmount() + "&a次");
-            if (item.getRunning() + item.getVirtualRunning() != 0)
-                lore.add("&a合成中 &e" + (item.getRunning() + item.getVirtualRunning()));
+            long running = (long) item.getRunning() + item.getVirtualRunning();
+            if (running != 0) lore.add("&a合成中 &e" + running);
             meta.setLore(ColorService.asLegacyString(lore));
             itemStack.setItemMeta(meta);
             NBT.modify(itemStack, x -> {
@@ -1353,8 +1007,10 @@ public class AutoCraftingTask implements IDisposable {
             menu.addMenuClickHandler(maxSize, (player, i1, itemStack, clickAction) -> {
                 if (taskState == TaskState.DISPOSED || taskState == TaskState.SUSPENDED) return false;
                 if (isCancelling) {
-                    dispose();
-                    player.sendMessage(ColorService.component("&a&l成功强制取消了合成任务"));
+                    cancelFailTimes = 64;
+                    handleCancellation();
+                    player.sendMessage(ColorService.component(taskState == TaskState.DISPOSED
+                            ? "&a&l成功强制取消了合成任务" : "&e正在等待设备区块加载后解除占用"));
                     player.closeInventory();
                     return false;
                 }
@@ -1369,20 +1025,67 @@ public class AutoCraftingTask implements IDisposable {
         menu.getContents();
     }
 
-    public boolean start() {
-        if (taskState == TaskState.DISPOSED || taskState == TaskState.SUSPENDED) return false;
-        // NetworkInfo.equals 按坐标比较，原址重建后仍须核验是否是当前实例。
-        if (!info.isCurrentNetwork()) return false;
+    private boolean canStart() {
+        if (taskState != TaskState.RUNNING || !info.isCurrentNetwork()) return false;
+        // 旧存档和调位任务已经持有材料。新订单须在事件前后检查网络和样板代次。
+        return requiredMaterials == null || (info.isReadyForPlanning()
+                && plannedRevision == info.getRecipeRevision()
+                && info.getAutoCraftingSessions().size() < NetworkInfo.getMaxCraftingSessions());
+    }
 
-        if (info.getAutoCraftingSessions().contains(this)) return true;
+    public synchronized boolean start() {
+        if (starting || !canStart()) return false;
+        if (info.getAutoCraftingSessions().contains(this)) return submitted;
+        starting = true;
+        try {
+            Bukkit.getPluginManager().callEvent(new AutoCraftingTaskStartingEvent(this));
+            if (!canStart()) return false;
+            if (requiredMaterials != null) {
+                ItemRequest[] requests = ItemUtils.createRequests(requestedMaterials);
+                info.getStorage().takeInto(requests, storage);
+                ItemRequest[] minimum = requestedMaterials == requiredMaterials
+                        ? requests : ItemUtils.createRequests(requiredMaterials);
+                if (!storage.contains(minimum) || !canStart()) return false;
+            }
+            if (!info.addAutoCraftingTask(this)) return false;
+            requiredMaterials = null;
+            requestedMaterials = null;
+            previewOutputs = null;
+            submitted = true;
+            return true;
+        } catch (RuntimeException e) {
+            SlimeAEPlugin.getInstance().getLogger().log(
+                    java.util.logging.Level.SEVERE, "启动合成任务失败 " + taskId, e);
+            return false;
+        } finally {
+            starting = false;
+            // 未登记的恢复任务仍由存档负责退款，不能在这里再退一次。
+            if (requiredMaterials != null) returnHeldItems(info, storage);
+        }
+    }
 
-        AutoCraftingTaskStartingEvent e = new AutoCraftingTaskStartingEvent(this);
-        Bukkit.getPluginManager().callEvent(e);
-
-        menu.addMenuCloseHandler(player -> {});
-
-        info.addAutoCraftingTask(this);
-        return true;
+    /** 只交付真实持有量。网络写入后逐项结清，满仓剩余进入临时存储。 */
+    public static void returnHeldItems(NetworkInfo info, ItemStorage held) {
+        ItemHashMap<Long> items = held.getStorageUnsafe();
+        if (items.isEmpty()) return;
+        StorageCollection network = info.getStorage();
+        network.clearTakeAndPushCache();
+        for (var entry : items.keyEntrySet()) {
+            ItemInfo item = new ItemInfo(entry.getKey(), entry.getValue());
+            try {
+                network.pushItem(item);
+            } catch (RuntimeException e) {
+                SlimeAEPlugin.getInstance().getLogger().log(
+                        java.util.logging.Level.SEVERE, "归还合成材料失败，剩余物品转入临时存储", e);
+            }
+            if (!item.isEmpty()) {
+                synchronized (info) {
+                    info.getTempStorage().addItem(entry.getKey(), item.getAmount(), true);
+                }
+            }
+            items.removeKey(entry.getKey());
+        }
+        network.invalidateStorageCache();
     }
 
     public AEMenu getMenu() {
@@ -1394,13 +1097,14 @@ public class AutoCraftingTask implements IDisposable {
         if (taskState == TaskState.DISPOSED || taskState == TaskState.SUSPENDED) return;
         taskState = TaskState.DISPOSED;
         pass = null;
+        // 预览不属于任务队列，也没有存档或物品。恢复任务在成功登记之前仍由原存档负责。
+        if (!submitted) return;
 
         if (SlimeAEPlugin.getCraftTaskPersistence() != null) {
             SlimeAEPlugin.getCraftTaskPersistence().delete(taskId);
         }
 
-        AutoCraftingTaskDisposingEvent e = new AutoCraftingTaskDisposingEvent(this);
-        Bukkit.getPluginManager().callEvent(e);
+        Bukkit.getPluginManager().callEvent(new AutoCraftingTaskDisposingEvent(this));
 
         info.removeAutoCraftingTask(this);
 
@@ -1410,99 +1114,23 @@ public class AutoCraftingTask implements IDisposable {
         // 否则物品永久丢失。与 suspend()/handleCancellation() 的虚拟退款语义一致。
         // 注意：process 类型设备的在途原料由设备自身持有，不计入 virtualRunning，不在此处退还。
         for (CraftStep step : craftingSteps) {
-            if (step.getVirtualRunning() > 0) {
-                ItemHashMap<Long> refund = new ItemHashMap<>();
-                for (Map.Entry<ItemKey, Long> entry :
-                        step.getRecipe().getInputAmounts().keyEntrySet()) {
-                    refund.putKey(entry.getKey(), entry.getValue() * step.getVirtualRunning());
-                }
-                storage.addItem(refund);
-                step.setVirtualRunning(0);
-                step.setVirtualProcess(0);
-            }
+            step.rewindVirtual(storage);
             if (!step.getRunningDevices().isEmpty() && step.getRecipe().getCraftType().isProcess()) {
                 // 真实设备仍在运行时取消任务：只清理分配器状态，不退还机器内原料，避免复制
                 for (Location loc : new HashSet<>(step.getRunningDevices())) {
-                    SlimefunBlockData blockData = StorageCacheUtils.getBlock(loc);
-                    if (blockData != null) {
-                        SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
-                        if (sfItem instanceof IMERealCraftDevice device) {
-                            device.cancelCrafting(loc.getBlock());
-                        }
-                    }
+                    releaseDevice(step, loc);
                     step.removeRunningDevice(loc);
                 }
             }
         }
 
-        // 把材料直接推回 StorageCollection（而非通过 tempStorage 间接转移），
-        // 确保物品立即回到真实存储中，避免以下问题：
-        // 1. tempStorage 的 addItem 与 updateTempStorage 的 takeItem 并发竞态导致物品丢失或不可见
-        // 2. getStorageUnsafe() 缓存 (F3) 过期导致快照中不含已归还物品
-        // 3. notIncluded 负面缓存导致 takeItem/contains 错误跳过已归还物品
-        ItemHashMap<Long> toReturn = new ItemHashMap<>(storage.getStorageUnsafe());
-
-        // === 调试日志 ===
-        java.util.logging.Logger debugLog = SlimeAEPlugin.getInstance().getLogger();
-        if (SlimeAEPlugin.isDebug()) {
-            debugLog.info("[AutoCraft-Debug] === dispose() 开始归还物品 ===");
-            for (Map.Entry<ItemKey, Long> de : toReturn.keyEntrySet()) {
-                if (de.getValue() > 0) {
-                    debugLog.info("[AutoCraft-Debug] 待归还: "
-                            + ItemUtils.getItemName(de.getKey().getItemStack()) + " = " + de.getValue());
-                }
-            }
-        }
-        // === 调试日志结束 ===
-
-        StorageCollection currentStorage = info.getStorage();
-        currentStorage.clearNotIncluded();
-        currentStorage.clearTakeAndPushCache();
-        currentStorage.pushItem(toReturn);
-        // pushItem 会将剩余量写回 toReturn 的 entry 中，
-        // 推不进去的物品放入 tempStorage 作为后备
-        ItemUtils.trim(toReturn);
-
-        // === 调试日志 ===
-        if (!toReturn.isEmpty()) {
-            if (SlimeAEPlugin.isDebug()) {
-                debugLog.info("[AutoCraft-Debug] pushItem后仍有剩余（将放入tempStorage）:");
-                for (Map.Entry<ItemKey, Long> de : toReturn.keyEntrySet()) {
-                    debugLog.info("[AutoCraft-Debug]   剩余: "
-                            + ItemUtils.getItemName(de.getKey().getItemStack()) + " = " + de.getValue());
-                }
-            }
-            synchronized (info) {
-                info.getTempStorage().addItem(toReturn, true);
-            }
-        } else {
-            if (SlimeAEPlugin.isDebug()) {
-                debugLog.info("[AutoCraft-Debug] 所有物品已成功推回存储");
-            }
-        }
-        // === 调试日志结束 ===
-
-        currentStorage.invalidateStorageCache();
-
-        // === 调试日志: 验证归还后存储 ===
-        if (SlimeAEPlugin.isDebug()) {
-            currentStorage.invalidateStorageCache();
-            ItemHashMap<Long> afterReturn = currentStorage.getStorageUnsafe();
-            debugLog.info("[AutoCraft-Debug] 归还后存储快照:");
-            for (Map.Entry<ItemKey, Long> de : afterReturn.keyEntrySet()) {
-                if (de.getValue() > 0) {
-                    debugLog.info("[AutoCraft-Debug]   "
-                            + ItemUtils.getItemName(de.getKey().getItemStack()) + " = " + de.getValue());
-                }
-            }
-            debugLog.info("[AutoCraft-Debug] === dispose() 完成 ===");
-        }
+        returnHeldItems(info, storage);
 
         try {
             Bukkit.getScheduler()
                     .runTask(SlimeAEPlugin.getInstance(), () -> menu.getInventory().close());
-        } catch (IllegalStateException ignored) {
-            // 关服阶段调度器已停止，忽略菜单关闭
+        } catch (IllegalStateException e) {
+            SlimeAEPlugin.getInstance().getLogger().log(java.util.logging.Level.FINE, "关服时无法关闭任务菜单", e);
         }
     }
 

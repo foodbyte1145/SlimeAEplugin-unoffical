@@ -9,11 +9,11 @@ import io.github.thebusybiscuit.slimefun4.libraries.dough.collections.Pair;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.abstracts.Card;
+import me.ddggdd135.slimeae.api.interfaces.ICardHolder;
 import me.ddggdd135.slimeae.api.interfaces.ISettingSlotHolder;
-import me.ddggdd135.slimeae.api.items.ItemRequest;
+import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.slimefun.MEInterface;
 import me.ddggdd135.slimeae.core.slimefun.buses.MEExportBus;
@@ -37,7 +37,7 @@ public class CraftingCard extends Card {
     @Override
     public void onTick(Block block, SlimefunItem item, SlimefunBlockData data) {
         BlockMenu blockMenu = data.getBlockMenu();
-        if (blockMenu == null) return;
+        if (blockMenu == null || blockMenu.locked()) return;
 
         NetworkInfo networkInfo = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
         if (networkInfo == null) return;
@@ -51,51 +51,46 @@ public class CraftingCard extends Card {
             return;
         }
 
-        // ME接口
-        if (item instanceof MEInterface meInterface) {
-            for (int slot : meInterface.getItemSlots()) {
-                int settingSlot = slot - 9;
-                ItemStack setting = ItemUtils.getSettingItem(blockMenu.getInventory(), settingSlot);
-                ItemStack itemStack = blockMenu.getItemInSlot(slot);
-
-                if (setting == null || setting.getType().isAir()) {
-                    continue;
-                }
-
-                // 检查槽位中的物品数量是否已达到设定值
-                if (itemStack != null && !itemStack.getType().isAir() && itemStack.getAmount() >= setting.getAmount()) {
-                    continue;
-                }
-
-                // 获取需要合成的数量
-                int neededAmount = setting.getAmount()
-                        - (itemStack == null || itemStack.getType().isAir() ? 0 : itemStack.getAmount());
-
-                NetworkUtils.doCraft(networkInfo, setting, neededAmount);
-            }
-
-            cooldowns.put(loc, currentTick);
+        if (!(item instanceof MEInterface || item instanceof MEExportBus) || !networkInfo.isReadyForPlanning()) return;
+        ISettingSlotHolder settingsHolder = (ISettingSlotHolder) item;
+        if (!ISettingSlotHolder.cache.containsKey(loc)) ISettingSlotHolder.updateCache(block, settingsHolder, data);
+        List<Pair<ItemKey, Integer>> settings = ISettingSlotHolder.getCache(loc);
+        int[] settingSlots = settingsHolder.getSettingSlots();
+        int[] slots = item instanceof MEInterface holder ? holder.getItemSlots() : null;
+        if (settings == null || settingSlots.length != settings.size()
+                || (slots != null && slots.length != settings.size())) return;
+        for (int i = 0; i < settings.size(); i++) {
+            Pair<ItemKey, Integer> setting = settings.get(i);
+            if (setting == null) continue;
+            ItemKey key = setting.getFirstValue();
+            int settingSlot = settingSlots[i];
+            int itemSlot = slots == null ? -1 : slots[i];
+            long amount = deficit(networkInfo, blockMenu, itemSlot, key, setting.getSecondValue());
+            if (amount <= 0) continue;
+            NetworkUtils.requestRestock(networkInfo, key, amount, blockMenu, latest -> {
+                var cards = ICardHolder.getCardMap(block, (ICardHolder) item, latest);
+                if (cards == null || !cards.containsKey(this)) return 0;
+                ItemStack selected = ItemUtils.getSettingItem(blockMenu.getInventory(), settingSlot);
+                if (selected == null || !key.matches(selected)) return 0;
+                return deficit(networkInfo, blockMenu, itemSlot, key, selected.getAmount());
+            });
         }
-        // ME输出总线
-        if (item instanceof MEExportBus meExportBus) {
-            if (!ISettingSlotHolder.cache.containsKey(block.getLocation()))
-                ISettingSlotHolder.updateCache(block, meExportBus, data);
-            List<Pair<ItemKey, Integer>> settings = ISettingSlotHolder.getCache(block.getLocation());
-            for (int i = 0; i < meExportBus.getSettingSlots().length; i++) {
-                Pair<ItemKey, Integer> setting = settings.get(i);
+        cooldowns.put(loc, currentTick);
+    }
 
-                if (setting == null) {
-                    continue;
-                }
-
-                if (!networkInfo
-                        .getStorage()
-                        .contains(new ItemRequest(setting.getFirstValue(), setting.getSecondValue()))) {
-                    NetworkUtils.doCraft(networkInfo, setting.getFirstValue(), setting.getSecondValue());
-                }
+    /** 输出总线按网络库存补货。接口还要扣除实槽已有的物品，异物退回前不能补入。 */
+    private static long deficit(NetworkInfo network, BlockMenu menu, int itemSlot, ItemKey key, long target) {
+        if (itemSlot >= 0) {
+            target = Math.min(target, key.getItemStack().getMaxStackSize());
+            ItemStack stack = menu.getItemInSlot(itemSlot);
+            if (stack != null && !stack.getType().isAir()) {
+                if (!key.matches(stack)) return 0;
+                target -= stack.getAmount();
             }
-            cooldowns.put(loc, currentTick);
         }
+        if (target <= 0) return 0;
+        long available = network.getStorage().getStorageUnsafe().getOrDefault(key, 0L);
+        return Math.max(0, target - Math.max(0, available));
     }
 
     /**

@@ -3,28 +3,23 @@ package me.ddggdd135.slimeae.core.slimefun.terminals;
 import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
-import io.github.thebusybiscuit.slimefun4.utils.ChatUtils;
-import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
-import me.ddggdd135.slimeae.api.items.ItemHashMap;
-import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
-import me.ddggdd135.slimeae.api.autocraft.AutoCraftingTask;
-import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
-import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
+import me.ddggdd135.slimeae.api.items.ItemHashMap;
+import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
 import me.ddggdd135.slimeae.core.items.SlimeAEItems;
 import me.ddggdd135.slimeae.core.managers.PinnedManager;
+import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
+import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ChestMenu;
 import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ClickAction;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
-import org.bukkit.Bukkit;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
@@ -62,7 +57,8 @@ public class MEAllInOneTerminal extends METerminal {
                     TerminalSnapshot.Template template, TerminalQuery.Row row, long amount, boolean pinned) {
         ItemStack stack = template.stack();
         ItemUtils.replaceMenuItem(menu, slot, cachedDisplayItem(stack, amount, pinned, row.craftable(), row.missingDevice()));
-        menu.addMenuClickHandler(slot, handleAllInOneClick(block, menu, stack, amount > 0, row.craftable(), row.missingDevice()));
+        menu.addMenuClickHandler(slot, handleAllInOneClick(
+                block, menu, template.key(), amount > 0, row.craftable(), row.missingDevice()));
     }
 
     /** 带内容缓存的显示项获取：命中返回模板 clone，未命中才走 clone+setItemMeta 全流程。 */
@@ -91,7 +87,7 @@ public class MEAllInOneTerminal extends METerminal {
     private ChestMenu.AdvancedMenuClickHandler handleAllInOneClick(
             Block block,
             BlockMenu menu,
-            ItemStack display,
+            ItemKey target,
             boolean hasStock,
             boolean hasCraftRecipe,
             String missingDevice) {
@@ -101,6 +97,7 @@ public class MEAllInOneTerminal extends METerminal {
                     InventoryClickEvent event, Player player, int i, ItemStack cursor, ClickAction clickAction) {
                 NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
                 if (!TerminalViews.canClick(menu, info)) return false;
+                ItemStack display = target.getItemStack();
 
                 if (SlimefunUtils.isItemSimilar(cursor, SlimeAEItems.AE_TERMINAL_TOPPER, true, false)) {
                     ItemStack template = display.asQuantity(display.getMaxStackSize());
@@ -123,12 +120,7 @@ public class MEAllInOneTerminal extends METerminal {
                         player.sendMessage(ColorService.component("&c&l该物品没有可用的自动合成配方"));
                         return false;
                     }
-                    CraftingRecipe recipe = info.getRecipeFor(display);
-                    if (recipe == null) {
-                        player.sendMessage(ColorService.component("&c&l该物品没有可用的自动合成配方"));
-                        return false;
-                    }
-                    triggerCraftPlanning(player, recipe, info, block);
+                    TerminalCraftOrder.chooseRecipe(player, menu, info, target, clickAction.isShiftClicked());
                     return false;
                 }
 
@@ -150,83 +142,5 @@ public class MEAllInOneTerminal extends METerminal {
                 return false;
             }
         };
-    }
-
-    private void triggerCraftPlanning(Player player, CraftingRecipe recipe, NetworkInfo info, Block block) {
-        player.closeInventory();
-        player.sendMessage(ColorService.component("&e输入合成数量 &7(输入cancel取消)"));
-        ChatUtils.awaitInput(player, msg -> {
-            Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
-                if (!player.isOnline() || !info.isCurrentNetwork() || !info.isPowered()
-                        || SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation()) != info
-                        || !info.getRecipes().contains(recipe)) return;
-                player.sendMessage(ColorService.component("&a&l计算中..."));
-                try {
-                    int amount = Integer.parseInt(msg);
-                    if (amount > NetworkInfo.getMaxCraftingAmount()) {
-                        player.sendMessage(
-                                ColorService.component("&c&l一次最多只能合成" + NetworkInfo.getMaxCraftingAmount() + "个物品"));
-                        reopenTerminal(player, block);
-                        return;
-                    }
-                    if (amount <= 0) {
-                        player.sendMessage(ColorService.component("&c&l请输入大于0的数字"));
-                        reopenTerminal(player, block);
-                        return;
-                    }
-                    AutoCraftingTask.createAsync(
-                            info,
-                            recipe,
-                            amount,
-                            task -> {
-                                if (!player.isOnline()) {
-                                    task.dispose();
-                                    return;
-                                }
-                                showCraftPreview(player, info, block, task);
-                            },
-                            error -> handleCraftError(player, block, error));
-                } catch (NumberFormatException e) {
-                    player.sendMessage(ColorService.component("&c&l无效的数字"));
-                    reopenTerminal(player, block);
-                }
-            });
-        });
-    }
-
-    private void showCraftPreview(Player player, NetworkInfo info, Block block, AutoCraftingTask task) {
-        task.refreshGUI(45, false);
-        AEMenu menu = task.getMenu();
-        int[] borders = new int[] {45, 46, 48, 49, 50, 52, 53};
-        for (int slot : borders) {
-            menu.replaceExistingItem(slot, ChestMenuUtils.getBackground());
-            menu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
-        }
-        menu.replaceExistingItem(47, MenuItems.ACCEPT);
-        menu.addMenuClickHandler(47, (p, s, itemStack, action) -> {
-            if (info.getAutoCraftingSessions().size() >= NetworkInfo.getMaxCraftingSessions()) {
-                player.sendMessage(ColorService.component(
-                        "&c&l这个网络已经有" + NetworkInfo.getMaxCraftingSessions() + "个合成任务了"));
-                task.dispose();
-                return false;
-            }
-            task.setOwnerPlayer(player.getUniqueId());
-            if (task.start()) {
-                player.sendMessage(ColorService.component("&a&l成功规划了合成任务"));
-                task.refreshGUI(54);
-            } else {
-                player.sendMessage(ColorService.component("&c&l网络状态已变化，合成任务未启动"));
-                task.dispose();
-            }
-            return false;
-        });
-        menu.replaceExistingItem(51, MenuItems.CANCEL);
-        menu.addMenuClickHandler(51, (p, s, itemStack, action) -> {
-            player.closeInventory();
-            task.dispose();
-            reopenTerminal(player, block);
-            return false;
-        });
-        menu.open(player);
     }
 }

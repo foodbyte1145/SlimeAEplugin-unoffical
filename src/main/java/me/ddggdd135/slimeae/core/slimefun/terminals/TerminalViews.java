@@ -82,7 +82,7 @@ final class TerminalViews {
                 && QUEUE.size() < MAX_PENDING) {
             view.requested = key;
             Set<String> guideMatches = key.filter().isEmpty() ? null : terminal.resolveGuideMatches(viewer, key.filter());
-            view.capture = new TerminalSnapshot(terminal, network, key, viewer, storage, guideMatches);
+            view.capture = new TerminalSnapshot(terminal.queryMode(), network, key, storage, guideMatches);
             QUEUE.addLast(view);
             if (pump == null) {
                 pump = Bukkit.getScheduler().runTaskTimer(SlimeAEPlugin.getInstance(), TerminalViews::tick, 1L, 1L);

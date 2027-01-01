@@ -11,7 +11,6 @@ import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
 import me.ddggdd135.slimeae.core.slimefun.terminals.TerminalQuery.*;
 import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.utils.ItemUtils;
-import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
 /** 仅在主线程分帧提取物品元数据。后台收到独立的 TerminalQuery，不持有本对象。 */
@@ -40,16 +39,15 @@ final class TerminalSnapshot {
     final List<Template> templates = new ArrayList<>();
 
     TerminalSnapshot(
-            METerminal terminal,
+            Mode mode,
             NetworkInfo info,
             METerminal.PageKey key,
-            Player viewer,
             ItemHashMap<Long> storage,
             @Nullable Set<String> guideMatches) {
         this.storage = storage;
         this.searchIndex = TerminalSearchIndex.instance();
         this.guideMatches = guideMatches;
-        mode = terminal.queryMode();
+        this.mode = mode;
         sort = storage instanceof CreativeItemMap && mode != Mode.PLANNING ? 2 : key.sort();
         filter = key.filter();
         recipes = mode == Mode.STORAGE ? Collections.emptyIterator() : info.getRecipes().iterator();
@@ -107,19 +105,17 @@ final class TerminalSnapshot {
     }
 
     private void addRecipe(CraftingRecipe recipe, Kind kind) {
-        ItemStack[] outputs = recipe.getOutput();
         String device = kind == Kind.MISSING ? recipe.getCraftType().getRequiredDeviceName() : null;
-        for (ItemStack output : outputs) {
-            if (output == null || output.getType().isAir()) continue;
-            ItemKey key = new ItemKey(output);
+        // 同一物品可能占用多个输出槽。沿用规划索引的聚合键，分别展示可按净产量下单的每种产物。
+        for (ItemKey key : recipe.getOutputAmounts().sourceKeySet()) {
+            if (recipe.netOutput(key) <= 0) continue;
+            ItemStack output = key.getItemStack();
             if (!filter.isEmpty()) {
                 TerminalSearchIndex.SearchText text = searchIndex.ensureIndexed(key, output);
                 if (!TerminalSearchIndex.isCandidate(text, filter, guideMatches)) continue;
             }
-            boolean planning = mode == Mode.PLANNING;
-            add(key, planning ? output : key.getItemStack(), recipe, identity(key), kind,
-                    planning ? storage.getOrDefault(key, 0L) : 0L, device);
-            if (planning) break;
+            add(key, output, recipe, identity(key), kind,
+                    mode == Mode.PLANNING ? storage.getOrDefault(key, 0L) : 0L, device);
         }
     }
 

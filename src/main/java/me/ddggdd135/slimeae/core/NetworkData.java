@@ -10,7 +10,6 @@ import java.util.concurrent.TimeUnit;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
-import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.autocraft.CraftType;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
 import me.ddggdd135.slimeae.api.enums.NetworkNodeType;
@@ -614,48 +613,24 @@ public class NetworkData {
             switch (state.phase) {
                 case SCAN -> {
                     if (state.scanIndex < state.children.size()) {
-                        Location location = state.children.get(state.scanIndex++);
-                        IMEObject obj = AllNetworkBlocks.get(location);
-                        if (obj instanceof IMECraftDevice) {
-                            SlimefunBlockData bd = StorageCacheUtils.getBlock(location);
-                            if (bd != null && !bd.isPendingRemove()) {
-                                SlimefunItem si = SlimefunItem.getById(bd.getSfId());
-                                if (si instanceof IMEVirtualCraftDevice vcd) {
-                                    state.networkWideSupportedTypes.addAll(vcd.getSupportedCraftTypes());
-                                }
-                            }
-                        }
-                        if (AllCraftHolders.containsKey(location)) state.holders.add(location);
-                        break;
-                    }
-                    state.phase = NetworkInfo.RecipeRefreshState.Phase.HOLDERS;
-                }
-                case HOLDERS -> {
-                    if (state.holderIndex < state.holders.size()) {
-                        if (!processHolderStep(state, deadline)) return false;
-                        state.holderIndex++;
-                        state.slotIndex = 0;
-                        state.currentHolderRecipes = null;
-                        state.currentDevices = null;
-                        break;
-                    }
-                    state.phase = NetworkInfo.RecipeRefreshState.Phase.SPEEDS;
-                }
-                case SPEEDS -> {
-                    if (state.speedIndex < state.children.size()) {
-                        Location location = state.children.get(state.speedIndex++);
+                        Location location = state.children.get(state.scanIndex);
                         IMEObject obj = AllNetworkBlocks.get(location);
                         if (obj instanceof IMECraftDevice) {
                             SlimefunBlockData bd = StorageCacheUtils.getBlock(location);
                             if (bd != null && !bd.isPendingRemove()) {
                                 SlimefunItem si = SlimefunItem.getById(bd.getSfId());
                                 if (si instanceof IMEVirtualCraftDevice device) {
+                                    if (!bd.isDataLoaded()) {
+                                        StorageCacheUtils.requestLoad(bd);
+                                        return false;
+                                    }
                                     int speed = device.getSpeed(location.getBlock());
                                     long perCraft = me.ddggdd135.slimeae.api.power.PowerConfig.getConsumption(si.getId());
                                     int craftsPerTick = me.ddggdd135.slimeae.api.power.PowerConfig.craftsPerTick(speed);
                                     long tickBudget = me.ddggdd135.slimeae.api.power.PowerConfig.assemblerCraftCost(
                                             speed, perCraft);
                                     for (CraftType type : device.getSupportedCraftTypes()) {
+                                        if (speed <= 0) continue;
                                         state.newSpeeds.merge(
                                                 type,
                                                 speed,
@@ -678,22 +653,44 @@ public class NetworkData {
                         }
                         if (obj instanceof ParallelDriver driver) {
                             SlimefunBlockData bd = StorageCacheUtils.getBlock(location);
-                            if (bd != null && SlimefunItem.getById(bd.getSfId()) instanceof ParallelDriver) {
+                            if (bd != null && !bd.isPendingRemove() && SlimefunItem.getById(bd.getSfId()) == driver) {
+                                if (!bd.isDataLoaded()) {
+                                    StorageCacheUtils.requestLoad(bd);
+                                    return false;
+                                }
+                                BlockMenu menu = StorageCacheUtils.getMenu(location);
+                                if (menu == null || menu.locked()) return false;
                                 Block block = location.getBlock();
                                 if (driver.hasInfiniteParallelProcessor(block)) {
                                     state.infiniteParallelProcessor = true;
                                 }
-                                state.totalParallelProcessors += driver.getProcessorCount(block);
+                                state.totalParallelProcessors = (int) Math.min(Integer.MAX_VALUE,
+                                        (long) state.totalParallelProcessors + driver.getProcessorCount(block));
                             }
                         }
+                        if (AllCraftHolders.containsKey(location)) state.holders.add(location);
+                        state.scanIndex++;
                         break;
                     }
                     if (state.genesisComputationUnit) {
                         state.newSpeeds.replaceAll((type, speed) -> GenesisComputationUnit.UNLIMITED_SPEED);
                     }
+                    state.phase = NetworkInfo.RecipeRefreshState.Phase.HOLDERS;
+                }
+                case HOLDERS -> {
+                    if (!state.holders.isEmpty()) {
+                        if (!processHolderStep(state, deadline)) return false;
+                        state.holders.remove();
+                        state.slotIndex = 0;
+                        state.currentHolderRecipes.clear();
+                        state.realDevices.clear();
+                        state.indexing = null;
+                        break;
+                    }
                     state.phase = NetworkInfo.RecipeRefreshState.Phase.FINALIZE;
                 }
                 case FINALIZE -> {
+                    if (state != info.getRecipeRefreshState() || info.isDisposed()) return false;
                     if (deadline != Long.MAX_VALUE
                             && System.nanoTime() >= deadline - PUBLISH_RESERVE_NANOS) return false;
                     publishRecipeSnapshot(info, state);
@@ -707,29 +704,21 @@ public class NetworkData {
 
     /** 推进单个 holder；返回 false 表示预算耗尽、该 holder 尚未处理完。 */
     private boolean processHolderStep(@Nonnull NetworkInfo.RecipeRefreshState state, long deadline) {
-        Location location = state.holders.get(state.holderIndex);
+        Location location = state.holders.element();
+        if (state.indexing != null) return indexHolder(state, location, deadline);
         IMECraftHolder holder = AllCraftHolders.get(location);
         if (holder == null) return true;
 
         Block block = location.getBlock();
-        if (state.currentDevices == null) {
-            state.currentDevices = holder.getCraftingDevices(block);
-            state.newCraftingHolders.add(location);
-            state.devicesCache.put(location, state.currentDevices);
-        }
-        Block[] devices = state.currentDevices;
-
-        if (state.currentHolderRecipes == null) state.currentHolderRecipes = new HashSet<>();
         Set<CraftingRecipe> parsed = state.currentHolderRecipes;
 
         int[] slots = null;
         if (holder instanceof MEPatternInterface mpi) slots = mpi.getPatternSlots();
         else if (holder instanceof MEInterface mi) slots = mi.getPatternSlots();
 
-        CraftingRecipe[] holderRecipes;
         if (slots == null) {
             // 其余 holder 不含可逐槽解析的样板，一次取完即可
-            holderRecipes = holder.getSupportedRecipes(block);
+            Collections.addAll(parsed, holder.getSupportedRecipes(block));
         } else {
             BlockMenu menu = StorageCacheUtils.getMenu(location);
             if (menu == null || menu.locked()) {
@@ -738,7 +727,7 @@ public class NetworkData {
                     // getMenu 已请求后台加载。本帧直接让出，不能空转或将临时空菜单发布给合成终端。
                     return false;
                 }
-                holderRecipes = new CraftingRecipe[0];
+                return true;
             } else {
                 // 逐槽解析：单个样板接口最多 54 槽，每次只解析到预算耗尽为止
                 while (state.slotIndex < slots.length) {
@@ -749,61 +738,44 @@ public class NetworkData {
                                 CraftingRecipe recipe = Pattern.getRecipe(patternItem);
                                 if (recipe != null) parsed.add(recipe);
                             }
-                        } catch (NullPointerException | IllegalStateException ignored) {
-                            // 与原 getRecipes() 的容错保持一致
+                        } catch (NullPointerException | IllegalStateException e) {
+                            SlimeAEPlugin.getInstance().getLogger().log(java.util.logging.Level.FINE,
+                                    "跳过无法解析的样板 " + location + " 槽位 " + slots[state.slotIndex - 1], e);
                         }
                     }
                     if (System.nanoTime() >= deadline) return false;
                 }
-                holderRecipes = parsed.toArray(CraftingRecipe[]::new);
             }
         }
 
-        state.allHolderRecipes.addAll(Arrays.asList(holderRecipes));
-        Set<CraftingRecipe> supported = new HashSet<>();
+        // 虚拟设备使用刚刚汇总的全网速度，只有真实设备才需要按接口检查相邻关系。
+        Block[] devices = holder.getCraftingDevices(block);
+        state.newCraftingHolders.add(location);
+        state.devicesCache.put(location, devices);
         for (Block device : devices) {
             SlimefunBlockData blockData = StorageCacheUtils.getBlock(device.getLocation());
             if (blockData == null || blockData.isPendingRemove()) continue;
             SlimefunItem sfItem = SlimefunItem.getById(blockData.getSfId());
-            if (sfItem instanceof IMECraftDevice craftDevice) {
-                for (CraftingRecipe recipe : holderRecipes) {
-                    if (!supported.contains(recipe) && craftDevice.isSupport(device, recipe)) {
-                        supported.add(recipe);
-                    }
-                }
-            }
+            if (sfItem instanceof IMERealCraftDevice real) state.realDevices.put(device, real);
         }
-        for (CraftingRecipe recipe : holderRecipes) {
-            if (!supported.contains(recipe) && state.networkWideSupportedTypes.contains(recipe.getCraftType())) {
-                supported.add(recipe);
-            }
+        state.newRecipeMap.put(location, new LinkedHashSet<>());
+        state.indexing = parsed.iterator();
+        return indexHolder(state, location, deadline);
+    }
+
+    private boolean indexHolder(NetworkInfo.RecipeRefreshState state, Location location, long deadline) {
+        while (state.indexing.hasNext()) {
+            if (System.nanoTime() >= deadline) return false;
+            state.index(location, state.indexing.next());
         }
-        state.newRecipeMap.put(location, supported);
         return true;
     }
 
     private void publishRecipeSnapshot(@Nonnull NetworkInfo info, @Nonnull NetworkInfo.RecipeRefreshState state) {
-        Map<ItemKey, CraftingRecipe> newOutputIndex = new HashMap<>();
-        Map<CraftingRecipe, List<Location>> newRecipeToHolders = new HashMap<>();
-        for (Map.Entry<Location, Set<CraftingRecipe>> entry : state.newRecipeMap.entrySet()) {
-            Location loc = entry.getKey();
-            for (CraftingRecipe r : entry.getValue()) {
-                for (ItemStack output : r.getOutput()) {
-                    newOutputIndex.putIfAbsent(new ItemKey(output), r);
-                }
-                newRecipeToHolders.computeIfAbsent(r, k -> new ArrayList<>()).add(loc);
-            }
-        }
-
-        Set<CraftingRecipe> newCachedRecipes = new HashSet<>();
-        for (Set<CraftingRecipe> recipes : state.newRecipeMap.values()) {
-            newCachedRecipes.addAll(recipes);
-        }
-
         // 全部中间结果计算完成后才一次性 volatile 发布，读方只会看到完整旧/新快照
-        info.setRecipeCache(Collections.unmodifiableSet(newCachedRecipes));
-        info.setOutputIndex(newOutputIndex);
-        info.setRecipeToHolders(newRecipeToHolders);
+        info.setRecipeCache(Collections.unmodifiableSet(state.recipeHolders.keySet()));
+        info.setOutputIndex(Map.of());
+        info.setRecipeToHolders(state.recipeHolders);
         info.setCachedCraftingDevices(state.devicesCache);
         info.replaceCraftingHolders(state.newCraftingHolders);
         info.replaceRecipeMap(state.newRecipeMap);
@@ -822,21 +794,15 @@ public class NetworkData {
         info.setInfiniteParallelProcessor(state.infiniteParallelProcessor);
         info.setGenesisComputationUnit(state.genesisComputationUnit);
 
-        Set<CraftingRecipe> recipesWithoutDevice = new HashSet<>(state.allHolderRecipes);
-        recipesWithoutDevice.removeAll(newCachedRecipes);
-        // 流程配方（COOKING）依赖流程分配器而非装配室；缺少分配器时不再提示，也不在合成终端显示。
-        // 从快照源头排除，两个消费终端（AllInOne / CraftPlanning）自然都不会生成对应按钮与 lore。
-        recipesWithoutDevice.removeIf(recipe -> recipe.getCraftType() == CraftType.COOKING);
-        info.replaceRecipesWithoutDevice(recipesWithoutDevice);
+        info.replaceRecipesWithoutDevice(state.withoutDevice);
         // 与配方/索引/速度同一次 volatile 发布，供异步规划只读取同一代快照。
-        info.publishPlanningSnapshot();
+        info.publishPlanningSnapshot(state.candidates, state.unavailableOutputs, state.realDeviceCounts);
     }
 
     /** 同步兼容入口：一次性跑完分帧状态机。热路径已改为 tickRecipeRefresh 分帧调用。 */
     public boolean updateAutoCraft(@Nonnull NetworkInfo info) {
         if (info.isDisposed()) return false;
         info.setRecipeRefreshState(null);
-        tickRecipeRefresh(info, -1L);
-        return true;
+        return tickRecipeRefresh(info, -1L);
     }
 }

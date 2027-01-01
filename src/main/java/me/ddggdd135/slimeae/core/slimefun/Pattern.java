@@ -241,14 +241,8 @@ public class Pattern extends SlimefunItem {
 
         UUID uuid = UUID.randomUUID();
 
-        ItemStack[] compactInput = compactItemStacks(recipe.getInput());
-        ItemStack[] compactOutput = compactItemStacks(recipe.getOutput());
-
-        // 紧凑格式：复用 CraftTaskSerializer 的引用式序列化（纯原版/粘液科物品只存 ID+数量，
-        // 仅复杂 NBT 物品完整序列化），取代逐槽完整 ItemStack NBT，降低样板体积与数据库写入量。
-        // 沿用 compact 后的数组，与旧格式的输入语义保持一致。
-        CraftingRecipe compactRecipe = new CraftingRecipe(recipe.getCraftType(), compactInput, compactOutput);
-        String compactData = new String(CraftTaskSerializer.serializeRecipe(compactRecipe), StandardCharsets.UTF_8);
+        // 由序列化器判断能否只存 ID 和数量。同 ID 带不同 NBT 的实例必须和缓存中的配方一致。
+        String compactData = new String(CraftTaskSerializer.serializeRecipe(recipe), StandardCharsets.UTF_8);
 
         NBT.modify(itemStack, x -> {
             if (x.hasTag(DEPRECATED_KEY)) x.removeKey(DEPRECATED_KEY);
@@ -263,26 +257,4 @@ public class Pattern extends SlimefunItem {
         cache.put(uuid, recipe);
     }
 
-    @Nonnull
-    private static ItemStack[] compactItemStacks(@Nonnull ItemStack[] items) {
-        ItemStack[] result = new ItemStack[items.length];
-        for (int i = 0; i < items.length; i++) {
-            result[i] = compactItemStack(items[i]);
-        }
-        return result;
-    }
-
-    @Nullable private static ItemStack compactItemStack(@Nullable ItemStack item) {
-        if (item == null || item.getType().isAir()) return item;
-        String sfId = me.ddggdd135.slimeae.utils.ItemUtils.getSlimefunId(item);
-        if (sfId != null) {
-            SlimefunItem sfItem = SlimefunItem.getById(sfId);
-            if (sfItem != null) {
-                ItemStack canonical = sfItem.getItem().clone();
-                canonical.setAmount(item.getAmount());
-                return canonical;
-            }
-        }
-        return item;
-    }
 }

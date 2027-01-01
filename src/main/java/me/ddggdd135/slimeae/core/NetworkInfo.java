@@ -2,14 +2,13 @@ package me.ddggdd135.slimeae.core;
 
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import java.util.*;
-import java.util.Collections;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
-import me.ddggdd135.slimeae.api.items.ItemHashMap;
+import me.ddggdd135.slimeae.api.items.ItemInfo;
 import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.utils.ColorService;
@@ -20,6 +19,7 @@ import me.ddggdd135.slimeae.api.autocraft.CraftType;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
 import me.ddggdd135.slimeae.api.enums.NetworkNodeType;
 import me.ddggdd135.slimeae.api.interfaces.IDisposable;
+import me.ddggdd135.slimeae.api.interfaces.IMERealCraftDevice;
 import me.ddggdd135.slimeae.api.interfaces.IStorage;
 import me.ddggdd135.slimeae.api.items.ItemRequest;
 import me.ddggdd135.slimeae.api.items.ItemStorage;
@@ -57,21 +57,19 @@ public class NetworkInfo implements IDisposable {
     private volatile StorageCollection storageCells = new StorageCollection();
     private volatile IStorage storageNoNetworks = new StorageCollection();
     private final ConcurrentHashSet<AutoCraftingTask> autoCraftingTasks = new ConcurrentHashSet<>();
+    /** 主线程去重范围是本网络实例的目标物品，原址重建的网络互不影响。 */
+    private final Set<ItemKey> pendingRestocks = new HashSet<>();
     /** 合成任务优先级队列的写锁；读方走 volatile 不可变快照，无需加锁。 */
     private final Object autoCraftingTaskLock = new Object();
     /** 合成任务优先级顺序快照：索引 0 优先级最高、最先执行。 */
     private volatile List<AutoCraftingTask> autoCraftingTaskOrder = Collections.emptyList();
-    /** 优先级调位后的重启防抖：每次调节把计时器重置为 10 秒，期间无新操作才真正重启任务。 */
-    private static final long PRIORITY_RESTART_DELAY_TICKS = 200L; // 10s × 20tps
-    private final Object priorityRestartLock = new Object();
-    private org.bukkit.scheduler.BukkitTask priorityRestartTask = null;
     private final AEMenu autoCraftingMenu = new AEMenu("&e自动合成任务");
     private final ItemStorage tempStorage = new ItemStorage();
 
     // === F9: 配方缓存 ===
     private volatile Set<CraftingRecipe> cachedRecipes = null;
 
-    /** 主线程一次发布，异步规划在整个递归期间只读取同一代配方、索引与设备能力。 */
+    /** 主线程一次发布，异步规划只读取同一代配方、索引与设备能力。 */
     public record PlanningSnapshot(
             long revision,
             Set<CraftingRecipe> recipes,
@@ -79,25 +77,113 @@ public class NetworkInfo implements IDisposable {
             Map<CraftType, Integer> speeds,
             Map<CraftingRecipe, List<Location>> recipeToHolders,
             Map<Location, Block[]> devicesCache,
-            int parallelProcessorCount) {
+            int parallelProcessorCount,
+            Map<ItemKey, List<CraftingRecipe>> candidates,
+            Set<ItemKey> unavailableOutputs,
+            Map<CraftingRecipe, Integer> realDeviceCounts,
+            int deviceLimit) {
         public PlanningSnapshot(
                 long revision, Set<CraftingRecipe> recipes, Map<ItemKey, CraftingRecipe> byOutput,
                 Map<CraftType, Integer> speeds) {
             this(revision, recipes, byOutput, speeds, Map.of(), Map.of(), 0);
         }
 
+        public PlanningSnapshot(
+                long revision, Set<CraftingRecipe> recipes, Map<ItemKey, CraftingRecipe> byOutput,
+                Map<CraftType, Integer> speeds, Map<CraftingRecipe, List<Location>> recipeToHolders,
+                Map<Location, Block[]> devicesCache, int parallelProcessorCount) {
+            this(revision, recipes, byOutput, speeds, recipeToHolders, devicesCache, parallelProcessorCount,
+                    indexRecipes(recipes), Set.of());
+        }
+
+        public PlanningSnapshot(
+                long revision, Set<CraftingRecipe> recipes, Map<ItemKey, CraftingRecipe> byOutput,
+                Map<CraftType, Integer> speeds, Map<CraftingRecipe, List<Location>> recipeToHolders,
+                Map<Location, Block[]> devicesCache, int parallelProcessorCount,
+                Map<ItemKey, List<CraftingRecipe>> candidates, Set<ItemKey> unavailableOutputs) {
+            this(revision, recipes, byOutput, speeds, recipeToHolders, devicesCache, parallelProcessorCount,
+                    candidates, unavailableOutputs, Map.of(), Integer.MAX_VALUE);
+        }
+
+        /** 仅用同代快照估算可同时投料的批数，后台不访问方块或设备。 */
+        public int parallelBatches(CraftingRecipe recipe) {
+            int real = realDeviceCounts.getOrDefault(recipe, 0);
+            CraftType type = recipe.getCraftType();
+            int virtual = type == null ? 0 : Math.ceilDiv(speeds.getOrDefault(type, 0), 4);
+            return Math.min(deviceLimit, real > 0 ? real : virtual);
+        }
+
+        static Map<ItemKey, List<CraftingRecipe>> indexRecipes(Set<CraftingRecipe> recipes) {
+            Map<ItemKey, List<CraftingRecipe>> index = new HashMap<>();
+            for (CraftingRecipe recipe : recipes) indexRecipe(index, recipe);
+            return index;
+        }
+
+        static void indexRecipe(Map<ItemKey, List<CraftingRecipe>> index, CraftingRecipe recipe) {
+            for (ItemKey key : recipe.getOutputAmounts().sourceKeySet()) {
+                if (recipe.netOutput(key) > 0) index.computeIfAbsent(key, k -> new ArrayList<>()).add(recipe);
+            }
+        }
+
         public PlanningSnapshot {
             recipes = Set.copyOf(recipes);
-            byOutput = Map.copyOf(byOutput);
+            Map<ItemKey, List<CraftingRecipe>> ordered = new HashMap<>();
+            Map<ItemKey, CraftingRecipe> first = new HashMap<>();
+            for (var entry : candidates.entrySet()) {
+                ItemKey key = entry.getKey();
+                List<CraftingRecipe> choices = entry.getValue();
+                if (choices.isEmpty()) continue;
+                // 保留旧构造器明确指定的首选样板，不能让它覆盖其余候选或引入不可用样板。
+                CraftingRecipe preferred = byOutput.get(key);
+                int position = preferred == null ? -1 : choices.indexOf(preferred);
+                if (position > 0) {
+                    choices = new ArrayList<>(choices);
+                    choices.addFirst(choices.remove(position));
+                }
+                ordered.put(key, List.copyOf(choices));
+                first.put(key, choices.getFirst());
+            }
+            candidates = Collections.unmodifiableMap(ordered);
+            byOutput = Collections.unmodifiableMap(first);
+            Set<ItemKey> unavailable = new HashSet<>(unavailableOutputs);
+            unavailable.removeAll(candidates.keySet());
+            unavailableOutputs = Set.copyOf(unavailable);
             speeds = Map.copyOf(speeds);
-            recipeToHolders = Map.copyOf(recipeToHolders);
-            devicesCache = Map.copyOf(devicesCache);
+            realDeviceCounts = Map.copyOf(realDeviceCounts);
+            Map<CraftingRecipe, List<Location>> holders = new HashMap<>();
+            recipeToHolders.forEach((recipe, locations) -> holders.put(recipe, List.copyOf(locations)));
+            recipeToHolders = Collections.unmodifiableMap(holders);
+            devicesCache = copyDevices(devicesCache);
+        }
+
+        /** 兼容旧调用方的数组接口，不能让调用者通过数组改写已经发布的设备快照。 */
+        @Override
+        public Map<Location, Block[]> devicesCache() {
+            return copyDevices(devicesCache);
+        }
+
+        private static Map<Location, Block[]> copyDevices(Map<Location, Block[]> source) {
+            if (source.isEmpty()) return Map.of();
+            Map<Location, Block[]> result = new HashMap<>();
+            source.forEach((location, blocks) -> result.put(location, blocks.clone()));
+            return Collections.unmodifiableMap(result);
         }
     }
 
     private volatile PlanningSnapshot planning = new PlanningSnapshot(0, Set.of(), Map.of(), Map.of());
 
     public void publishPlanningSnapshot() {
+        Set<ItemKey> unavailable = new HashSet<>();
+        for (CraftingRecipe recipe : recipesWithoutDevice) {
+            for (ItemKey key : recipe.getOutputAmounts().sourceKeySet()) {
+                if (recipe.netOutput(key) > 0) unavailable.add(key);
+            }
+        }
+        publishPlanningSnapshot(PlanningSnapshot.indexRecipes(getRecipes()), unavailable, Map.of());
+    }
+
+    void publishPlanningSnapshot(Map<ItemKey, List<CraftingRecipe>> candidates, Set<ItemKey> unavailable,
+                                 Map<CraftingRecipe, Integer> realDeviceCounts) {
         planning = new PlanningSnapshot(
                 planning.revision() + 1,
                 getRecipes(),
@@ -105,7 +191,11 @@ public class NetworkInfo implements IDisposable {
                 virtualCraftingDeviceSpeeds,
                 recipeToHolders,
                 cachedCraftingDevices,
-                parallelProcessorCount);
+                parallelProcessorCount,
+                candidates,
+                unavailable,
+                realDeviceCounts,
+                genesisComputationUnit ? Integer.MAX_VALUE : maxDevicesPerTick);
     }
 
     public PlanningSnapshot getPlanningSnapshot() {
@@ -121,7 +211,14 @@ public class NetworkInfo implements IDisposable {
         return !disposed && SlimeAEPlugin.getNetworkData().locationToNetwork.get(controller) == this;
     }
 
-    private volatile Map<ItemKey, CraftingRecipe> outputIndex = new ConcurrentHashMap<>();
+    /** 脏标志置位后、下一代快照发布前，也不能再根据旧样板启动订单。 */
+    public boolean isReadyForPlanning() {
+        return isCurrentNetwork() && isPowered() && !needsChildrenUpdate()
+                && !needsStorageUpdate() && !isStorageRefreshPending()
+                && !needsRecipeUpdate() && !isRecipeRefreshPending();
+    }
+
+    private volatile Map<ItemKey, CraftingRecipe> outputIndex = Map.of();
 
     private volatile Map<CraftingRecipe, List<Location>> recipeToHolders = new ConcurrentHashMap<>();
 
@@ -285,25 +382,30 @@ public class NetworkInfo implements IDisposable {
 
     /** updateAutoCraft 的可恢复中间状态；每个 tick 推进一段，全部完成后一次性发布快照。 */
     public static final class RecipeRefreshState {
-        public enum Phase { SCAN, HOLDERS, SPEEDS, FINALIZE }
+        public enum Phase { SCAN, HOLDERS, FINALIZE }
 
         public Phase phase = Phase.SCAN;
         /** 本轮重建开始时的 children 快照，保证分帧期间拓扑视图一致。 */
         public final List<Location> children;
-        public final List<Location> holders = new ArrayList<>();
+        // 同一网络的接口位于同一世界。按坐标分帧出队，避免刷新时依赖散列表顺序或集中排序。
+        public final Queue<Location> holders = new PriorityQueue<>(Comparator.comparingInt(Location::getBlockX)
+                .thenComparingInt(Location::getBlockY).thenComparingInt(Location::getBlockZ));
         public int scanIndex = 0;
-        public int holderIndex = 0;
-        public int speedIndex = 0;
         /** 当前 holder 的样板槽游标：单个接口可能有 54 槽，需继续细分以免单帧超时。 */
         public int slotIndex = 0;
-        public Set<CraftingRecipe> currentHolderRecipes = null;
-        public Block[] currentDevices = null;
-
-        public final Set<CraftType> networkWideSupportedTypes = new HashSet<>();
+        final Set<CraftingRecipe> currentHolderRecipes = new LinkedHashSet<>();
+        final Map<Block, IMERealCraftDevice> realDevices = new LinkedHashMap<>();
+        // 同一分配器可能贴着多台样板接口，借用模具时只算一个实际投料位置。
+        final Map<CraftingRecipe, Set<Block>> toolDevices = new HashMap<>();
+        final Map<CraftingRecipe, Integer> realDeviceCounts = new HashMap<>();
+        Iterator<CraftingRecipe> indexing;
         public final Set<Location> newCraftingHolders = new HashSet<>();
         public final Map<Location, Set<CraftingRecipe>> newRecipeMap = new HashMap<>();
+        final Map<CraftingRecipe, List<Location>> recipeHolders = new LinkedHashMap<>();
+        final Map<ItemKey, List<CraftingRecipe>> candidates = new HashMap<>();
+        final Set<ItemKey> unavailableOutputs = new HashSet<>();
         public final Map<Location, Block[]> devicesCache = new HashMap<>();
-        public final Set<CraftingRecipe> allHolderRecipes = new HashSet<>();
+        final Set<CraftingRecipe> withoutDevice = new HashSet<>();
         public final Map<CraftType, Integer> newSpeeds = new HashMap<>();
         /** 每 tick 可执行合成数与总耗电预算，发布时折算出加权平均的单次合成耗电。 */
         public final Map<CraftType, Long> newCraftsPerTick = new HashMap<>();
@@ -314,6 +416,39 @@ public class NetworkInfo implements IDisposable {
 
         public RecipeRefreshState(Collection<Location> children) {
             this.children = new ArrayList<>(children);
+        }
+
+        /** 按接口坐标、样板槽的顺序追加候选。相同样板只索引一次，保留其全部可用接口。 */
+        void index(Location holder, CraftingRecipe recipe) {
+            boolean supported = newSpeeds.containsKey(recipe.getCraftType());
+            boolean countDevices = !realDevices.isEmpty() && recipe.getCraftType().isProcess()
+                    && recipe.getInputAmounts().sourceKeySet().stream().anyMatch(key -> recipe.netOutput(key) == 0);
+            if (!supported || countDevices) {
+                for (var entry : realDevices.entrySet()) {
+                    if (!entry.getValue().isSupport(entry.getKey(), recipe)) continue;
+                    supported = true;
+                    if (!countDevices) break;
+                    Set<Block> devices = toolDevices.computeIfAbsent(recipe, ignored -> new HashSet<>());
+                    if (devices.add(entry.getKey())) realDeviceCounts.put(recipe, devices.size());
+                }
+            }
+            if (!supported) {
+                if (!recipeHolders.containsKey(recipe)) {
+                    for (ItemKey key : recipe.getOutputAmounts().sourceKeySet()) {
+                        if (recipe.netOutput(key) > 0) unavailableOutputs.add(key);
+                    }
+                    // 流程配方缺分配器时仍不在终端展示，但在子配方规划中明确报告设备不可用。
+                    if (recipe.getCraftType() != CraftType.COOKING) withoutDevice.add(recipe);
+                }
+                return;
+            }
+            newRecipeMap.get(holder).add(recipe);
+            List<Location> locations = recipeHolders.computeIfAbsent(recipe, ignored -> new ArrayList<>());
+            if (locations.isEmpty()) {
+                PlanningSnapshot.indexRecipe(candidates, recipe);
+                withoutDevice.remove(recipe);
+            }
+            locations.add(holder);
         }
     }
 
@@ -500,13 +635,7 @@ public class NetworkInfo implements IDisposable {
         setStorageRefreshState(null);
         driveWait.clear();
 
-        // 取消待执行的优先级重启，避免网络销毁后定时器仍触发任务 start
-        synchronized (priorityRestartLock) {
-            if (priorityRestartTask != null) {
-                priorityRestartTask.cancel();
-                priorityRestartTask = null;
-            }
-        }
+        pendingRestocks.clear();
 
         List<AutoCraftingTask> tasks = new ArrayList<>(autoCraftingTasks);
         for (AutoCraftingTask task : tasks) {
@@ -523,10 +652,8 @@ public class NetworkInfo implements IDisposable {
 
         updateTempStorage();
         // 仍有放不回网络的余量时持久化为待领取记录，供重建或重启后回填。
-        if (!tempStorage.getStorageUnsafe().isEmpty() && SlimeAEPlugin.getCraftTaskPersistence() != null) {
-            SlimeAEPlugin.getCraftTaskPersistence()
-                    .savePendingRefund(controller, new me.ddggdd135.slimeae.api.items.ItemHashMap<>(tempStorage.getStorageUnsafe()));
-            tempStorage.getStorageUnsafe().clear();
+        if (SlimeAEPlugin.getCraftTaskPersistence() != null) {
+            SlimeAEPlugin.getCraftTaskPersistence().saveTemporaryItems(this);
         }
 
         disposed = true;
@@ -767,16 +894,7 @@ public class NetworkInfo implements IDisposable {
     }
 
     @Nullable public CraftingRecipe getRecipeFor(@Nonnull ItemKey key) {
-        CraftingRecipe indexed = outputIndex.get(key);
-        if (indexed != null) return indexed;
-
-        for (CraftingRecipe recipe : getRecipes()) {
-            for (ItemStack itemStack : recipe.getOutput()) {
-                if (itemStack.asOne().equals(key.getItemStack())) return recipe;
-            }
-        }
-
-        return null;
+        return planning.byOutput().get(key);
     }
 
     @Nonnull
@@ -784,8 +902,9 @@ public class NetworkInfo implements IDisposable {
         return recipeToHolders;
     }
 
+    /** 兼容手工发布者，首选样板在下一次 publishPlanningSnapshot 时生效。 */
     public void setOutputIndex(@Nonnull Map<ItemKey, CraftingRecipe> index) {
-        this.outputIndex = index;
+        this.outputIndex = Map.copyOf(index);
     }
 
     public void setRecipeToHolders(@Nonnull Map<CraftingRecipe, List<Location>> map) {
@@ -829,6 +948,14 @@ public class NetworkInfo implements IDisposable {
     @Nonnull
     public ConcurrentHashSet<AutoCraftingTask> getAutoCraftingSessions() {
         return autoCraftingTasks;
+    }
+
+    public boolean beginRestock(ItemKey key) {
+        return pendingRestocks.add(key);
+    }
+
+    public void endRestock(ItemKey key) {
+        pendingRestocks.remove(key);
     }
 
     /**
@@ -884,46 +1011,6 @@ public class NetworkInfo implements IDisposable {
         return autoCraftingTaskOrder;
     }
 
-    /**
-     * 调度一次优先级重启：若已有计时器则取消并重新开始 10 秒倒计时（防抖）。
-     * 倒计时结束且期间无新调节时，才对所有任务执行软重启并按新优先级顺序重新入队，
-     * 避免玩家连续调位导致任务被反复中断。
-     */
-    private void schedulePriorityRestart() {
-        synchronized (priorityRestartLock) {
-            if (priorityRestartTask != null) {
-                priorityRestartTask.cancel();
-                priorityRestartTask = null;
-            }
-            priorityRestartTask = org.bukkit.Bukkit.getScheduler()
-                    .runTaskLater(
-                            SlimeAEPlugin.getInstance(),
-                            () -> {
-                                synchronized (priorityRestartLock) {
-                                    priorityRestartTask = null;
-                                }
-                                if (disposed) return;
-                                applyPriorityRestart();
-                            },
-                            PRIORITY_RESTART_DELAY_TICKS);
-        }
-    }
-
-    /** 按当前优先级顺序，对所有任务先软重启再按新顺序重新入队。 */
-    private void applyPriorityRestart() {
-        List<AutoCraftingTask> ordered = new ArrayList<>(getOrderedAutoCraftingTasks());
-        if (ordered.isEmpty()) return;
-        for (AutoCraftingTask task : ordered) {
-            task.restartForPriority();
-        }
-        // 按新顺序依次 start，addAutoCraftingTask 会把它们追加到队列末尾，
-        // 因此重建后的队列顺序 = 玩家调位后的顺序。
-        for (AutoCraftingTask task : ordered) {
-            task.start();
-        }
-        updateAutoCraftingMenu(true);
-    }
-
     public void openAutoCraftingSessionsMenu(@Nonnull Player player) {
         // 打开前菜单还没有 viewer，必须强制刷新一次，否则玩家会看到旧内容
         updateAutoCraftingMenu(true);
@@ -952,7 +1039,8 @@ public class NetworkInfo implements IDisposable {
 
         int i = 0;
         for (AutoCraftingTask task : tasks) {
-            ItemStack[] itemStacks = task.getRecipe().getOutput();
+            ItemKey target = task.getTarget();
+            ItemStack[] itemStacks = target == null ? task.getRecipe().getOutput() : new ItemStack[] {target.getItemStack()};
             ItemStack itemStack;
             if (itemStacks.length == 1) {
                 itemStack = itemStacks[0].clone();
@@ -972,6 +1060,7 @@ public class NetworkInfo implements IDisposable {
             List<String> lore = itemStack.getLore();
             if (lore == null) lore = new ArrayList<>();
             lore.add("");
+            lore.add(target == null ? "&7合成批次 &f" + task.getCount() : "&7自动补货目标 &f+" + task.getCount() + " 个");
             lore.add("&e点击查看");
             lore.add("&eshift+左键以提高该任务优先级");
             itemStack.setLore(ColorService.asLegacyString(lore));
@@ -983,10 +1072,9 @@ public class NetworkInfo implements IDisposable {
                         player.sendMessage(ColorService.component("&e该任务已处于最高优先级"));
                         return false;
                     }
-                    // 立即交换队列中的位置用于展示；任务的实际重启延迟到 10 秒无操作后统一执行
+                    // NetworkTickerTask 下一轮直接读取新顺序，无需中断设备或重新扣料。
                     if (moveAutoCraftingTaskForward(task)) {
                         updateAutoCraftingMenu(true);
-                        schedulePriorityRestart();
                     }
                     return false;
                 }
@@ -1019,18 +1107,21 @@ public class NetworkInfo implements IDisposable {
 
     /** 每次完成一次取出、推入和余量回填，跨帧不持有已扣除的物品。 */
     public synchronized void pushTempItem(ItemKey key) {
-        ItemHashMap<Long> items = tempStorage
+        long taken = tempStorage
                 .takeItem(new ItemRequest(key, Integer.MAX_VALUE))
-                .getStorageUnsafe();
+                .getStorageUnsafe().getOrDefault(key, 0L);
+        if (taken == 0) return;
+        ItemInfo item = new ItemInfo(key, taken);
         try {
-            storage.pushItem(items);
+            storage.pushItem(item);
         } catch (RuntimeException | Error e) {
             SlimeAEPlugin.getInstance()
                     .getLogger()
                     .log(java.util.logging.Level.SEVERE, "Failed to push temp storage items into network storage", e);
         } finally {
-            ItemUtils.trim(items);
-            tempStorage.addItem(items, true);
+            if (!item.isEmpty()) tempStorage.addItem(key, item.getAmount(), true);
+            // 临时库存已包含在聚合视图中。直接从它取出不会更新缓存，转入元件后不能重复计入。
+            if (item.getAmount() != taken) storage.invalidateStorageCache();
         }
     }
 }

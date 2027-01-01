@@ -94,17 +94,23 @@ public class MECraftingTrigger extends TickingBlock implements IMEObject, Invent
         long setting = readAmount(data);
         ItemKey key = new ItemKey(itemStack);
         long current = networkInfo.getStorage().getStorageUnsafe().getOrDefault(key, 0L);
-        if (current >= setting) return;
+        long amount = orderAmount(setting, current);
+        if (amount <= 0) return;
+        NetworkUtils.requestRestock(networkInfo, key, amount, blockMenu, latest -> {
+            ItemStack selected = blockMenu.getItemInSlot(slot);
+            if (selected == null || !key.matches(selected)) return 0;
+            long available = networkInfo.getStorage().getStorageUnsafe().getOrDefault(key, 0L);
+            return orderAmount(readAmount(latest), available);
+        });
+    }
 
-        long toCraft = setting - current;
-        long amount;
-        if (toCraft <= 64) amount = toCraft;
-        else {
-            amount = (long) (5 * toCraft / (Math.log(toCraft) / Math.log(1.15)) + 53.2);
-        }
-        if (amount > toCraft) amount = toCraft;
-
-        NetworkUtils.doCraft(networkInfo, key, amount);
+    /** 保持大额补货分批请求的节奏。浮点数只决定本轮请求量，实际样板批次由规划器精确计算。 */
+    static long orderAmount(long setting, long current) {
+        if (setting <= 0 || current >= setting) return 0;
+        long shortage = setting - Math.max(0L, current);
+        if (shortage <= 64) return shortage;
+        // 先提升为 double，避免 5 * shortage 在 long 范围内溢出。
+        return Math.min(shortage, (long) (5.0 * shortage / (Math.log(shortage) / Math.log(1.15)) + 53.2));
     }
 
     @Override

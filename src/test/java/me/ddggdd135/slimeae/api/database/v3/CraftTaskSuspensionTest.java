@@ -1,7 +1,9 @@
 package me.ddggdd135.slimeae.api.database.v3;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
+import com.google.gson.JsonParser;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -9,15 +11,43 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Logger;
+import me.ddggdd135.slimeae.SlimeAEPlugin;
+import me.ddggdd135.slimeae.api.autocraft.*;
 import me.ddggdd135.slimeae.api.database.v3.CraftTaskPersistence.ControllerKey;
 import me.ddggdd135.slimeae.api.database.v3.CraftTaskPersistence.Suspension;
 import me.ddggdd135.slimeae.api.database.v3.CraftTaskPersistence.TaskSnapshot;
+import me.ddggdd135.slimeae.api.items.ItemInfo;
+import me.ddggdd135.slimeae.api.items.ItemKey;
+import me.ddggdd135.slimeae.api.items.ItemStorage;
+import me.ddggdd135.slimeae.api.items.StorageCollection;
+import me.ddggdd135.slimeae.core.NetworkData;
+import me.ddggdd135.slimeae.core.NetworkInfo;
+import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
+import me.ddggdd135.slimeae.utils.ItemUtils;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.World;
+import org.bukkit.inventory.ItemFactory;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.plugin.PluginManager;
+import org.bukkit.scheduler.BukkitScheduler;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedConstruction;
+import org.mockito.MockedStatic;
 
 class CraftTaskSuspensionTest {
     private static final ControllerKey KEY = new ControllerKey("world", 4, 5, 6);
@@ -69,6 +99,287 @@ class CraftTaskSuspensionTest {
         return p;
     }
 
+    /** 在真实 SQLite 上走序列化、后台读写、主线程恢复和任务登记，仅替代服务端 API。 */
+    @Nested
+    class Restore {
+        final MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class);
+        final MockedStatic<SlimeAEPlugin> plugin = mockStatic(SlimeAEPlugin.class);
+        final MockedStatic<ItemUtils> items = mockStatic(ItemUtils.class, CALLS_REAL_METHODS);
+        final MockedConstruction<AEMenu> menus = mockConstruction(AEMenu.class);
+        final ItemStorage cell = new ItemStorage();
+        NetworkInfo info;
+        CraftingRecipe recipe;
+        ItemKey stone;
+        ItemKey product;
+        Db db;
+        CraftTaskPersistence persistence;
+
+        @BeforeEach
+        void setup() throws Exception {
+            var factory = mock(ItemFactory.class);
+            when(factory.equals(null, null)).thenReturn(true);
+            bukkit.when(Bukkit::getItemFactory).thenReturn(factory);
+            bukkit.when(Bukkit::getPluginManager).thenReturn(mock(PluginManager.class));
+            items.when(() -> ItemUtils.getSlimefunId(any())).thenReturn(null);
+            var networks = new NetworkData();
+            plugin.when(SlimeAEPlugin::getNetworkData).thenReturn(networks);
+            var instance = mock(SlimeAEPlugin.class);
+            when(instance.getLogger()).thenReturn(mock(Logger.class));
+            plugin.when(SlimeAEPlugin::getInstance).thenReturn(instance);
+            var world = mock(World.class);
+            when(world.getName()).thenReturn(KEY.world());
+            when(world.isChunkLoaded(0, 0)).thenReturn(true);
+            info = new NetworkInfo(new Location(world, KEY.x(), KEY.y(), KEY.z()));
+            networks.locationToNetwork.put(info.getController(), info);
+            info.setStorage(new StorageCollection(cell));
+            stone = new ItemKey(new ItemStack(Material.STONE));
+            product = new ItemKey(new ItemStack(Material.BRICK));
+            recipe = new CraftingRecipe(CraftType.CRAFTING_TABLE,
+                    new ItemStack[] {stone.getItemStack(), null, stone.getItemStack(), null}, product.getItemStack());
+            db = new Db();
+            persistence = start(db);
+        }
+
+        @AfterEach
+        void teardown() throws Exception {
+            if (persistence != null) persistence.shutdown();
+            if (db != null) db.close();
+            menus.close();
+            items.close();
+            plugin.close();
+            bukkit.close();
+        }
+
+        void restoreAll() throws Exception {
+            persistence.requestRestore(info);
+            long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (persistence.hasPendingRestores() && System.nanoTime() < limit) {
+                persistence.advanceRestores(limit);
+                if (persistence.hasPendingRestores()) Thread.sleep(1);
+            }
+            assertFalse(persistence.hasPendingRestores());
+        }
+
+        @Test
+        void restartPreservesSlotsAndDistinctStepsOfSameRecipeAndRewindsOnlyInFlightBatches() throws Exception {
+            var done = new CraftStep(recipe, 0);
+            var running = new CraftStep(recipe, 1);
+            running.setVirtualRunning(2);
+            running.setVirtualProcess(5);
+            var next = new CraftStep(recipe, 2);
+            var held = new ItemStorage();
+            held.addItem(stone, 6);
+            held.addItem(product, 1);
+            var task = AutoCraftingTask.restore(UUID.randomUUID(), info, recipe, 6, List.of(done, running, next),
+                    Map.of(done, Set.of(), running, Set.of(done), next, Set.of(running)), Set.of(done),
+                    held, 0, 0, false, 1, null, 2, product);
+            assertTrue(persistence.saveSuspended(task));
+            persistence.shutdown();
+            persistence = start(db);
+            restoreAll();
+
+            var restored = info.getOrderedAutoCraftingTasks().getFirst();
+            assertEquals(task.getTaskId(), restored.getTaskId());
+            assertEquals(product, restored.getTarget());
+            assertEquals(recipe, restored.getRecipe());
+            assertEquals(recipe.hashCode(), restored.getRecipe().hashCode());
+            assertTrue(cell.getStorageUnsafe().isEmpty());
+            var steps = restored.getCraftingSteps();
+            assertEquals(3, steps.size());
+            assertEquals(Set.of(steps.getFirst()), restored.getCompletedSteps());
+            assertEquals(Map.of(steps.get(0), Set.of(), steps.get(1), Set.of(steps.get(0)),
+                    steps.get(2), Set.of(steps.get(1))), restored.getStepDependencies());
+            assertEquals(3, steps.get(1).getAmount());
+            assertEquals(0, steps.get(1).getVirtualRunning());
+            assertEquals(0, steps.get(1).getVirtualProcess());
+            assertEquals(10L, restored.getStorage().getStorageUnsafe().getKey(stone));
+            assertEquals(1L, restored.getStorage().getStorageUnsafe().getKey(product));
+            assertTrue(persistence.readSuspended(KEY).get(5, TimeUnit.SECONDS).isEmpty());
+        }
+
+        @Test
+        void suspensionStillHandsOffStockAndInFlightStepsIfDevicePollingFails() throws Exception {
+            plugin.when(SlimeAEPlugin::getCraftTaskPersistence).thenReturn(persistence);
+            var factory = mock(World.class);
+            when(factory.getName()).thenReturn("factory");
+            when(factory.isChunkLoaded(0, 0)).thenThrow(new IllegalStateException("world unloading"));
+            var location = new Location(factory, 12, 5, 9);
+            var process = new CraftingRecipe(CraftType.COOKING, recipe.getInput(), recipe.getOutput());
+            var running = new CraftStep(process, 0);
+            running.addRunningDevice(location);
+            var virtual = new CraftStep(recipe, 1);
+            virtual.setVirtualRunning(2);
+            var held = new ItemStorage();
+            held.addItem(stone, 2);
+            var task = AutoCraftingTask.restore(UUID.randomUUID(), info, recipe, 3,
+                    List.of(running, virtual), Map.of(), Set.of(), held, 0, 0, false, 1, null, 2);
+            assertTrue(task.start());
+            assertTrue(task.suspend());
+            assertTrue(info.getAutoCraftingSessions().isEmpty());
+            persistence.shutdown();
+
+            bukkit.when(() -> Bukkit.getWorld("factory")).thenReturn(factory);
+            persistence = start(db);
+            restoreAll();
+            var restored = info.getOrderedAutoCraftingTasks().getFirst();
+            assertEquals(task.getTaskId(), restored.getTaskId());
+            assertEquals(Set.of(location), restored.getCraftingSteps().getFirst().getRunningDevices());
+            assertEquals(3, restored.getCraftingSteps().getLast().getAmount());
+            assertEquals(6L, restored.getStorage().getStorageUnsafe().getKey(stone));
+            assertTrue(cell.getStorageUnsafe().isEmpty());
+            assertTrue(persistence.readSuspended(KEY).get(5, TimeUnit.SECONDS).isEmpty());
+        }
+
+        @Test
+        void defersUnloadedDeviceWorldWithoutBlockingOtherRefundsOrRepeatingThem() throws Exception {
+            var other = mock(World.class);
+            when(other.getName()).thenReturn("factory");
+            var location = new Location(other, 12, 5, 9);
+            var process = new CraftingRecipe(CraftType.COOKING, recipe.getInput(), recipe.getOutput());
+            var step = new CraftStep(process, 0);
+            step.addRunningDevice(location);
+            var held = new ItemStorage();
+            held.addItem(stone, 3);
+            var task = AutoCraftingTask.restore(UUID.randomUUID(), info, process, 1, List.of(step), Map.of(),
+                    Set.of(), held, 0, 0, false, 1, null, 2);
+            assertTrue(persistence.saveSuspended(task));
+            persistence.savePendingRefund(info.getController(), new ItemStorage(product.getItemStack()).getStorageUnsafe());
+            restoreAll();
+            assertFalse(info.isRestoreAttempted());
+            assertTrue(info.getAutoCraftingSessions().isEmpty());
+            assertEquals(1, persistence.readSuspended(KEY).get(5, TimeUnit.SECONDS).size());
+            assertNull(cell.getStorageUnsafe().getKey(stone));
+            assertEquals(1L, cell.getStorageUnsafe().getKey(product));
+
+            bukkit.when(() -> Bukkit.getWorld("factory")).thenReturn(other);
+            restoreAll();
+            assertTrue(info.isRestoreAttempted());
+            var restored = info.getOrderedAutoCraftingTasks().getFirst();
+            assertNull(restored.getTarget());
+            assertTrue(restored.getStepDependencies().isEmpty());
+            assertEquals(Set.of(location), restored.getCraftingSteps().getFirst().getRunningDevices());
+            assertEquals(3L, restored.getStorage().getStorageUnsafe().getKey(stone));
+            assertEquals(1L, cell.getStorageUnsafe().getKey(product));
+            assertTrue(persistence.readSuspended(KEY).get(5, TimeUnit.SECONDS).isEmpty());
+        }
+
+        @Test
+        void failedRefundDeleteCannotPayAgainDuringRetryOrAfterRestart() throws Exception {
+            persistence.savePendingRefund(info.getController(), new ItemStorage(product.getItemStack()).getStorageUnsafe());
+            var row = persistence.readSuspended(KEY).get(5, TimeUnit.SECONDS).getFirst();
+            db.offline = true; // SELECT 仍可读，但退款后 DELETE 失败。
+            restoreAll();
+            assertEquals(1L, cell.getStorageUnsafe().getKey(product));
+            info.setRestoreAttempted(false);
+            restoreAll();
+            assertEquals(1L, cell.getStorageUnsafe().getKey(product));
+            persistence.shutdown();
+            var marker = CraftTaskRecovery.forDatabase(temp, db.anchor).directory()
+                    .resolve(row.taskId + "." + row.version + ".applied");
+            assertTrue(Files.exists(marker));
+
+            db.offline = false;
+            persistence = start(db);
+            info.setRestoreAttempted(false);
+            restoreAll();
+            assertEquals(1L, cell.getStorageUnsafe().getKey(product));
+            assertTrue(persistence.readSuspended(KEY).get(5, TimeUnit.SECONDS).isEmpty());
+            assertFalse(Files.exists(marker));
+        }
+
+        @Test
+        void fullNetworkKeepsExactlyOneRefundWhenBothDeleteAndReplacementWriteFailAtShutdown() throws Exception {
+            persistence.savePendingRefund(info.getController(), new ItemStorage(product.getItemStack()).getStorageUnsafe());
+            assertEquals(1, persistence.readSuspended(KEY).get(5, TimeUnit.SECONDS).size());
+            info.setStorage(new StorageCollection());
+            db.offline = true;
+            restoreAll();
+            assertEquals(1L, info.getTempStorage().getStorageUnsafe().getKey(product));
+            persistence.saveTemporaryItems(info);
+            persistence.saveTemporaryItems(info);
+            assertTrue(info.getTempStorage().getStorageUnsafe().isEmpty());
+            persistence.shutdown();
+
+            db.offline = false;
+            persistence = start(db);
+            info.setStorage(new StorageCollection(cell));
+            info.setRestoreAttempted(false);
+            restoreAll();
+            assertEquals(1L, cell.getStorageUnsafe().getKey(product));
+            assertTrue(info.getTempStorage().getStorageUnsafe().isEmpty());
+            assertTrue(persistence.readSuspended(KEY).get(5, TimeUnit.SECONDS).isEmpty());
+        }
+
+        @Test
+        void rejectedTemporaryRefundLeavesItemsWithNetwork() {
+            info.getTempStorage().addItem(stone, 3, true);
+            persistence.shutdown();
+            assertThrows(RejectedExecutionException.class, () -> persistence.saveTemporaryItems(info));
+            assertEquals(3L, info.getTempStorage().getStorageUnsafe().getKey(stone));
+        }
+
+        @Test
+        void cancelledRestoredTaskDoesNotReplayAfterBothDeletesFail() throws Exception {
+            plugin.when(SlimeAEPlugin::getCraftTaskPersistence).thenReturn(persistence);
+            bukkit.when(Bukkit::getScheduler).thenReturn(mock(BukkitScheduler.class));
+            var held = new ItemStorage();
+            held.addItem(stone, 2);
+            var task = AutoCraftingTask.restore(UUID.randomUUID(), info, recipe, 1,
+                    List.of(new CraftStep(recipe, 1)), Map.of(), Set.of(), held, 0, 0, false, 1, null, 2);
+            assertTrue(persistence.saveSuspended(task));
+            assertEquals(1, persistence.readSuspended(KEY).get(5, TimeUnit.SECONDS).size());
+
+            db.offline = true;
+            restoreAll();
+            info.getOrderedAutoCraftingTasks().getFirst().dispose();
+            assertEquals(2L, cell.getStorageUnsafe().getKey(stone));
+            persistence.shutdown();
+
+            db.offline = false;
+            persistence = start(db);
+            info.setRestoreAttempted(false);
+            restoreAll();
+            assertTrue(info.getAutoCraftingSessions().isEmpty());
+            assertEquals(2L, cell.getStorageUnsafe().getKey(stone));
+            assertTrue(persistence.readSuspended(KEY).get(5, TimeUnit.SECONDS).isEmpty());
+        }
+
+        @Test
+        void missingLegacyRecipeRefundsVirtualInputsAndOnlyUnacceptedRemainderAfterStorageThrows() throws Exception {
+            info.setStorage(new StorageCollection() {
+                @Override public void pushItem(ItemInfo item) {
+                    cell.addItem(item.getItemKey(), 2);
+                    item.setAmount(item.getAmount() - 2);
+                    throw new IllegalStateException("Injected partial write");
+                }
+            });
+            var step = new CraftStep(recipe, 4);
+            step.setVirtualRunning(2);
+            var held = new ItemStorage();
+            held.addItem(stone, 5);
+            byte[] unknown = "{\"craftType\":\"OLD_TYPE\"}".getBytes(StandardCharsets.UTF_8);
+            var snap = new TaskSnapshot(UUID.randomUUID(), KEY, unknown, 6,
+                    CraftTaskSerializer.serializeSteps(List.of(step)), "{}".getBytes(StandardCharsets.UTF_8),
+                    "", CraftTaskSerializer.serializeStorage(held), 0, 0, 0, 1, null, 0);
+            assertTrue(persistence.enqueueSuspension(snap));
+            restoreAll();
+            assertEquals(2L, cell.getStorageUnsafe().getKey(stone));
+            assertEquals(7L, info.getTempStorage().getStorageUnsafe().getKey(stone));
+            assertTrue(persistence.readSuspended(KEY).get(5, TimeUnit.SECONDS).isEmpty());
+        }
+
+        @Test
+        void corruptCountsCannotWrapOrIssuePartialRefunds() {
+            var duplicate = JsonParser.parseString("""
+                    [{"item":"VANILLA_STONE","amount":9223372036854775807},{"item":"VANILLA_STONE","amount":1}]
+                    """).getAsJsonArray();
+            assertThrows(ArithmeticException.class, () -> CraftTaskSerializer.deserializeStorage(duplicate));
+            var steps = List.of(new CraftStep(recipe, 1));
+            var deps = JsonParser.parseString("{\"0\":[4294967296]}").getAsJsonObject();
+            assertThrows(ArithmeticException.class, () -> CraftTaskSerializer.deserializeDeps(deps, steps));
+        }
+    }
+
     @Test
     void blockedWriterDoesNotBlockSuspensionAndRestoreWaitsForAllPriorWrites() throws Exception {
         try (Db db = new Db()) {
@@ -110,6 +421,30 @@ class CraftTaskSuspensionTest {
                 assertEquals(1, rows.getFirst().version);
                 p.deleteSuspended(id, rows.getFirst().version);
                 assertTrue(p.readSuspended(KEY).get(5, TimeUnit.SECONDS).isEmpty());
+            } finally {
+                p.shutdown();
+            }
+        }
+    }
+
+    @Test
+    void retryingAppliedVersionCannotDeleteNewSuspensionOfSameTask() throws Exception {
+        try (Db db = new Db()) {
+            var p = start(db);
+            try {
+                UUID id = UUID.randomUUID();
+                assertTrue(p.enqueueSuspension(snapshot(id, 1)));
+                long version = p.readSuspended(KEY).get(5, TimeUnit.SECONDS).getFirst().version;
+                db.offline = true;
+                p.deleteSuspended(id, version);
+                assertTrue(p.readSuspended(KEY).get(5, TimeUnit.SECONDS).isEmpty());
+
+                db.offline = false;
+                assertTrue(p.enqueueSuspension(snapshot(id, 2)));
+                var rows = p.readSuspended(KEY).get(5, TimeUnit.SECONDS);
+                assertEquals(1, rows.size());
+                assertTrue(rows.getFirst().version > version);
+                assertEquals(2, rows.getFirst().taskCount);
             } finally {
                 p.shutdown();
             }

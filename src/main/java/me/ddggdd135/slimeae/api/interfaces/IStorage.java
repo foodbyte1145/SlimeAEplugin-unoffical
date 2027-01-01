@@ -9,7 +9,6 @@ import me.ddggdd135.slimeae.api.annotation.Unsafe;
 import me.ddggdd135.slimeae.api.items.ItemInfo;
 import me.ddggdd135.slimeae.api.items.ItemRequest;
 import me.ddggdd135.slimeae.api.items.ItemStorage;
-import me.ddggdd135.slimeae.utils.ItemUtils;
 import org.bukkit.inventory.ItemStack;
 
 /**
@@ -48,17 +47,33 @@ public interface IStorage {
     }
 
     default void pushItem(@Nonnull ItemInfo itemInfo) {
-        ItemStack[] itemStacks = ItemUtils.createItems(itemInfo.getItemKey().getItemStack(), itemInfo.getAmount());
-        pushItem(itemStacks);
-        itemStacks = ItemUtils.trimItems(itemStacks);
-        itemInfo.setAmount(ItemUtils.getAmounts(itemStacks).getOrDefault(itemInfo.getItemKey(), 0L));
+        if (itemInfo.isEmpty()) return;
+        ItemStack template = itemInfo.getItemKey().getItemStack();
+        int limit = template.getMaxStackSize();
+        if (limit <= 0 || template.getType().isAir()) return;
+        // 逐堆结清交付量。即使存储在部分接收后抛错，调用方也只能重试未交付的余量。
+        while (!itemInfo.isEmpty()) {
+            int offered = (int) Math.min(itemInfo.getAmount(), limit);
+            ItemStack stack = template.asQuantity(offered);
+            int left;
+            try {
+                pushItem(stack);
+            } finally {
+                left = stack.getType().isAir() ? 0 : Math.clamp(stack.getAmount(), 0, offered);
+                itemInfo.setAmount(itemInfo.getAmount() - (offered - left));
+            }
+            if (left > 0) break;
+        }
     }
 
     default void pushItem(@Nonnull ItemHashMap<Long> storage) {
         for (Map.Entry<ItemKey, Long> entry : storage.keyEntrySet()) {
             ItemInfo itemInfo = new ItemInfo(entry.getKey(), entry.getValue());
-            pushItem(itemInfo);
-            entry.setValue(itemInfo.getAmount());
+            try {
+                pushItem(itemInfo);
+            } finally {
+                entry.setValue(itemInfo.getAmount());
+            }
         }
     }
 

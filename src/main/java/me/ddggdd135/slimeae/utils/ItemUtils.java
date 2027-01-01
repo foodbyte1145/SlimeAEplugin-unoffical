@@ -780,7 +780,7 @@ public class ItemUtils {
 
                 lore.add("");
                 lore.add("&e物品数量 " + amount);
-                if (craftable) lore.add("&b可下单");
+                if (craftable) lore.add("&b右键按批次下单 &7| &bShift 右键按成品数量下单");
                 if (addPinnedLore) lore.add("&e===已置顶===");
                 meta.setLore(ColorService.asLegacyString(lore));
             }

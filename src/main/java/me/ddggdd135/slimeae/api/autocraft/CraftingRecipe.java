@@ -3,6 +3,7 @@ package me.ddggdd135.slimeae.api.autocraft;
 import java.util.Objects;
 import javax.annotation.Nonnull;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
+import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.utils.CraftItemStackUtils;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import org.bukkit.Material;
@@ -63,6 +64,12 @@ public class CraftingRecipe {
         return cached;
     }
 
+    /** 单批的净产量。只返还、不增加的模具不能作为该物品的生产样板。 */
+    public long netOutput(@Nonnull ItemKey key) {
+        return Math.subtractExact(getOutputAmounts().getOrDefault(key, 0L),
+                getInputAmounts().getOrDefault(key, 0L));
+    }
+
     /**
      * 将 CraftItemStack 数组转换为纯 Bukkit ItemStack 数组。
      * 避免 ItemKey 内部持有 CraftItemStack 的 NMS 引用，
@@ -89,8 +96,8 @@ public class CraftingRecipe {
         if (o == null || getClass() != o.getClass()) return false;
         CraftingRecipe that = (CraftingRecipe) o;
         return craftType == that.craftType
-                && ItemUtils.matchesAll(input, that.input, true)
-                && ItemUtils.matchesAll(output, that.output, true);
+                && sameSlots(input, that.input)
+                && sameSlots(output, that.output);
     }
 
     @Override
@@ -105,20 +112,33 @@ public class CraftingRecipe {
         return result;
     }
 
-    /**
-     * 计算 ItemStack 数组的稳定 hashCode。
-     * 对 AIR 类型统一使用固定 hashCode（与 equals 中 AIR amount=0 的处理保持一致），
-     * 避免因 CraftItemStack 的可变 amount 导致 hashCode 不稳定。
-     */
-    private static int stableArrayHashCode(ItemStack[] array) {
-        if (array == null) return 0;
-        int h = 1;
-        for (ItemStack item : array) {
-            if (item == null || item.getType().isAir()) {
-                h = 31 * h; // AIR/null 统一为 0
-            } else {
-                h = 31 * h + item.hashCode();
+    /** 与 ItemKey 一样按完整物品身份比较，同时保留槽位和数量。末尾空槽不影响配方。 */
+    private static boolean sameSlots(ItemStack[] left, ItemStack[] right) {
+        int length = slotCount(left);
+        if (length != slotCount(right)) return false;
+        for (int i = 0; i < length; i++) {
+            ItemStack a = left[i], b = right[i];
+            if (a.getType().isAir() || b.getType().isAir()) {
+                if (a.getType().isAir() != b.getType().isAir()) return false;
+            } else if (a.getAmount() != b.getAmount() || !a.isSimilar(b)) {
+                return false;
             }
+        }
+        return true;
+    }
+
+    private static int slotCount(ItemStack[] slots) {
+        int length = slots.length;
+        while (length > 0 && slots[length - 1].getType().isAir()) length--;
+        return length;
+    }
+
+    private static int stableArrayHashCode(ItemStack[] array) {
+        int h = 1;
+        int length = slotCount(array);
+        for (int i = 0; i < length; i++) {
+            ItemStack item = array[i];
+            h = 31 * h + (item.getType().isAir() ? 0 : item.hashCode());
         }
         return h;
     }

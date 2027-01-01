@@ -5,32 +5,30 @@ import static me.ddggdd135.slimeae.api.interfaces.IMEObject.Valid_Faces;
 import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
-import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.Stack;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
+import java.util.function.ToLongFunction;
+import java.util.logging.Level;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.autocraft.AutoCraftingTask;
-import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
+import me.ddggdd135.slimeae.api.autocraft.CraftPlanningException;
+import me.ddggdd135.slimeae.api.exceptions.NoEnoughMaterialsException;
 import me.ddggdd135.slimeae.api.interfaces.*;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.core.NetworkInfo;
+import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import org.bukkit.Location;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.inventory.ItemStack;
 
 public class NetworkUtils {
-    /** 防止加速卡/触发器在同一配方计算期间重复提交异步合成任务。 */
-    private static final Set<PendingCraft> PENDING_CRAFTS = ConcurrentHashMap.newKeySet();
-
-    private record PendingCraft(NetworkInfo info, CraftingRecipe recipe) {}
-
     /** 只访问已加载区块的 Slimefun 缓存。数据尚未就绪时交由 Slimefun 合并请求，调用者下次再复核。 */
     @Nullable public static SlimefunBlockData loadedBlock(@Nonnull Location location) {
         if (!location.isChunkLoaded()) return null;
@@ -143,69 +141,56 @@ public class NetworkUtils {
         return null;
     }
 
-    /** 按补货目标向上取整，避免 amount + output - 1 的 long 溢出。 */
-    static long craftCount(long amount, long output) {
-        if (amount <= 0 || output <= 0) return 0;
-        return 1 + (amount - 1) / output;
-    }
-
     public static void doCraft(@Nonnull NetworkInfo networkInfo, @Nonnull ItemStack itemStack, long amount) {
-        doCraft(networkInfo, itemStack, amount, null);
+        if (amount > 0) doCraft(networkInfo, new ItemKey(itemStack), amount);
     }
 
-    public static void doCraft(@Nonnull NetworkInfo networkInfo, @Nonnull ItemKey key, long amount) {
-        doCraft(networkInfo, key.getItemStack(), amount, key);
+    /** 主线程提交补货缺口。规划器可组合多个根样板，按各自的净产量决定执行次数。 */
+    public static void doCraft(@Nonnull NetworkInfo info, @Nonnull ItemKey key, long amount) {
+        doCraft(info, key, amount, () -> true);
     }
 
-    private static void doCraft(
-            NetworkInfo networkInfo, ItemStack itemStack, long amount, @Nullable ItemKey existingKey) {
-        if (amount <= 0) return;
-        // 检查是否已有相同的合成任务
-        boolean hasExistingTask = false;
-        for (AutoCraftingTask task : networkInfo.getAutoCraftingSessions()) {
-            // 检查配方的所有输出物品
-            for (ItemStack output : task.getRecipe().getOutput()) {
-                if (SlimefunUtils.isItemSimilar(output, itemStack, true, false)) {
-                    hasExistingTask = true;
-                    break;
-                }
-            }
-            if (hasExistingTask) break;
-        }
+    /** 设备发起的补货在主线程回调里复核来源及缺口。旧单过大时留给下次设备 tick 重新下单。 */
+    public static void requestRestock(@Nonnull NetworkInfo info, @Nonnull ItemKey key, long amount,
+                                      @Nonnull BlockMenu source, @Nonnull ToLongFunction<SlimefunBlockData> deficit) {
+        Location location = source.getLocation();
+        doCraft(info, key, amount, () -> {
+            SlimefunBlockData data = loadedBlock(location);
+            return data != null && data.getBlockMenu() == source && !source.locked()
+                    && SlimeAEPlugin.getNetworkData().getNetworkInfo(location) == info
+                    && deficit.applyAsLong(data) >= amount;
+        });
+    }
 
-        // 如果没有现有任务且未达到最大任务数，则创建新的合成任务
-        if (!hasExistingTask
-                && networkInfo.getAutoCraftingSessions().size() < NetworkInfo.getMaxCraftingSessions()) {
-            ItemKey key = existingKey != null ? existingKey : new ItemKey(itemStack);
-            CraftingRecipe recipe = networkInfo.getRecipeFor(key);
-            PendingCraft pending = recipe == null ? null : new PendingCraft(networkInfo, recipe);
-            if (recipe != null && pending != null && !PENDING_CRAFTS.contains(pending)) {
-                long output = recipe.getOutputAmounts().getOrDefault(key, 0L);
-                long count = craftCount(amount, output);
-                if (count > 0 && PENDING_CRAFTS.add(pending)) {
-                    try {
-                        // 异步计算配方步骤，避免加速卡/触发器高密度触发时卡死主线程
-                        AutoCraftingTask.createAsync(
-                                networkInfo,
-                                recipe,
-                                count,
-                                task -> {
-                                    PENDING_CRAFTS.remove(pending);
-                                    if (networkInfo.getAutoCraftingSessions().size()
-                                            >= NetworkInfo.getMaxCraftingSessions()) {
-                                        task.dispose();
-                                        return;
-                                    }
-                                    if (!task.start()) task.dispose();
-                                },
-                                ignored -> PENDING_CRAFTS.remove(pending));
-                    } catch (Exception e) {
-                        PENDING_CRAFTS.remove(pending);
-                        SlimeAEPlugin.getInstance().getLogger()
-                                .log(java.util.logging.Level.WARNING, "Failed to schedule automatic craft", e);
-                    }
+    private static void doCraft(NetworkInfo info, ItemKey key, long amount, BooleanSupplier stillNeeded) {
+        if (amount <= 0 || !canRestock(info, key) || !info.beginRestock(key)) return;
+        try {
+            AutoCraftingTask.createForOutputAsync(info, key, amount, task -> {
+                try {
+                    // 等待期间玩家可能已提交同一物品的任务，或者其他任务已占满名额。
+                    if (!canRestock(info, key) || !stillNeeded.getAsBoolean() || !task.start()) task.dispose();
+                } finally {
+                    info.endRestock(key);
                 }
-            }
+            }, failure -> {
+                info.endRestock(key);
+                if (!(failure instanceof NoEnoughMaterialsException || failure instanceof CraftPlanningException)) {
+                    SlimeAEPlugin.getInstance().getLogger().log(Level.WARNING, "Failed to plan automatic craft", failure);
+                }
+            });
+        } catch (RuntimeException e) {
+            info.endRestock(key);
+            SlimeAEPlugin.getInstance().getLogger().log(Level.WARNING, "Failed to schedule automatic craft", e);
         }
+    }
+
+    private static boolean canRestock(NetworkInfo info, ItemKey key) {
+        if (!info.isReadyForPlanning() || info.getRecipeFor(key) == null
+                || info.getAutoCraftingSessions().size() >= NetworkInfo.getMaxCraftingSessions()) return false;
+        for (AutoCraftingTask task : info.getAutoCraftingSessions()) {
+            // 手动任务和旧存档也可供货。仅返还原有物品的样板不构成补货。
+            if (key.equals(task.getTarget()) || task.getRecipe().netOutput(key) > 0) return false;
+        }
+        return true;
     }
 }

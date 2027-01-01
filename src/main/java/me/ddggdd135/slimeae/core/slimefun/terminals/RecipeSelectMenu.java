@@ -7,11 +7,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
 import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.api.autocraft.CraftType;
 import me.ddggdd135.slimeae.api.autocraft.CraftTypeRegistry;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
+import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.ddggdd135.slimeae.utils.RecipeUtils;
 import me.ddggdd135.slimeae.utils.VanillaRecipeUtils;
@@ -48,19 +50,25 @@ public final class RecipeSelectMenu {
             player.sendMessage("§c没有找到匹配的配方");
             return;
         }
-        open(player, 0, matches, backAction, callback);
+        open(player, 0, matches, null, backAction, callback);
+    }
+
+    static void openOrder(Player player, List<CraftingRecipe> recipes, ItemKey target,
+                          Runnable backAction, RecipeSelectCallback callback) {
+        open(player, 0, recipes, target, backAction, callback);
     }
 
     private static void open(
             @Nonnull Player player,
             int page,
             @Nonnull List<CraftingRecipe> recipes,
+            @Nullable ItemKey orderTarget,
             @Nonnull Runnable backAction,
             @Nonnull RecipeSelectCallback callback) {
         int maxPage = Math.max(0, (recipes.size() - 1) / ITEM_SLOTS.length);
         int safePage = Math.min(Math.max(page, 0), maxPage);
 
-        ChestMenu menu = new ChestMenu("样板合成 - 选择配方");
+        ChestMenu menu = new ChestMenu(orderTarget == null ? "样板合成 - 选择配方" : "合成下单 - 选择样板");
         menu.setSize(SIZE);
 
         for (int slot : BORDER_SLOTS) {
@@ -80,7 +88,7 @@ public final class RecipeSelectMenu {
                             safePage,
                             maxPage),
                     (p, s, i, a) -> {
-                        open(p, safePage - 1, recipes, backAction, callback);
+                        open(p, safePage - 1, recipes, orderTarget, backAction, callback);
                         return false;
                     });
         } else {
@@ -95,7 +103,7 @@ public final class RecipeSelectMenu {
                             safePage,
                             maxPage),
                     (p, s, i, a) -> {
-                        open(p, safePage + 1, recipes, backAction, callback);
+                        open(p, safePage + 1, recipes, orderTarget, backAction, callback);
                         return false;
                     });
         } else {
@@ -108,9 +116,9 @@ public final class RecipeSelectMenu {
             int index = start + i;
             if (index < recipes.size()) {
                 CraftingRecipe recipe = recipes.get(index);
-                ItemStack icon = createRecipeIcon(recipe);
+                ItemStack icon = createRecipeIcon(recipe, orderTarget);
                 menu.addItem(slot, icon, (p, s, item, a) -> {
-                    p.closeInventory();
+                    if (orderTarget == null) p.closeInventory();
                     callback.onSelect(recipe);
                     return false;
                 });
@@ -188,15 +196,21 @@ public final class RecipeSelectMenu {
     }
 
     @Nonnull
-    private static ItemStack createRecipeIcon(@Nonnull CraftingRecipe recipe) {
+    private static ItemStack createRecipeIcon(@Nonnull CraftingRecipe recipe, @Nullable ItemKey orderTarget) {
         ItemStack[] outputs = recipe.getOutput();
         if (outputs.length == 0) {
             return new AdvancedCustomItemStack(Material.BARRIER, "&c未知产物");
         }
 
-        ItemStack display = outputs[0].clone();
+        ItemStack display = orderTarget == null
+                ? outputs[0].clone()
+                : ItemUtils.createDisplayItem(orderTarget.getItemStack(), recipe.netOutput(orderTarget), false);
         List<String> extraLore = new ArrayList<>();
         extraLore.add("");
+        if (orderTarget != null) {
+            extraLore.add("&7" + recipe.getCraftType().getDisplayName());
+            extraLore.add("&7每批净产出 &f" + recipe.netOutput(orderTarget) + " 个");
+        }
         extraLore.add("&a输入:");
         for (ItemStack input : recipe.getInput()) {
             if (input == null || input.getType().isAir()) continue;
@@ -208,7 +222,7 @@ public final class RecipeSelectMenu {
             extraLore.add("  &e- &f" + ItemUtils.getItemName(output) + " &7x" + output.getAmount());
         }
         extraLore.add("");
-        extraLore.add("&7> 单击编码样板");
+        extraLore.add(orderTarget == null ? "&7> 单击编码样板" : "&7> 单击选择此样板并输入数量");
 
         ItemMeta meta = display.getItemMeta();
         if (meta != null) {

@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import javax.annotation.Nullable;
@@ -26,9 +27,27 @@ public final class CraftTaskSerializer {
 
     /** 只有自动补货订单保存目标。旧记录无此字段，仍可按原有步骤恢复。 */
     public static byte[] serializeRecipe(CraftingRecipe recipe, @Nullable ItemKey target) {
+        return serializeRecipe(recipe, target, null);
+    }
+
+    public static byte[] serializeRecipe(
+            CraftingRecipe recipe, @Nullable ItemKey target, @Nullable CraftInterruption cancellation) {
         JsonObject obj = recipeData(recipe);
         if (target != null) obj.addProperty("target", serializeItem(target.getItemStack()));
+        if (cancellation != null) obj.addProperty("cancelReason", cancellation.name());
         return obj.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** 仍以 is_cancelling 判定任务是否取消。旧记录或未知原因均显示通用提示。 */
+    @Nullable public static CraftInterruption deserializeCancellation(@Nullable JsonObject obj, boolean cancelling) {
+        if (!cancelling) return null;
+        JsonElement stored = obj == null ? null : obj.get("cancelReason");
+        if (stored != null && stored.isJsonPrimitive()) {
+            for (CraftInterruption reason : CraftInterruption.values()) {
+                if (reason.name().equals(stored.getAsString())) return reason;
+            }
+        }
+        return CraftInterruption.CANCELLED;
     }
 
     private static JsonObject recipeData(CraftingRecipe recipe) {
@@ -109,6 +128,21 @@ public final class CraftTaskSerializer {
             steps.add(step);
         }
         return steps;
+    }
+
+    /** 对应 CraftStep.isCompleted()。挂起时可能刚收走最后一批产物，步骤还未移除，旧配方也可能已失效。 */
+    public static boolean hasUnfinishedSteps(JsonArray steps) {
+        JsonPrimitive zero = new JsonPrimitive(0);
+        for (JsonElement element : steps) {
+            JsonObject step = element.getAsJsonObject();
+            if (!zero.equals(step.get("amount"))
+                    || (step.has("virtualRunning") && !zero.equals(step.get("virtualRunning")))
+                    || (step.has("runningDevices") && (!step.get("runningDevices").isJsonArray()
+                            || !step.getAsJsonArray("runningDevices").isEmpty()))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 旧备份可能含有尚未结算的虚拟批次。退款只读输入，不依赖设备、世界或配方类型仍存在。 */

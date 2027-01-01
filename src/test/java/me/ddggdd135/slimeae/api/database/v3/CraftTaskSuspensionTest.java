@@ -33,10 +33,14 @@ import me.ddggdd135.slimeae.core.NetworkData;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
 import me.ddggdd135.slimeae.utils.ItemUtils;
+import me.ddggdd135.slimeae.utils.ToastUtils;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemFactory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.PluginManager;
@@ -105,7 +109,12 @@ class CraftTaskSuspensionTest {
         final MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class);
         final MockedStatic<SlimeAEPlugin> plugin = mockStatic(SlimeAEPlugin.class);
         final MockedStatic<ItemUtils> items = mockStatic(ItemUtils.class, CALLS_REAL_METHODS);
+        final MockedStatic<ToastUtils> toasts = mockStatic(ToastUtils.class);
         final MockedConstruction<AEMenu> menus = mockConstruction(AEMenu.class);
+        final UUID ownerId = UUID.randomUUID();
+        final Player owner = mock(Player.class);
+        // Bukkit 的 Location 仅弱引用 World。测试期间控制器世界始终加载，只有设备世界会卸载。
+        final World world = mock(World.class);
         final ItemStorage cell = new ItemStorage();
         NetworkInfo info;
         CraftingRecipe recipe;
@@ -120,15 +129,20 @@ class CraftTaskSuspensionTest {
             when(factory.equals(null, null)).thenReturn(true);
             bukkit.when(Bukkit::getItemFactory).thenReturn(factory);
             bukkit.when(Bukkit::getPluginManager).thenReturn(mock(PluginManager.class));
+            bukkit.when(Bukkit::getScheduler).thenReturn(mock(BukkitScheduler.class));
+            bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+            bukkit.when(() -> Bukkit.getPlayer(ownerId)).thenReturn(owner);
+            when(owner.isOnline()).thenReturn(true);
             items.when(() -> ItemUtils.getSlimefunId(any())).thenReturn(null);
             var networks = new NetworkData();
             plugin.when(SlimeAEPlugin::getNetworkData).thenReturn(networks);
             var instance = mock(SlimeAEPlugin.class);
             when(instance.getLogger()).thenReturn(mock(Logger.class));
+            when(instance.getConfig()).thenReturn(new YamlConfiguration());
             plugin.when(SlimeAEPlugin::getInstance).thenReturn(instance);
-            var world = mock(World.class);
             when(world.getName()).thenReturn(KEY.world());
             when(world.isChunkLoaded(0, 0)).thenReturn(true);
+            when(owner.getLocation()).thenReturn(new Location(world, 10, 20, 30));
             info = new NetworkInfo(new Location(world, KEY.x(), KEY.y(), KEY.z()));
             networks.locationToNetwork.put(info.getController(), info);
             info.setStorage(new StorageCollection(cell));
@@ -145,6 +159,7 @@ class CraftTaskSuspensionTest {
             if (persistence != null) persistence.shutdown();
             if (db != null) db.close();
             menus.close();
+            toasts.close();
             items.close();
             plugin.close();
             bukkit.close();
@@ -158,6 +173,19 @@ class CraftTaskSuspensionTest {
                 if (persistence.hasPendingRestores()) Thread.sleep(1);
             }
             assertFalse(persistence.hasPendingRestores());
+        }
+
+        void assertNoInterruption() {
+            toasts.verifyNoInteractions();
+            verify(owner, never()).playSound(any(Location.class), eq("block.anvil.land"), anyFloat(), anyFloat());
+        }
+
+        void assertInterruptedOnce(String reason) {
+            toasts.verify(() -> ToastUtils.sendToast(
+                    same(owner), any(ItemStack.class), eq("&c任务中断！原因：" + reason)));
+            toasts.verifyNoMoreInteractions();
+            Location location = owner.getLocation();
+            verify(owner).playSound(location, "block.anvil.land", 1.0f, 1.0f);
         }
 
         @Test
@@ -212,7 +240,7 @@ class CraftTaskSuspensionTest {
             var held = new ItemStorage();
             held.addItem(stone, 2);
             var task = AutoCraftingTask.restore(UUID.randomUUID(), info, recipe, 3,
-                    List.of(running, virtual), Map.of(), Set.of(), held, 0, 0, false, 1, null, 2);
+                    List.of(running, virtual), Map.of(), Set.of(), held, 0, 0, false, 1, ownerId, 2);
             assertTrue(task.start());
             assertTrue(task.suspend());
             assertTrue(info.getAutoCraftingSessions().isEmpty());
@@ -228,6 +256,8 @@ class CraftTaskSuspensionTest {
             assertEquals(6L, restored.getStorage().getStorageUnsafe().getKey(stone));
             assertTrue(cell.getStorageUnsafe().isEmpty());
             assertTrue(persistence.readSuspended(KEY).get(5, TimeUnit.SECONDS).isEmpty());
+            assertEquals(ownerId, restored.getOwnerPlayer());
+            assertNoInterruption();
         }
 
         @Test
@@ -241,7 +271,7 @@ class CraftTaskSuspensionTest {
             var held = new ItemStorage();
             held.addItem(stone, 3);
             var task = AutoCraftingTask.restore(UUID.randomUUID(), info, process, 1, List.of(step), Map.of(),
-                    Set.of(), held, 0, 0, false, 1, null, 2);
+                    Set.of(), held, 0, 0, false, 1, ownerId, 2);
             assertTrue(persistence.saveSuspended(task));
             persistence.savePendingRefund(info.getController(), new ItemStorage(product.getItemStack()).getStorageUnsafe());
             restoreAll();
@@ -261,6 +291,118 @@ class CraftTaskSuspensionTest {
             assertEquals(3L, restored.getStorage().getStorageUnsafe().getKey(stone));
             assertEquals(1L, cell.getStorageUnsafe().getKey(product));
             assertTrue(persistence.readSuspended(KEY).get(5, TimeUnit.SECONDS).isEmpty());
+            assertNoInterruption();
+        }
+
+        @Test
+        void failedShutdownSuspensionHandsOffOneRefundAndNotifiesOnlyOnce() throws Exception {
+            var held = new ItemStorage();
+            held.addItem(stone, 2);
+            // 模拟根配方无法序列化，待退物品仍走同一套真实 SQLite 读写。
+            var broken = mock(CraftingRecipe.class);
+            when(broken.getCraftType()).thenReturn(CraftType.CRAFTING_TABLE);
+            when(broken.getInput()).thenThrow(new IllegalStateException("unreadable recipe"));
+            var task = AutoCraftingTask.restore(UUID.randomUUID(), info, broken, 1,
+                    List.of(new CraftStep(recipe, 1)), Map.of(), Set.of(), held, 0, 0, false, 1, ownerId, 2);
+            assertTrue(task.start());
+            task.suspendForShutdown(persistence);
+            task.suspendForShutdown(persistence);
+            task.dispose();
+            verify(broken).getInput();
+            assertTrue(info.getAutoCraftingSessions().isEmpty());
+            assertTrue(held.getStorageUnsafe().isEmpty());
+            assertTrue(cell.getStorageUnsafe().isEmpty());
+            restoreAll();
+            assertEquals(2L, cell.getStorageUnsafe().getKey(stone));
+            assertInterruptedOnce("任务挂起失败");
+        }
+
+        @Test
+        void completedOrderAwaitingDeliveryDoesNotReportInterruption() throws Exception {
+            var task = AutoCraftingTask.restore(UUID.randomUUID(), info, recipe, 1, List.of(), Map.of(),
+                    Set.of(), new ItemStorage(product.getItemStack()), 0, 0, false, 1, ownerId, 2);
+            assertTrue(persistence.saveSuspended(task));
+            restoreAll();
+            assertEquals(1L, cell.getStorageUnsafe().getKey(product));
+            assertTrue(info.getAutoCraftingSessions().isEmpty());
+            assertNoInterruption();
+        }
+
+        @Test
+        void finishedDeviceOutputDoesNotRequireTheOldRecipeToBeDelivered() throws Exception {
+            // 挂起时刚收走最后一批成品，步骤尚未从列表移除。重启后原配方已失效。
+            byte[] unknown = "{\"craftType\":\"OLD_TYPE\"}".getBytes(StandardCharsets.UTF_8);
+            var snap = new TaskSnapshot(UUID.randomUUID(), KEY, unknown, 1,
+                    CraftTaskSerializer.serializeSteps(List.of(new CraftStep(recipe, 0))),
+                    "{}".getBytes(StandardCharsets.UTF_8), "",
+                    CraftTaskSerializer.serializeStorage(new ItemStorage(product.getItemStack())),
+                    0, 0, 0, 1, ownerId.toString(), 2);
+            assertTrue(persistence.enqueueSuspension(snap));
+            restoreAll();
+            assertEquals(1L, cell.getStorageUnsafe().getKey(product));
+            assertTrue(persistence.readSuspended(KEY).get(5, TimeUnit.SECONDS).isEmpty());
+            assertNoInterruption();
+        }
+
+        @Test
+        void expiryNotifiesOnlyForAnUnfinishedOrderAfterItsRefund() throws Exception {
+            var order = AutoCraftingTask.restore(UUID.randomUUID(), info, recipe, 1,
+                    List.of(new CraftStep(recipe, 1)), Map.of(), Set.of(), new ItemStorage(stone.getItemStack()),
+                    0, 0, false, 1, ownerId, 2);
+            var done = AutoCraftingTask.restore(UUID.randomUUID(), info, recipe, 1,
+                    List.of(new CraftStep(recipe, 0)), Map.of(), Set.of(),
+                    new ItemStorage(product.getItemStack()), 0, 0, false, 1, ownerId, 2);
+            assertTrue(persistence.saveSuspended(order));
+            assertTrue(persistence.saveSuspended(done));
+            assertEquals(2, persistence.readSuspended(KEY).get(5, TimeUnit.SECONDS).size());
+            try (var statement = db.anchor.createStatement()) {
+                statement.executeUpdate("UPDATE ae_v3_craft_tasks SET suspended_at=1");
+            }
+            persistence.cleanupExpired(1000);
+            assertNoInterruption();
+            SlimeAEPlugin.getNetworkData().AllNetworkData.add(info);
+            persistence.cleanupExpired(1000);
+            assertTrue(persistence.readSuspended(KEY).get(5, TimeUnit.SECONDS).isEmpty());
+            assertEquals(1L, cell.getStorageUnsafe().getKey(stone));
+            assertEquals(1L, cell.getStorageUnsafe().getKey(product));
+            assertInterruptedOnce("挂起超时");
+        }
+
+        @Test
+        void pendingInterruptionKeepsItsOriginalCauseThroughSuspension() throws Exception {
+            var task = AutoCraftingTask.restore(UUID.randomUUID(), info, recipe, 1,
+                    List.of(new CraftStep(recipe, 1)), Map.of(), Set.of(), new ItemStorage(),
+                    0, 0, CraftInterruption.DEVICE_LOST, 1, ownerId, 2, null);
+            assertTrue(persistence.saveSuspended(task));
+            restoreAll();
+            var restored = info.getOrderedAutoCraftingTasks().getFirst();
+            assertEquals(CraftInterruption.DEVICE_LOST, restored.getCancellationReason());
+            assertNoInterruption();
+            restored.dispose();
+            assertInterruptedOnce("设备占用丢失");
+        }
+
+        @Test
+        void legacyCancellationNotifiesOnlyAfterTheRestoredTaskStops() throws Exception {
+            var held = new ItemStorage();
+            held.addItem(stone, 2);
+            // 旧记录只有 is_cancelling 标志，没有具体原因。
+            var snap = new TaskSnapshot(UUID.randomUUID(), KEY, CraftTaskSerializer.serializeRecipe(recipe), 1,
+                    CraftTaskSerializer.serializeSteps(List.of(new CraftStep(recipe, 1))),
+                    "{}".getBytes(StandardCharsets.UTF_8), "", CraftTaskSerializer.serializeStorage(held),
+                    0, 0, 1, 1, ownerId.toString(), 2);
+            assertTrue(persistence.enqueueSuspension(snap));
+            restoreAll();
+            var restored = info.getOrderedAutoCraftingTasks().getFirst();
+            assertTrue(restored.isCancelling());
+            assertNoInterruption();
+            when(restored.getMenu().getInventory()).thenReturn(mock(Inventory.class));
+            restored.moveNext(1);
+            assertEquals(TaskState.DISPOSED, restored.getTaskState());
+            assertTrue(info.getAutoCraftingSessions().isEmpty());
+            assertEquals(2L, cell.getStorageUnsafe().getKey(stone));
+            restored.dispose();
+            assertInterruptedOnce("任务已取消");
         }
 
         @Test
@@ -321,7 +463,6 @@ class CraftTaskSuspensionTest {
         @Test
         void cancelledRestoredTaskDoesNotReplayAfterBothDeletesFail() throws Exception {
             plugin.when(SlimeAEPlugin::getCraftTaskPersistence).thenReturn(persistence);
-            bukkit.when(Bukkit::getScheduler).thenReturn(mock(BukkitScheduler.class));
             var held = new ItemStorage();
             held.addItem(stone, 2);
             var task = AutoCraftingTask.restore(UUID.randomUUID(), info, recipe, 1,
@@ -360,12 +501,13 @@ class CraftTaskSuspensionTest {
             byte[] unknown = "{\"craftType\":\"OLD_TYPE\"}".getBytes(StandardCharsets.UTF_8);
             var snap = new TaskSnapshot(UUID.randomUUID(), KEY, unknown, 6,
                     CraftTaskSerializer.serializeSteps(List.of(step)), "{}".getBytes(StandardCharsets.UTF_8),
-                    "", CraftTaskSerializer.serializeStorage(held), 0, 0, 0, 1, null, 0);
+                    "", CraftTaskSerializer.serializeStorage(held), 0, 0, 0, 1, ownerId.toString(), 0);
             assertTrue(persistence.enqueueSuspension(snap));
             restoreAll();
             assertEquals(2L, cell.getStorageUnsafe().getKey(stone));
             assertEquals(7L, info.getTempStorage().getStorageUnsafe().getKey(stone));
             assertTrue(persistence.readSuspended(KEY).get(5, TimeUnit.SECONDS).isEmpty());
+            assertInterruptedOnce("配方失效");
         }
 
         @Test

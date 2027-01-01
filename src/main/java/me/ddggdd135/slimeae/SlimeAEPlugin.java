@@ -244,10 +244,7 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
                 for (me.ddggdd135.slimeae.api.autocraft.AutoCraftingTask task :
                         new java.util.HashSet<>(info.getAutoCraftingSessions())) {
                     try {
-                        if (!task.suspend()) {
-                            // 快照未移交，此时没有后台挂起记录，保留已结算的任务私有库存。
-                            craftTaskPersistence.savePendingRefund(info.getController(), task.getStorage().getStorageUnsafe());
-                        }
+                        task.suspendForShutdown(craftTaskPersistence);
                     } catch (RuntimeException | LinkageError e) {
                         getLogger().log(Level.SEVERE, "Failed to suspend craft task " + task.getTaskId(), e);
                     }

@@ -25,12 +25,14 @@ import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.slimefun.CookingAllocator;
 import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
 import me.ddggdd135.slimeae.utils.ItemUtils;
+import me.ddggdd135.slimeae.utils.ToastUtils;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.PluginManager;
@@ -68,6 +70,7 @@ class AutoCraftingTaskDeviceTest {
         when(instance.getConfig()).thenReturn(new YamlConfiguration());
         plugin.when(SlimeAEPlugin::getInstance).thenReturn(instance);
         bukkit.when(Bukkit::getPluginManager).thenReturn(plugins);
+        bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
         bukkit.when(Bukkit::getScheduler).thenReturn(scheduler);
         info = mock(NetworkInfo.class);
         when(info.isCurrentNetwork()).thenReturn(true);
@@ -104,11 +107,23 @@ class AutoCraftingTaskDeviceTest {
     @Test
     void lostOwnershipDuringPollStopsTheOrderWithoutCreatingARefund() {
         var task = restore(false);
+        var player = mock(Player.class);
+        UUID playerId = UUID.randomUUID();
+        task.setOwnerPlayer(playerId);
+        bukkit.when(() -> Bukkit.getPlayer(playerId)).thenReturn(player);
+        when(player.isOnline()).thenReturn(true);
+        when(player.getLocation()).thenReturn(loc);
         when(device.ownsCraft(block, recipe, owner)).thenReturn(true, false);
-        task.moveNext(1);
-        assertTrue(task.isCancelling());
-        assertFalse(task.hasNext());
-        task.complete();
+        try (var toasts = mockStatic(ToastUtils.class)) {
+            task.moveNext(1);
+            assertTrue(task.isCancelling());
+            assertFalse(task.hasNext());
+            task.complete();
+            task.dispose();
+            toasts.verify(() -> ToastUtils.sendToast(same(player), any(), eq("&c任务中断！原因：设备占用丢失")));
+            toasts.verifyNoMoreInteractions();
+            verify(player).playSound(loc, "block.anvil.land", 1.0f, 1.0f);
+        }
         assertTrue(task.getStorage().getStorageUnsafe().isEmpty());
         verify(device, never()).finishCrafting(block);
         verify(device, never()).cancelCrafting(block);

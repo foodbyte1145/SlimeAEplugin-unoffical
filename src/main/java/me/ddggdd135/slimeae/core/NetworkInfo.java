@@ -15,6 +15,7 @@ import me.ddggdd135.slimeae.utils.ColorService;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.ConcurrentHashSet;
 import me.ddggdd135.slimeae.api.autocraft.AutoCraftingTask;
+import me.ddggdd135.slimeae.api.autocraft.CraftInterruption;
 import me.ddggdd135.slimeae.api.autocraft.CraftType;
 import me.ddggdd135.slimeae.api.autocraft.CraftingRecipe;
 import me.ddggdd135.slimeae.api.enums.NetworkNodeType;
@@ -644,7 +645,7 @@ public class NetworkInfo implements IDisposable {
                 SlimeAEPlugin.getInstance()
                         .getLogger()
                         .warning("Falling back to material refund for unsuspended craft task " + task.getTaskId());
-                task.dispose();
+                task.dispose(CraftInterruption.SUSPEND_FAILED);
             }
         }
 

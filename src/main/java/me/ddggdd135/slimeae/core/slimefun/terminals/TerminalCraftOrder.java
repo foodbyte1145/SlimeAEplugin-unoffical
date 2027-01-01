@@ -103,7 +103,7 @@ final class TerminalCraftOrder {
         }
         player.closeInventory();
         var previous = player.getOpenInventory().getTopInventory();
-        player.sendMessage(ColorService.component("&e" + order.product + " &7所选样板每批净产出 &f" + order.perBatch
+        player.sendMessage(ColorService.component("&e目标：" + order.product + " &7所选配方每批净产出 &f" + order.perBatch
                 + " &7个。&e请输入" + (byItem ? "成品净增数量（按整批向上取整）" : "合成批次")
                 + " &7（输入 cancel 取消）"));
         ChatUtils.awaitInput(player, msg -> Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
@@ -317,7 +317,7 @@ final class TerminalCraftOrder {
             }
             task.setOwnerPlayer(player.getUniqueId());
             if (current() && task.start()) {
-                player.sendMessage(ColorService.component("&a已启动合成 " + product + " &f" + summary));
+                player.sendMessage(ColorService.component("&a已提交合成任务 " + product + " &f" + summary));
                 task.refreshGUI(54);
             } else {
                 player.sendMessage(ColorService.component("&c库存、样板或网络状态已变化，任务未启动，请重新下单"));

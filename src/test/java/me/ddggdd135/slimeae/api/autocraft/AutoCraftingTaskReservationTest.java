@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -26,10 +27,13 @@ import me.ddggdd135.slimeae.core.NetworkData;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
 import me.ddggdd135.slimeae.utils.NetworkUtils;
+import me.ddggdd135.slimeae.utils.ToastUtils;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Sound;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.PluginManager;
@@ -37,6 +41,8 @@ import org.bukkit.scheduler.BukkitScheduler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 
@@ -103,6 +109,147 @@ class AutoCraftingTaskReservationTest {
         assertEquals(materials, contents.getOrDefault(raw, 0L));
         assertEquals(tools, contents.getOrDefault(mould, 0L));
         assertEquals(finished, contents.getOrDefault(product, 0L));
+    }
+
+    private Player assignOwner(AutoCraftingTask task) {
+        var owner = mock(Player.class);
+        UUID id = UUID.randomUUID();
+        task.setOwnerPlayer(id);
+        when(owner.isOnline()).thenReturn(true);
+        when(owner.getLocation()).thenReturn(new Location(null, 4, 5, 6));
+        bukkit.when(() -> Bukkit.getPlayer(id)).thenReturn(owner);
+        when(recipe.getOutput()).thenReturn(new ItemStack[] {new ItemStack(Material.BRICK)});
+        return owner;
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void cancellingAnotherPlayersOrderNotifiesOnlyTheOwnerOnceAfterSettlement(boolean force) {
+        var task = new AutoCraftingTask(info, recipe, 4);
+        var owner = assignOwner(task);
+        var operator = mock(Player.class);
+        assertTrue(task.start());
+        task.moveNext(4);
+        try (var toasts = mockStatic(ToastUtils.class)) {
+            task.requestCancellation(operator);
+            assertTrue(task.isCancelling());
+            toasts.verifyNoInteractions();
+            verifyNoInteractions(owner);
+            if (force) task.requestCancellation(operator);
+            else task.moveNext(4);
+            task.complete();
+            task.dispose();
+            task.requestCancellation(operator);
+            assertEquals(TaskState.DISPOSED, task.getTaskState());
+            assertNetwork(6, 1, 0);
+            String expected = "&c任务中断！原因：" + (force ? "强制取消" : "手动取消");
+            ItemStack icon = recipe.getOutput()[0];
+            toasts.verify(() -> ToastUtils.sendToast(same(owner), same(icon), eq(expected)));
+            toasts.verifyNoMoreInteractions();
+            verify(owner).playSound(owner.getLocation(), "block.anvil.land", 1.0f, 1.0f);
+            verify(operator, never()).playSound(any(Location.class), anyString(), anyFloat(), anyFloat());
+        }
+    }
+
+    @Test
+    void onlyTerminalStallNotifiesAndRefunds() {
+        var task = new AutoCraftingTask(info, recipe, 3);
+        var owner = assignOwner(task);
+        assertTrue(task.start());
+        info.replaceVirtualCraftingDeviceSpeeds(Map.of());
+        try (var toasts = mockStatic(ToastUtils.class)) {
+            for (int i = 0; i < 31; i++) task.moveNext(4);
+            toasts.verifyNoInteractions();
+            task.moveNext(4);
+            task.dispose();
+            assertNetwork(6, 1, 0);
+            toasts.verify(() -> ToastUtils.sendToast(same(owner), any(), eq("&c任务中断！原因：合成长时间停滞")));
+            toasts.verifyNoMoreInteractions();
+            verify(owner).playSound(owner.getLocation(), "block.anvil.land", 1.0f, 1.0f);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void completionAndInterruptionAreMutuallyExclusive(boolean lastMomentClick) {
+        var task = new AutoCraftingTask(info, recipe, 1);
+        var owner = assignOwner(task);
+        assertTrue(task.start());
+        task.moveNext(4);
+        task.moveNext(4);
+        assertFalse(task.hasNext());
+        try (var toasts = mockStatic(ToastUtils.class)) {
+            // 最后一批已产出，网络要等到下轮才交付。此时菜单上的取消按钮可能仍可点击。
+            if (lastMomentClick) task.requestCancellation(owner);
+            task.complete();
+            task.complete();
+            task.dispose();
+            toasts.verify(() -> ToastUtils.sendToast(same(owner), any(), startsWith("&a&o任务完成！耗时")));
+            toasts.verifyNoMoreInteractions();
+            verify(owner).playSound(owner.getLocation(), Sound.ENTITY_ARROW_HIT_PLAYER, 1.0f, 1.0f);
+            verify(owner, never()).playSound(any(Location.class), anyString(), anyFloat(), anyFloat());
+            assertNetwork(5, 1, 1);
+        }
+    }
+
+    @Test
+    void noInterruptionForRejectedPreviewAutomaticOrderOrOfflineOwner() {
+        try (var toasts = mockStatic(ToastUtils.class)) {
+            var preview = new AutoCraftingTask(info, recipe, 1);
+            var owner = assignOwner(preview);
+            info.publishPlanningSnapshot();
+            assertFalse(preview.start());
+            preview.dispose();
+            verifyNoInteractions(owner);
+            var auto = new AutoCraftingTask(info, recipe, 1);
+            assertTrue(auto.start());
+            auto.dispose();
+            var offline = new AutoCraftingTask(info, recipe, 1);
+            var absent = assignOwner(offline);
+            when(absent.isOnline()).thenReturn(false);
+            assertTrue(offline.start());
+            offline.dispose();
+            verify(absent, never()).playSound(any(Location.class), anyString(), anyFloat(), anyFloat());
+            toasts.verifyNoInteractions();
+            assertNetwork(6, 1, 0);
+        }
+    }
+
+    @Test
+    void asynchronousInterruptionResolvesTheOwnerOnTheMainThread() {
+        var task = new AutoCraftingTask(info, recipe, 1);
+        var owner = assignOwner(task);
+        var queued = new ArrayDeque<Runnable>();
+        when(scheduler.runTask(same(instance), any(Runnable.class))).thenAnswer(call -> {
+            queued.add(call.getArgument(1));
+            return null;
+        });
+        bukkit.when(Bukkit::isPrimaryThread).thenReturn(false);
+        try (var toasts = mockStatic(ToastUtils.class)) {
+            CraftInterruption.RESTORE_FAILED.notifyOwner(task.getTaskId(), task.getOwnerPlayer(), null);
+            bukkit.verify(() -> Bukkit.getPlayer(any(UUID.class)), never());
+            toasts.verifyNoInteractions();
+            bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+            queued.removeFirst().run();
+            toasts.verify(() -> ToastUtils.sendToast(same(owner), any(), eq("&c任务中断！原因：任务恢复失败")));
+            verify(owner).playSound(owner.getLocation(), "block.anvil.land", 1.0f, 1.0f);
+        }
+    }
+
+    @Test
+    void toastFailureCannotPreventRefundOrAnvilSound() {
+        var task = new AutoCraftingTask(info, recipe, 2);
+        var owner = assignOwner(task);
+        assertTrue(task.start());
+        var failure = new IllegalStateException("toast unavailable");
+        try (var toasts = mockStatic(ToastUtils.class)) {
+            toasts.when(() -> ToastUtils.sendToast(same(owner), any(), anyString())).thenThrow(failure);
+            task.dispose();
+            assertNetwork(6, 1, 0);
+            assertTrue(info.getAutoCraftingSessions().isEmpty());
+            verify(logger).log(eq(Level.WARNING), anyString(), same(failure));
+            verify(owner).playSound(owner.getLocation(), "block.anvil.land", 1.0f, 1.0f);
+        }
     }
 
     @Test

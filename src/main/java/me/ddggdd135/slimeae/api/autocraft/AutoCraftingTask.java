@@ -27,6 +27,7 @@ import me.ddggdd135.slimeae.api.items.ItemInfo;
 import me.ddggdd135.slimeae.utils.ColorService;
 import de.tr7zw.changeme.nbtapi.NBT;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
+import me.ddggdd135.slimeae.api.database.v3.CraftTaskPersistence;
 import me.ddggdd135.slimeae.api.events.AutoCraftingTaskDisposingEvent;
 import me.ddggdd135.slimeae.api.events.AutoCraftingTaskStartingEvent;
 import me.ddggdd135.slimeae.api.exceptions.NoEnoughMaterialsException;
@@ -83,7 +84,8 @@ public class AutoCraftingTask implements IDisposable {
     private int cancelFailTimes;
     private volatile List<CraftStep> lastActiveSteps = Collections.emptyList();
     private final AEMenu menu;
-    private boolean isCancelling = false;
+    /** 进入取消流程时记下原因，真正停止并结算时才通知下单者。 */
+    @Nullable private CraftInterruption cancellation;
     private final ItemStorage storage;
     private volatile TaskState taskState = TaskState.RUNNING;
     private final long createdAt;
@@ -91,7 +93,6 @@ public class AutoCraftingTask implements IDisposable {
     private volatile UUID ownerPlayer;
     /** 玩家确认提交任务的时间戳，用于计算完成耗时；0 表示未记录，回退到 createdAt。 */
     private volatile long submittedAt;
-    private boolean completionNotified = false;
     private String lastGuiSignature = null;
 
     public static boolean shouldIncrementGlobalFail(@Nonnull List<StepProcessResult> results) {
@@ -272,7 +273,7 @@ public class AutoCraftingTask implements IDisposable {
             ItemStorage storage,
             int globalFailTimes,
             int cancelFailTimes,
-            boolean isCancelling,
+            @Nullable CraftInterruption cancellation,
             long createdAt,
             @Nullable UUID ownerPlayer,
             long submittedAt,
@@ -289,7 +290,7 @@ public class AutoCraftingTask implements IDisposable {
         this.storage = storage;
         this.globalFailTimes = globalFailTimes;
         this.cancelFailTimes = cancelFailTimes;
-        this.isCancelling = isCancelling;
+        this.cancellation = cancellation;
         this.createdAt = createdAt;
         this.ownerPlayer = ownerPlayer;
         this.submittedAt = submittedAt > 0 ? submittedAt : createdAt;
@@ -332,6 +333,16 @@ public class AutoCraftingTask implements IDisposable {
             @Nullable UUID ownerPlayer,
             long submittedAt,
             @Nullable ItemKey target) {
+        return restore(taskId, info, recipe, count, steps, deps, completed, storage, globalFailTimes,
+                cancelFailTimes, isCancelling ? CraftInterruption.CANCELLED : null, createdAt, ownerPlayer,
+                submittedAt, target);
+    }
+
+    public static AutoCraftingTask restore(
+            UUID taskId, NetworkInfo info, CraftingRecipe recipe, long count, List<CraftStep> steps,
+            Map<CraftStep, Set<CraftStep>> deps, Set<CraftStep> completed, ItemStorage storage,
+            int globalFailTimes, int cancelFailTimes, @Nullable CraftInterruption cancellation,
+            long createdAt, @Nullable UUID ownerPlayer, long submittedAt, @Nullable ItemKey target) {
         return new AutoCraftingTask(
                 taskId,
                 info,
@@ -343,7 +354,7 @@ public class AutoCraftingTask implements IDisposable {
                 storage,
                 globalFailTimes,
                 cancelFailTimes,
-                isCancelling,
+                cancellation,
                 createdAt,
                 ownerPlayer,
                 submittedAt,
@@ -352,6 +363,10 @@ public class AutoCraftingTask implements IDisposable {
 
     /** @return true 表示已挂起并移交快照，false 表示快照未入队，调用方仍负责任务及原料。 */
     public synchronized boolean suspend() {
+        return suspend(SlimeAEPlugin.getCraftTaskPersistence());
+    }
+
+    private boolean suspend(@Nullable CraftTaskPersistence persistence) {
         if (!submitted || (taskState != TaskState.RUNNING && taskState != TaskState.CANCELLING)) return true;
 
         // 先结算在制进度，提交期间持锁排除备份。写入失败由队列重试，避免晚到的写入和退款并存。
@@ -362,8 +377,7 @@ public class AutoCraftingTask implements IDisposable {
             SlimeAEPlugin.getInstance().getLogger().log(java.util.logging.Level.WARNING,
                     "Failed to settle in-flight work, saving current craft task state " + taskId, e);
         }
-        if (SlimeAEPlugin.getCraftTaskPersistence() == null
-                || !SlimeAEPlugin.getCraftTaskPersistence().saveSuspended(this)) {
+        if (persistence == null || !persistence.saveSuspended(this)) {
             SlimeAEPlugin.getInstance()
                     .getLogger()
                     .warning("Suspend persistence failed for craft task " + taskId + "; keeping it running");
@@ -372,6 +386,16 @@ public class AutoCraftingTask implements IDisposable {
         taskState = TaskState.SUSPENDED;
         info.removeAutoCraftingTask(this);
         return true;
+    }
+
+    /** 停服时挂起失败，只移交已结算的私有库存。不能再走普通销毁路径向网络重复退料。 */
+    public synchronized void suspendForShutdown(@Nonnull CraftTaskPersistence persistence) {
+        if (suspend(persistence)) return;
+        finish(CraftInterruption.SUSPEND_FAILED, () -> {
+            persistence.savePendingRefund(info.getController(), storage.getStorageUnsafe());
+            storage.getStorageUnsafe().clear();
+            info.removeAutoCraftingTask(this);
+        });
     }
 
     /**
@@ -463,7 +487,11 @@ public class AutoCraftingTask implements IDisposable {
     }
 
     public boolean isCancelling() {
-        return isCancelling;
+        return cancellation != null;
+    }
+
+    @Nullable public CraftInterruption getCancellationReason() {
+        return cancellation;
     }
 
     public long getCreatedAt() {
@@ -486,27 +514,9 @@ public class AutoCraftingTask implements IDisposable {
         return submittedAt > 0 ? submittedAt : createdAt;
     }
 
-    /**
-     * 任务正常完成：向提交任务的玩家弹出成就 toast 并播放提示音，然后销毁任务（等价的结算/归还逻辑走 dispose）。
-     * 取消、挂起、未提交订单不会发送完成通知。
-     */
+    /** 最后一个真实设备失去占用也会令 hasNext() 为 false，必须保留中断原因。 */
     public synchronized void complete() {
-        if (!submitted || taskState == TaskState.DISPOSED || taskState == TaskState.SUSPENDED) return;
-        if (isCancelling) {
-            dispose();
-            return;
-        }
-        if (!completionNotified) {
-            completionNotified = true;
-            try {
-                notifyCompletion();
-            } catch (Exception e) {
-                SlimeAEPlugin.getInstance()
-                        .getLogger()
-                        .log(java.util.logging.Level.WARNING, "Failed to notify craft task completion " + taskId, e);
-            }
-        }
-        dispose();
+        if (submitted) finish(null, this::settleAndClose);
     }
 
     private void notifyCompletion() {
@@ -523,7 +533,7 @@ public class AutoCraftingTask implements IDisposable {
 
         ItemStack[] outputs = recipe.getOutput();
         ItemStack icon = outputs.length > 0 && outputs[0] != null ? outputs[0] : new ItemStack(Material.PAPER);
-        ToastUtils.sendToast(player, icon, "&a任务已完成！耗时" + time);
+        ToastUtils.sendToast(player, icon, "&a&o任务完成！耗时" + time);
         player.playSound(player.getLocation(), Sound.ENTITY_ARROW_HIT_PLAYER, 1.0f, 1.0f);
     }
 
@@ -584,7 +594,7 @@ public class AutoCraftingTask implements IDisposable {
     /** 只在整轮完成后统计阻塞次数，预算耗尽不能触发失败重试。 */
     public synchronized boolean moveNextUntil(int maxDevices, long deadline) {
         if (!submitted || taskState == TaskState.DISPOSED || taskState == TaskState.SUSPENDED) return true;
-        if (isCancelling) {
+        if (isCancelling()) {
             pass = null;
             handleCancellation();
             if (!menu.getInventory().getViewers().isEmpty()) refreshGUI(54);
@@ -602,7 +612,7 @@ public class AutoCraftingTask implements IDisposable {
             List<CraftStep> ready = getReadySteps(parallelism);
             if (ready.isEmpty()) {
                 cleanupCompletedSteps();
-                if (!craftingSteps.isEmpty()) abortBlockedTask();
+                if (!craftingSteps.isEmpty()) abortBlockedTask(CraftInterruption.DEPENDENCY_BLOCKED);
                 return true;
             }
             lastActiveSteps = List.copyOf(ready);
@@ -618,7 +628,7 @@ public class AutoCraftingTask implements IDisposable {
                     pass.devices = new DeviceCursor(step, info.getRecipeRevision());
                 }
                 if (!advanceDevices(step, pass.devices, maxDevices, deadline)) return false;
-                if (isCancelling) {
+                if (isCancelling()) {
                     pass = null;
                     return true;
                 }
@@ -639,7 +649,7 @@ public class AutoCraftingTask implements IDisposable {
 
         if (globalFailTimes >= 32) {
             // 部分步骤可能已经交付，混合补货也可能有多个根步骤。不能按原始批次重下单。
-            abortBlockedTask();
+            abortBlockedTask(CraftInterruption.STALLED);
             return true;
         }
 
@@ -685,14 +695,9 @@ public class AutoCraftingTask implements IDisposable {
         });
     }
 
-    private void abortBlockedTask() {
+    private void abortBlockedTask(CraftInterruption reason) {
         SlimeAEPlugin.getInstance().getLogger().warning("Stopping stalled craft task " + taskId);
-        dispose();
-        if (ownerPlayer == null) return;
-        Player player = Bukkit.getPlayer(ownerPlayer);
-        if (player != null && player.isOnline()) {
-            player.sendMessage(ColorService.component("&c合成任务长时间无法推进，已停止并退回任务持有的物品。请检查设备与样板。"));
-        }
+        dispose(reason);
     }
 
     /** 推进、挂起和取消共用。外部设备丢失占用时不能按配方补造原料，也不能接收新订单的产物。 */
@@ -719,7 +724,7 @@ public class AutoCraftingTask implements IDisposable {
             }
         }
         step.removeRunningDevice(loc);
-        isCancelling = true;
+        if (!isCancelling()) cancellation = CraftInterruption.DEVICE_LOST;
         SlimeAEPlugin.getInstance().getLogger().warning(
                 "Lost process allocator ownership at " + loc + " for craft task " + taskId
                         + "; stopping without refunding external input");
@@ -838,7 +843,7 @@ public class AutoCraftingTask implements IDisposable {
                     CraftStep.credit(storage, taken.getStorageUnsafe(), 1);
                     if (!taken.contains(requests)) {
                         // 目标机器保留了部分输入，不能补造原料或再次投放整批。
-                        isCancelling = true;
+                        cancellation = CraftInterruption.INPUT_ROLLBACK;
                         SlimeAEPlugin.getInstance().getLogger().warning(
                                 "Incomplete input rollback at " + target + " for craft task " + taskId);
                         return true;
@@ -881,7 +886,7 @@ public class AutoCraftingTask implements IDisposable {
         }
 
         // 未加载或在制的真实机器仍持有投料，不能将同一批次改走虚拟设备。
-        if (!isCancelling && totalSpeed > 0 && !hasRealDevices && !hasWaiting && step.getRunning() == 0
+        if (!isCancelling() && totalSpeed > 0 && !hasRealDevices && !hasWaiting && step.getRunning() == 0
                 && step.launchVirtual(storage, maxDevices)) {
             return StepProcessResult.PROGRESSED;
         }
@@ -1005,24 +1010,33 @@ public class AutoCraftingTask implements IDisposable {
         if (cancelButton) {
             menu.replaceExistingItem(maxSize, MenuItems.CANCEL);
             menu.addMenuClickHandler(maxSize, (player, i1, itemStack, clickAction) -> {
-                if (taskState == TaskState.DISPOSED || taskState == TaskState.SUSPENDED) return false;
-                if (isCancelling) {
-                    cancelFailTimes = 64;
-                    handleCancellation();
-                    player.sendMessage(ColorService.component(taskState == TaskState.DISPOSED
-                            ? "&a&l成功强制取消了合成任务" : "&e正在等待设备区块加载后解除占用"));
-                    player.closeInventory();
-                    return false;
-                }
-
-                isCancelling = true;
-                player.sendMessage(ColorService.component("&a&l开始取消合成任务"));
-                player.closeInventory();
+                requestCancellation(player);
                 return false;
             });
         }
         // build inventory
         menu.getContents();
+    }
+
+    /** 操作者收到按钮反馈，任务最终停止时另行通知原下单者。 */
+    synchronized void requestCancellation(Player player) {
+        if (!submitted || taskState == TaskState.DISPOSED || taskState == TaskState.SUSPENDED) return;
+        if (isCancelling()) {
+            // 二次点击加速释放设备，但不要覆盖设备异常导致的中断原因。
+            if (cancellation == CraftInterruption.MANUAL) cancellation = CraftInterruption.FORCED;
+            cancelFailTimes = 64;
+            handleCancellation();
+            player.sendMessage(ColorService.component(taskState == TaskState.DISPOSED
+                    ? "&a&l成功强制取消了合成任务" : "&e正在等待设备区块加载后解除占用"));
+        } else if (!hasNext()) {
+            // 最后一批已产出，旧菜单的点击不能把待交付的任务改为取消。
+            complete();
+            return;
+        } else {
+            cancellation = CraftInterruption.MANUAL;
+            player.sendMessage(ColorService.component("&a&l开始取消合成任务"));
+        }
+        player.closeInventory();
     }
 
     private boolean canStart() {
@@ -1094,12 +1108,43 @@ public class AutoCraftingTask implements IDisposable {
 
     @Override
     public synchronized void dispose() {
+        dispose(CraftInterruption.CANCELLED);
+    }
+
+    public synchronized void dispose(@Nonnull CraftInterruption reason) {
+        finish(reason, this::settleAndClose);
+    }
+
+    /** 先标记终态防止事件重入，再结算。完成与中断共用同一个一次性出口。 */
+    private void finish(@Nullable CraftInterruption interruption, Runnable settle) {
         if (taskState == TaskState.DISPOSED || taskState == TaskState.SUSPENDED) return;
         taskState = TaskState.DISPOSED;
         pass = null;
         // 预览不属于任务队列，也没有存档或物品。恢复任务在成功登记之前仍由原存档负责。
         if (!submitted) return;
 
+        // 挂起时可能正好收走了最后一批成品。设备丢失等已记录的中断仍优先于空步骤。
+        if (cancellation != null) interruption = cancellation;
+        else if (interruption == CraftInterruption.SUSPEND_FAILED && !hasNext()) interruption = null;
+        try {
+            settle.run();
+        } catch (RuntimeException | LinkageError e) {
+            CraftInterruption.SETTLEMENT_FAILED.notifyOwner(taskId, ownerPlayer, recipe);
+            throw e;
+        }
+        if (interruption != null) {
+            interruption.notifyOwner(taskId, ownerPlayer, recipe);
+        } else {
+            try {
+                notifyCompletion();
+            } catch (RuntimeException | LinkageError e) {
+                SlimeAEPlugin.getInstance().getLogger().log(
+                        java.util.logging.Level.WARNING, "Failed to notify craft task completion " + taskId, e);
+            }
+        }
+    }
+
+    private void settleAndClose() {
         if (SlimeAEPlugin.getCraftTaskPersistence() != null) {
             SlimeAEPlugin.getCraftTaskPersistence().delete(taskId);
         }

@@ -278,7 +278,8 @@ public class CraftTaskPersistence {
                 return new TaskSnapshot(
                         task.getTaskId(),
                         ControllerKey.of(task.getNetworkInfo().getController()),
-                        CraftTaskSerializer.serializeRecipe(task.getRecipe(), task.getTarget()),
+                        CraftTaskSerializer.serializeRecipe(
+                                task.getRecipe(), task.getTarget(), task.getCancellationReason()),
                         task.getCount(),
                         CraftTaskSerializer.serializeSteps(steps),
                         CraftTaskSerializer.serializeDeps(task.getStepDependencies(), steps),
@@ -740,75 +741,20 @@ public class CraftTaskPersistence {
             return;
         }
 
-        try {
-            CraftingRecipe recipe = rec.recipe == null ? null : CraftTaskSerializer.deserializeRecipe(rec.recipe);
-            if (recipe == null) {
-                logger.warning("Cannot restore task " + rec.taskId
-                        + ": recipe deserialization failed; returning stored materials");
-                if (returnMaterialsFromRecord(rec, info)) deleteSuspended(rec.taskId, rec.version);
-                else logger.severe("Quarantined task " + rec.taskId + ": recipe and storage both unreadable");
-                return;
-            }
-
-            List<CraftStep> steps = CraftTaskSerializer.deserializeSteps(rec.steps);
-            if (steps == null || steps.isEmpty()) {
-                // 最后一步已完成、产物暂存于 storage 等待交付：先读取并归还，再删除记录。
-                logger.info("Restoring completed-but-undelivered task " + rec.taskId + " via stored materials");
-                if (returnMaterialsFromRecord(rec, info)) {
-                    deleteSuspended(rec.taskId, rec.version);
-                } else {
-                    logger.severe("Quarantined task " + rec.taskId + ": empty steps and unreadable storage");
-                }
-                return;
-            }
-
-            Map<CraftStep, Set<CraftStep>> deps = CraftTaskSerializer.deserializeDeps(rec.deps, steps);
-            Set<Integer> completedIndices = rec.completedIndices;
-            Set<CraftStep> completedSteps = new HashSet<>();
-            for (int idx : completedIndices) {
-                if (idx < 0 || idx >= steps.size() || !steps.get(idx).isCompleted()) {
-                    throw new IllegalArgumentException("已完成步骤与剩余批次或在制设备冲突");
-                }
-                completedSteps.add(steps.get(idx));
-            }
-            ItemStorage storage = CraftTaskSerializer.deserializeStorage(rec.storage);
-            if (storage == null) {
-                logger.severe("Quarantined task " + rec.taskId + ": storage deserialization failed");
-                return;
-            }
-
-            // 仅撤销虚拟在途投料。真实设备与未加载区块仍持有自己的原料，保留跟踪。
-            for (CraftStep step : steps) step.rewindVirtual(storage);
-
-            AutoCraftingTask task = AutoCraftingTask.restore(
-                    rec.taskId,
-                    info,
-                    recipe,
-                    rec.taskCount,
-                    steps,
-                    deps,
-                    completedSteps,
-                    storage,
-                    rec.globalFail,
-                    rec.cancelFail,
-                    rec.isCancelling,
-                    rec.createdAt,
-                    rec.playerUuid,
-                    rec.submittedAt,
-                    CraftTaskSerializer.deserializeTarget(rec.recipe));
-
-            if (task.start()) {
+        CraftInterruption cancellation = CraftTaskSerializer.deserializeCancellation(rec.recipe, rec.isCancelling);
+        if (rec.steps != null && rec.steps.isEmpty()) {
+            // 最后一步已完成、仅待交付时不报中断。取消中的任务仍需通知原下单者。
+            if (returnMaterialsFromRecord(rec, info)) {
                 deleteSuspended(rec.taskId, rec.version);
-                logger.info("Restored craft task " + rec.taskId);
-            } else if (returnMaterialsFromRecord(rec, info)) {
-                // 网络已销毁或不属于当前网络：先把记录中的任务私有原料退还存储，
-                // 再删除挂起记录。否则记录会被 cleanupExpired 直接清理，原料永久丢失。
-                deleteSuspended(rec.taskId, rec.version);
-                logger.warning("Cannot restore craft task " + rec.taskId
-                        + " because its network is unavailable; materials returned");
+                if (cancellation != null) cancellation.notifyOwner(rec.taskId, rec.playerUuid, null);
             } else {
-                logger.severe("Quarantined task " + rec.taskId + ": network unavailable and materials unreadable");
+                logger.severe("Quarantined task " + rec.taskId + ": empty steps and unreadable storage");
             }
+            return;
+        }
+        CraftInterruption failure;
+        try {
+            failure = restartTask(info, rec, cancellation);
         } catch (CraftTaskSerializer.DeviceWorldUnavailable e) {
             throw e;
         } catch (Exception e) {
@@ -819,9 +765,79 @@ public class CraftTaskPersistence {
                 }
             }
             logger.log(Level.WARNING, "Failed to restore task " + rec.taskId + ", returning materials", e);
-            if (returnMaterialsFromRecord(rec, info)) deleteSuspended(rec.taskId, rec.version);
-            else logger.severe("Quarantined task " + rec.taskId + ": restore failed and storage unreadable");
+            failure = CraftInterruption.RESTORE_FAILED;
         }
+        // 退款和通知在恢复异常处理之外，避免删除或提示失败触发第二次退款。
+        if (failure != null) {
+            if (!returnMaterialsFromRecord(rec, info)) {
+                logger.severe("Quarantined task " + rec.taskId + ": restore failed and storage unreadable");
+                return;
+            }
+            deleteSuspended(rec.taskId, rec.version);
+            notifyAfterRefund(rec, failure);
+        }
+    }
+
+    private static void notifyAfterRefund(TaskRecord rec, CraftInterruption reason) {
+        if (rec.refund || rec.playerUuid == null) return;
+        if (rec.isCancelling || CraftTaskSerializer.hasUnfinishedSteps(rec.steps)) {
+            reason.notifyOwner(rec.taskId, rec.playerUuid, null);
+        }
+    }
+
+    /** 返回需要退款的终止原因。正常启动或隔离的记录不退款。 */
+    @Nullable private CraftInterruption restartTask(
+            NetworkInfo info, TaskRecord rec, @Nullable CraftInterruption cancellation) {
+        CraftingRecipe recipe = rec.recipe == null ? null : CraftTaskSerializer.deserializeRecipe(rec.recipe);
+        List<CraftStep> steps = recipe == null ? null : CraftTaskSerializer.deserializeSteps(rec.steps);
+        if (steps == null) {
+            logger.warning("Cannot restore task " + rec.taskId
+                    + ": recipe deserialization failed; returning stored materials");
+            return CraftInterruption.INVALID_RECIPE;
+        }
+
+        Map<CraftStep, Set<CraftStep>> deps = CraftTaskSerializer.deserializeDeps(rec.deps, steps);
+        Set<Integer> completedIndices = rec.completedIndices;
+        Set<CraftStep> completedSteps = new HashSet<>();
+        for (int idx : completedIndices) {
+            if (idx < 0 || idx >= steps.size() || !steps.get(idx).isCompleted()) {
+                throw new IllegalArgumentException("已完成步骤与剩余批次或在制设备冲突");
+            }
+            completedSteps.add(steps.get(idx));
+        }
+        ItemStorage storage = CraftTaskSerializer.deserializeStorage(rec.storage);
+        if (storage == null) {
+            logger.severe("Quarantined task " + rec.taskId + ": storage deserialization failed");
+            return null;
+        }
+
+        // 仅撤销虚拟在途投料。真实设备与未加载区块仍持有自己的原料，保留跟踪。
+        for (CraftStep step : steps) step.rewindVirtual(storage);
+
+        AutoCraftingTask task = AutoCraftingTask.restore(
+                rec.taskId,
+                info,
+                recipe,
+                rec.taskCount,
+                steps,
+                deps,
+                completedSteps,
+                storage,
+                rec.globalFail,
+                rec.cancelFail,
+                cancellation,
+                rec.createdAt,
+                rec.playerUuid,
+                rec.submittedAt,
+                CraftTaskSerializer.deserializeTarget(rec.recipe));
+
+        if (!task.start()) {
+            logger.warning("Cannot restart craft task " + rec.taskId + "; returning stored materials");
+            return CraftInterruption.RESTORE_FAILED;
+        }
+        deleteSuspended(rec.taskId, rec.version);
+        logger.info("Restored craft task " + rec.taskId);
+        return null;
     }
 
     public void backupAll() {
@@ -846,13 +862,22 @@ public class CraftTaskPersistence {
         try (Connection conn = connMgr.getReadConnection();
                 PreparedStatement ps = conn.prepareStatement(
                         "SELECT task_id, controller_world, controller_x, controller_y, controller_z, storage_data, "
-                                + "steps_data, recipe_data, state_version FROM ae_v3_craft_tasks "
+                                + "steps_data, recipe_data, state_version, player_uuid, is_cancelling "
+                                + "FROM ae_v3_craft_tasks "
                                 + "WHERE is_suspended = 1 AND suspended_at < ? AND suspended_at > 0")) {
             ps.setLong(1, cutoff);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     TaskRecord rec = new TaskRecord();
-                    rec.taskId = UUID.fromString(rs.getString("task_id"));
+                    try {
+                        rec.taskId = UUID.fromString(rs.getString("task_id"));
+                        String playerUuid = rs.getString("player_uuid");
+                        if (playerUuid != null && !playerUuid.isEmpty()) rec.playerUuid = UUID.fromString(playerUuid);
+                    } catch (IllegalArgumentException e) {
+                        logger.log(Level.WARNING, "Invalid expired task identity", e);
+                        continue;
+                    }
+                    rec.isCancelling = rs.getInt("is_cancelling") != 0;
                     rec.controllerWorld = rs.getString("controller_world");
                     rec.controllerX = rs.getInt("controller_x");
                     rec.controllerY = rs.getInt("controller_y");
@@ -884,6 +909,7 @@ public class CraftTaskPersistence {
                 continue;
             }
             deleteSuspended(rec.taskId, rec.version);
+            notifyAfterRefund(rec, CraftInterruption.EXPIRED);
             deleted++;
         }
         if (deleted > 0) {
@@ -916,9 +942,11 @@ public class CraftTaskPersistence {
             if (storage == null) return false;
             if (!rec.refund) {
                 if (rec.steps == null && rec.stepsData == null) return false;
-                JsonArray steps = rec.steps != null ? rec.steps
-                        : JsonParser.parseString(new String(rec.stepsData, StandardCharsets.UTF_8)).getAsJsonArray();
-                CraftTaskSerializer.refundVirtualInputs(steps, storage);
+                if (rec.steps == null) {
+                    rec.steps = JsonParser.parseString(new String(rec.stepsData, StandardCharsets.UTF_8))
+                            .getAsJsonArray();
+                }
+                CraftTaskSerializer.refundVirtualInputs(rec.steps, storage);
             }
             // 网络写入可能在部分物品已入库后抛错。逐项结清并只暂存余量，避免重读整条记录再退一次。
             AutoCraftingTask.returnHeldItems(info, storage);

@@ -24,13 +24,17 @@ import me.ddggdd135.slimeae.core.NetworkData;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.slimefun.terminals.TerminalCraftOrder.Quantity;
 import me.ddggdd135.slimeae.utils.ColorService;
+import me.ddggdd135.slimeae.utils.ItemUtils;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataContainer;
@@ -40,6 +44,51 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 class TerminalCraftOrderTest {
+    @Test
+    void calculationsUseChatAndDiscardSupersededOrAbandonedResults() {
+        var player = mock(Player.class);
+        var view = mock(InventoryView.class);
+        var inventory = mock(Inventory.class);
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+        when(player.isOnline()).thenReturn(true);
+        when(player.getOpenInventory()).thenReturn(view);
+        when(view.getTopInventory()).thenReturn(inventory);
+        var first = TerminalCraftOrder.Calculation.begin(player);
+        var latest = TerminalCraftOrder.Calculation.begin(player);
+        assertFalse(first.claim(player));
+        assertTrue(latest.claim(player));
+        assertFalse(latest.claim(player));
+        latest.report(player);
+        verify(player, times(2)).sendMessage(ColorService.component("&a&l计算中..."));
+        verify(player).sendMessage(argThat((Component message) ->
+                LegacyComponentSerializer.legacySection().serialize(message).matches("§a计算完成！耗时[0-9]+ms")));
+        var abandoned = TerminalCraftOrder.Calculation.begin(player);
+        when(view.getTopInventory()).thenReturn(mock(Inventory.class));
+        assertFalse(abandoned.claim(player));
+        var offline = TerminalCraftOrder.Calculation.begin(player);
+        when(player.isOnline()).thenReturn(false);
+        assertFalse(offline.claim(player));
+    }
+
+    @Test
+    void shortageListsEachMaterialAndItsFullQuantityInChat() {
+        var player = mock(Player.class);
+        var iron = mock(ItemStack.class);
+        var chip = mock(ItemStack.class);
+        var missing = new ItemHashMap<Long>();
+        missing.putKey(ItemKey.fromSingle(iron), 12L);
+        missing.putKey(ItemKey.fromSingle(chip), 3_000_000_000L);
+        try (var names = mockStatic(ItemUtils.class)) {
+            names.when(() -> ItemUtils.getItemName(iron)).thenReturn("铁锭");
+            names.when(() -> ItemUtils.getItemName(chip)).thenReturn("处理器");
+            TerminalCraftOrder.sendMissingMaterials(player, new NoEnoughMaterialsException(missing));
+        }
+        verify(player).sendMessage(ColorService.component("&c&l没有足够的材料:"));
+        verify(player).sendMessage(ColorService.component("  &e- &f铁锭 &cx 12"));
+        verify(player).sendMessage(ColorService.component("  &e- &f处理器 &cx 3000000000"));
+        verifyNoMoreInteractions(player);
+    }
+
     @Test
     void singleProductHintIgnoresReturnedToolsButRejectsExtraProducts() {
         var target = ItemKey.fromSingle(mock(ItemStack.class));

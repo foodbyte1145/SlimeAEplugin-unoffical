@@ -2,10 +2,11 @@ package me.ddggdd135.slimeae.core.slimefun.terminals;
 
 import io.github.thebusybiscuit.slimefun4.utils.ChatUtils;
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import javax.annotation.Nullable;
@@ -17,6 +18,7 @@ import me.ddggdd135.slimeae.api.exceptions.NoEnoughMaterialsException;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
+import me.ddggdd135.slimeae.core.slimefun.BoundedCache;
 import me.ddggdd135.slimeae.libs.gugulib.api.AEMenu;
 import me.ddggdd135.slimeae.libs.gugulib.items.AdvancedCustomItemStack;
 import me.ddggdd135.slimeae.utils.ColorService;
@@ -26,9 +28,9 @@ import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.Inventory;
 
-/** 两种终端共用的下单流程。锁定点击时的样板与目标产物，重试时重新获取库存快照。 */
+/** 两种终端共用的下单流程。锁定点击时的样板与目标产物，缩单时重新获取库存快照。 */
 final class TerminalCraftOrder {
     private static final int PAGE_SIZE = 45;
     private final Player player;
@@ -38,9 +40,27 @@ final class TerminalCraftOrder {
     private final ItemKey target;
     private final String product;
     private final long perBatch;
-    private final AEMenu planning = new AEMenu("&e合成规划");
-    /** 点击“尽可能合成”后库存可能再次变化，重试原订单始终使用首次输入的数量。 */
-    private Quantity original;
+    // 仅在主线程登记和消费请求标记，防止旧结果覆盖新订单或玩家已打开的其他菜单。
+    private static final Map<UUID, Object> PENDING = BoundedCache.create(128);
+
+    record Calculation(Inventory previous, Object token, long started) {
+        static Calculation begin(Player player) {
+            var token = new Object();
+            PENDING.put(player.getUniqueId(), token);
+            player.sendMessage(ColorService.component("&a&l计算中..."));
+            return new Calculation(player.getOpenInventory().getTopInventory(), token, System.nanoTime());
+        }
+
+        boolean claim(Player player) {
+            return PENDING.remove(player.getUniqueId(), token) && player.isOnline()
+                    && previous.equals(player.getOpenInventory().getTopInventory());
+        }
+
+        void report(Player player) {
+            long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            player.sendMessage(ColorService.component("&a计算完成！耗时" + millis + "ms"));
+        }
+    }
 
     /** 只产出一件成品时简化操作提示。原样返还的工具不计作其他产物。 */
     static boolean singleProduct(CraftingRecipe recipe, ItemKey target) {
@@ -71,7 +91,6 @@ final class TerminalCraftOrder {
         this.target = target;
         product = ItemUtils.getItemName(target.getItemStack());
         perBatch = recipe.netOutput(target);
-        planning.setSize(54);
     }
 
     /** 一体化终端每个物品只占一行，多个可用样板时先让玩家明确选择根配方。 */
@@ -101,6 +120,7 @@ final class TerminalCraftOrder {
             player.sendMessage(ColorService.component("&c该配方无法增加所选物品的数量"));
             return;
         }
+        PENDING.remove(player.getUniqueId());
         player.closeInventory();
         var previous = player.getOpenInventory().getTopInventory();
         player.sendMessage(ColorService.component("&e目标：" + order.product + " &7所选配方每批净产出 &f" + order.perBatch
@@ -148,6 +168,7 @@ final class TerminalCraftOrder {
             reopen();
             return;
         }
+        Quantity requested;
         try {
             long amount = Long.parseLong(text);
             int limit = NetworkInfo.getMaxCraftingAmount();
@@ -156,14 +177,13 @@ final class TerminalCraftOrder {
                 reopen();
                 return;
             }
-            original = new Quantity(amount, byItem);
+            requested = new Quantity(amount, byItem);
         } catch (NumberFormatException e) {
             player.sendMessage(ColorService.component("&c请输入有效的正整数"));
             reopen();
             return;
         }
-        planning.open(player);
-        plan(original);
+        plan(requested);
     }
 
     private static boolean currentTerminal(BlockMenu terminal, NetworkInfo network) {
@@ -179,7 +199,6 @@ final class TerminalCraftOrder {
     }
 
     private void reopen() {
-        if (planning.getInventory().getViewers().contains(player)) player.closeInventory();
         var previous = player.getOpenInventory().getTopInventory();
         Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), () -> {
             if (player.isOnline() && previous.equals(player.getOpenInventory().getTopInventory())
@@ -189,49 +208,44 @@ final class TerminalCraftOrder {
         });
     }
 
-    private boolean viewingPlan() {
-        return player.isOnline() && planning.getInventory().getViewers().contains(player);
-    }
-
     private void plan(Quantity requested) {
-        if (!viewingPlan()) return;
+        if (!player.isOnline()) return;
         if (!current()) {
             player.sendMessage(ColorService.component("&c网络或配方已变化，请重新下单"));
             reopen();
             return;
         }
-        // 立刻撤掉重试按钮，防止同一窗口的连点产生多个计算请求。
-        planning.wipe(0, 53, true);
-        planning.addItem(22, new AdvancedCustomItemStack(Material.CLOCK, "&e正在计算 " + product,
-                "&f" + requested.label(), "&7关闭窗口可取消下单"), ChestMenuUtils.getEmptyClickHandler());
+        Calculation calculation = Calculation.begin(player);
         requested.calculate(network, recipe, target, task -> {
-            if (!viewingPlan() || !current()) {
+            if (!calculation.claim(player)) {
                 task.dispose();
-                if (viewingPlan()) {
-                    player.sendMessage(ColorService.component("&c网络或配方已变化，请重新下单"));
-                    reopen();
-                }
                 return;
             }
+            if (!current()) {
+                task.dispose();
+                player.sendMessage(ColorService.component("&c网络或配方已变化，请重新下单"));
+                reopen();
+                return;
+            }
+            calculation.report(player);
             preview(task, requested);
-        }, error -> failed(requested, error));
+        }, error -> failed(calculation, requested, error));
     }
 
-    private void failed(Quantity requested, Throwable error) {
+    private void failed(Calculation calculation, Quantity requested, Throwable error) {
         if (!(error instanceof CraftPlanningException || error instanceof NoEnoughMaterialsException)) {
             SlimeAEPlugin.getInstance().getLogger().log(Level.WARNING, "终端合成规划失败", error);
         }
-        if (!viewingPlan()) return;
+        if (!calculation.claim(player)) return;
         if (error instanceof NoEnoughMaterialsException shortage) {
             if (!current()) {
                 player.sendMessage(ColorService.component("&c网络或样板已变化，请重新下单"));
                 reopen();
                 return;
             }
-            var missing = List.copyOf(shortage.getMissingMaterials().keyEntrySet());
-            player.sendMessage(ColorService.component("&c材料不足，尚未下单。&f" + requested.label()
-                    + " &c还缺 " + missing.size() + " 种材料"));
-            showMissing(requested.partial(shortage), missing, 0);
+            calculation.report(player);
+            sendMissingMaterials(player, shortage);
+            requested.partial(shortage).ifPresentOrElse(this::offerPartial, this::reopen);
             return;
         }
         String message = error instanceof CraftPlanningException ? error.getMessage() : "合成规划失败，请联系管理员";
@@ -239,47 +253,31 @@ final class TerminalCraftOrder {
         reopen();
     }
 
-    private void showMissing(Optional<Quantity> suggestion, List<Map.Entry<ItemKey, Long>> missing, int page) {
-        int maxPage = Math.max(0, (missing.size() - 1) / PAGE_SIZE);
-        planning.wipe(0, 53, true);
-        for (int i = page * PAGE_SIZE; i < Math.min(missing.size(), (page + 1) * PAGE_SIZE); i++) {
-            var entry = missing.get(i);
-            ItemStack icon = ItemUtils.createDisplayItem(entry.getKey().getItemStack(), entry.getValue(), false);
-            icon.editMeta(meta -> {
-                List<String> lore = meta.hasLore() ? new ArrayList<>(meta.getLore()) : new ArrayList<>();
-                lore.add(0, ColorService.asLegacyString("&c还缺 &f" + entry.getValue() + " &c个"));
-                meta.setLore(lore);
-            });
-            planning.replaceExistingItem(i % PAGE_SIZE, icon);
+    static void sendMissingMaterials(Player player, NoEnoughMaterialsException shortage) {
+        player.sendMessage(ColorService.component("&c&l没有足够的材料:"));
+        for (var entry : shortage.getMissingMaterials().keyEntrySet()) {
+            String name = ItemUtils.getItemName(entry.getKey().getItemStack());
+            player.sendMessage(ColorService.component("  &e- &f" + name + " &cx " + entry.getValue()));
         }
-        if (page > 0) {
-            planning.addItem(45, MenuItems.withPageLabel(MenuItems.PAGE_PREVIOUS_STACK, page, maxPage), (p, s, i, a) -> {
-                showMissing(suggestion, missing, page - 1);
-                return false;
-            });
-        }
-        if (page < maxPage) {
-            planning.addItem(53, MenuItems.withPageLabel(MenuItems.PAGE_NEXT_STACK, page, maxPage), (p, s, i, a) -> {
-                showMissing(suggestion, missing, page + 1);
-                return false;
-            });
-        }
-        planning.addItem(47, new AdvancedCustomItemStack(Material.PAPER, "&e重试原订单",
-                "&f" + product, "&7" + original.label(), "&c上方为本次尝试所缺材料"), (p, s, i, a) -> {
-            plan(original);
+    }
+
+    private void offerPartial(Quantity partial) {
+        AEMenu planning = new AEMenu("&e材料不足");
+        planning.setSize(9);
+        planning.wipe(0, 8, true);
+        planning.addItem(3, new AdvancedCustomItemStack(Material.LIME_DYE, "&a尽可能合成",
+                "&f" + product, "&a" + partial.label(), "&7点击重新计算，确认预览后才会启动"), (p, s, i, a) -> {
+            planning.wipe(0, 8, true);
+            player.closeInventory();
+            plan(partial);
             return false;
         });
-        suggestion.ifPresent(partial -> {
-            planning.addItem(49, new AdvancedCustomItemStack(Material.LIME_DYE, "&a尽可能合成",
-                    "&f" + product, "&a" + partial.label(), "&7点击重新计算，确认预览后才会启动"), (p, s, i, a) -> {
-                plan(partial);
-                return false;
-            });
-        });
-        planning.addItem(51, MenuItems.CANCEL, (p, s, i, a) -> {
+        planning.addItem(5, MenuItems.CANCEL, (p, s, i, a) -> {
+            player.closeInventory();
             reopen();
             return false;
         });
+        planning.open(player);
     }
 
     private void preview(AutoCraftingTask task, Quantity requested) {
@@ -289,24 +287,13 @@ final class TerminalCraftOrder {
             menu.replaceExistingItem(slot, ChestMenuUtils.getBackground());
             menu.addMenuClickHandler(slot, ChestMenuUtils.getEmptyClickHandler());
         }
-        boolean partial = !requested.equals(original);
         String summary = requested.previewLabel(task, target);
         menu.replaceExistingItem(49, new AdvancedCustomItemStack(Material.PAPER, "&e" + product,
-                "&f" + summary, "&7所选样板每批净产出 " + perBatch + " 个", "&7确认时将重新检查并扣除材料",
-                partial ? "&e点击重试原订单 &f" + original.label() : "&7取消可返回终端"));
-        if (partial) {
-            menu.addMenuClickHandler(49, (p, s, i, a) -> {
-                // 关闭未提交的预览会丢弃本次试算。重新按首次输入的数量获取库存快照。
-                planning.open(player);
-                plan(original);
-                return false;
-            });
-        }
+                "&f" + summary, "&7所选样板每批净产出 " + perBatch + " 个"));
         menu.replaceExistingItem(47, MenuItems.ACCEPT);
         menu.addMenuClickHandler(47, (p, s, i, a) -> {
             // 启动事件可能触发其他菜单操作，先撤销本次预览的确认和取消入口。
             menu.addMenuClickHandler(47, ChestMenuUtils.getEmptyClickHandler());
-            menu.addMenuClickHandler(49, ChestMenuUtils.getEmptyClickHandler());
             menu.addMenuClickHandler(51, ChestMenuUtils.getEmptyClickHandler());
             if (network.getAutoCraftingSessions().size() >= NetworkInfo.getMaxCraftingSessions()) {
                 player.sendMessage(ColorService.component("&c网络合成任务已达上限，请稍后重试"));

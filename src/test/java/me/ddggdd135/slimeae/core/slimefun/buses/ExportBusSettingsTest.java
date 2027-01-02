@@ -30,6 +30,7 @@ class ExportBusSettingsTest {
         Location location = new Location(null, 11, 12, 13);
         try (var plugin = mockStatic(SlimeAEPlugin.class);
                 var cache = mockStatic(StorageCacheUtils.class);
+                var mirror = mockStatic(me.ddggdd135.slimeae.utils.ItemUtils.class);
                 var items = mockStatic(SlimefunItem.class)) {
             SlimeAEPlugin instance = mock(SlimeAEPlugin.class);
             when(instance.getName()).thenReturn("SlimeAE");
@@ -38,6 +39,7 @@ class ExportBusSettingsTest {
             BlockMenu menu = mock(BlockMenu.class);
             SlimefunBlockData block = mock(SlimefunBlockData.class);
             cache.when(() -> StorageCacheUtils.getBlock(location)).thenReturn(block);
+            when(menu.getLocation()).thenReturn(location);
             when(block.getSfId()).thenReturn("export");
             when(block.getBlockMenu()).thenReturn(menu);
             items.when(() -> SlimefunItem.getById("export")).thenReturn(bus);
@@ -88,6 +90,8 @@ class ExportBusSettingsTest {
             for (int i = 0; i < slots.length; i++) {
                 order.verify(menu).replaceExistingItem(eq(slots[i]), same(expected[i]));
             }
+            for (int slot : slots) verify(block).setData("ae_setting_slot_" + slot, "-");
+            verify(menu).save(location);
             assertNull(ISettingSlotHolder.getCache(location));
         } finally {
             ISettingSlotHolder.invalidateCache(location);

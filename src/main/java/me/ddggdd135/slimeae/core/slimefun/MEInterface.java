@@ -26,6 +26,7 @@ import me.ddggdd135.slimeae.api.items.ItemRequest;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
 import me.ddggdd135.slimeae.utils.ItemUtils;
+import me.ddggdd135.slimeae.utils.SettingSlotPersistence;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenuPreset;
 import org.bukkit.Location;
@@ -257,8 +258,7 @@ public class MEInterface extends TickingBlock
             ItemUtils.setSettingItem(blockMenu.getInventory(), slot,
                     setting == null || setting.getType().isAir() ? MenuItems.SETTING : setting);
         }
-        blockMenu.markDirty();
-        ISettingSlotHolder.cache.remove(location);
+        SettingSlotPersistence.save(blockMenu, getSettingSlots());
     }
 
     public boolean hasData(@Nonnull Location location) {

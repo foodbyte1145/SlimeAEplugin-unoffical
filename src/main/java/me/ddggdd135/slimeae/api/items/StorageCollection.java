@@ -97,8 +97,12 @@ public class StorageCollection implements IStorage {
         return 0L;
     }
 
-    private static long pushToStorage(@Nonnull IStorage storage, @Nonnull ItemInfo itemInfo) {
-        if (storage instanceof IVoidStorage voidStorage) return voidStorage.pushAndGetVoided(itemInfo);
+    private static long pushToStorage(@Nonnull IStorage storage, @Nonnull ItemInfo itemInfo, boolean refund) {
+        if (storage instanceof IVoidStorage voidStorage) {
+            if (!refund) return voidStorage.pushAndGetVoided(itemInfo);
+            voidStorage.returnItem(itemInfo);
+            return 0L;
+        }
         storage.pushItem(itemInfo);
         return 0L;
     }
@@ -144,14 +148,22 @@ public class StorageCollection implements IStorage {
         }
     }
 
+    @Override
     public void pushItem(@Nonnull ItemInfo itemInfo) {
-        ItemKey key = itemInfo.getItemKey();
+        pushItem(itemInfo, false);
+    }
 
+    public void returnItem(@Nonnull ItemInfo itemInfo) {
+        pushItem(itemInfo, true);
+    }
+
+    private void pushItem(ItemInfo itemInfo, boolean refund) {
+        ItemKey key = itemInfo.getItemKey();
 
         long amountBefore = itemInfo.getAmount();
         IStorage pushStorage = pushCache.get(key);
         if (pushStorage != null) {
-            long voided = pushToStorage(pushStorage, itemInfo);
+            long voided = pushToStorage(pushStorage, itemInfo, refund);
             long pushed = amountBefore - itemInfo.getAmount() - voided;
             if (pushed > 0) adjustCache(key, pushed);
         }
@@ -174,7 +186,7 @@ public class StorageCollection implements IStorage {
 
         for (ObjectIntImmutablePair<IStorage> storage : sorted) {
             long beforeAmount = itemInfo.getAmount();
-            long voided = pushToStorage(storage.left(), itemInfo);
+            long voided = pushToStorage(storage.left(), itemInfo, refund);
             long pushed = beforeAmount - itemInfo.getAmount() - voided;
             if (pushed > 0) {
                 pushCache.put(key, storage.left());
@@ -440,12 +452,12 @@ public class StorageCollection implements IStorage {
             }
             if (items.size() < keys.size()) {
                 for (var entry : items.keyEntrySet()) {
-                    if (keys.contains(entry.getKey())) amounts.merge(entry.getKey(), entry.getValue(), Math::addExact);
+                    if (keys.contains(entry.getKey())) amounts.merge(entry.getKey(), entry.getValue(), StorageCollection::visibleTotal);
                 }
             } else {
                 for (ItemKey key : keys) {
                     Long value = items.getKey(key);
-                    if (value != null) amounts.merge(key, value, Math::addExact);
+                    if (value != null) amounts.merge(key, value, StorageCollection::visibleTotal);
                 }
             }
         }
@@ -461,6 +473,11 @@ public class StorageCollection implements IStorage {
         return amounts;
     }
 
+    // 多个超大外置存储的总数只在展示和查询时饱和，底层存量仍由各存储分别保管。
+    private static long visibleTotal(long current, long additional) {
+        return additional > 0 && current > Long.MAX_VALUE - additional ? Long.MAX_VALUE : current + additional;
+    }
+
     private void adjustCache(@Nonnull ItemKey key, long delta) {
         invalidatePeers();
         synchronized (cacheLock) {
@@ -469,7 +486,12 @@ public class StorageCollection implements IStorage {
             if (cachedVersion != changeVersion.get()) return;
             Long current = cached.getKey(key);
             long oldValue = current != null ? current : 0L;
-            long newValue = oldValue + delta;
+            if (oldValue == Long.MAX_VALUE && delta < 0) {
+                // 饱和值背后可能仍有余量，扣减后重新聚合。
+                invalidateStorageCache();
+                return;
+            }
+            long newValue = visibleTotal(oldValue, delta);
             if (newValue <= 0) {
                 cached.removeKey(key);
             } else {
@@ -557,7 +579,7 @@ public class StorageCollection implements IStorage {
                 newIndex.computeIfAbsent(itemKey, k -> new ArrayList<>()).add(storage);
                 Long existingValue = result.getKey(itemKey);
                 if (existingValue != null) {
-                    result.putKey(itemKey, existingValue + currentValue);
+                    result.putKey(itemKey, visibleTotal(existingValue, currentValue));
                 } else {
                     result.putKey(itemKey, currentValue);
                 }

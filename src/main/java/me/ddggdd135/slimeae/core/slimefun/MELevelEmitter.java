@@ -24,6 +24,7 @@ import me.ddggdd135.slimeae.api.blockdata.MELevelEmitterData;
 import me.ddggdd135.slimeae.api.blockdata.MELevelEmitterDataAdapter;
 import me.ddggdd135.slimeae.api.interfaces.*;
 import me.ddggdd135.slimeae.core.NetworkInfo;
+import me.ddggdd135.slimeae.utils.SettingSlotPersistence;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenuPreset;
 import org.bukkit.ChatColor;
@@ -73,7 +74,7 @@ public class MELevelEmitter extends TickingBlock implements IMEObject, Inventory
             ISettingSlotHolder.updateCache(block, this, StorageCacheUtils.getBlock(block.getLocation()));
         List<Pair<ItemKey, Integer>> settings = ISettingSlotHolder.getCache(block.getLocation());
 
-        if (settings.isEmpty() || settings.get(0) == null) {
+        if (settings == null || settings.isEmpty() || settings.get(0) == null) {
             BlockUtils.scheduleRedstoneUpdate(block, 0);
             return;
         }
@@ -195,7 +196,7 @@ public class MELevelEmitter extends TickingBlock implements IMEObject, Inventory
         setAmount(blockMenu.getLocation(), levelEmitterData.getAmount());
         blockMenu.replaceExistingItem(getSettingSlot(), levelEmitterData.getItemStack());
 
-        ISettingSlotHolder.cache.remove(location);
+        SettingSlotPersistence.save(blockMenu, getSettingSlots());
         updateGUI(blockMenu.getBlock());
     }
 

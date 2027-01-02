@@ -59,53 +59,57 @@ public class FluffyBarrelStorage implements IStorage {
             ItemStack storedItem = barrel.getStoredItem(block);
             if (SlimefunUtils.isItemSimilar(itemStack, storedItem, true, false)) {
                 int toAdd = Math.min(size - stored, itemStack.getAmount());
-                stored += toAdd;
+                if (toAdd <= 0) return;
+                barrel.setStored(block, stored + toAdd);
                 itemStack.setAmount(itemStack.getAmount() - toAdd);
             }
-            barrel.setStored(block, stored);
         }
+    }
+
+    /** 与库存快照一致，保留一件样品。先提升到 long 再减，避免损坏的负数回绕。 */
+    private long available() {
+        return Math.max(0L, (long) barrel.getStored(block) - 1L);
     }
 
     @Override
     public boolean contains(@Nonnull ItemRequest[] requests) {
-        if (blockMenu == null || barrel == null || !isBlockValid() || barrel.getStored(block) <= 0) return false;
-        int stored = barrel.getStored(block) - 1;
+        if (blockMenu == null || barrel == null || !isBlockValid()) return false;
+        long remaining = available();
         ItemStack storedItem = barrel.getStoredItem(block);
-        boolean toReturn = true;
         for (ItemRequest request : requests) {
-            if (SlimefunUtils.isItemSimilar(request.getKey().getItemStack(), storedItem, true, false)) {
-                toReturn = toReturn && stored >= request.getAmount();
-            }
+            if (request.getAmount() <= 0) continue;
+            if (remaining < request.getAmount() || !SlimefunUtils.isItemSimilar(request.getKey().getItemStack(), storedItem, true, false)) return false;
+            remaining -= request.getAmount();
         }
-        return toReturn;
+        return true;
     }
 
     @Nonnull
     @Override
     public ItemStorage takeItem(@Nonnull ItemRequest[] requests) {
-        if (blockMenu == null || barrel == null || !isBlockValid() || barrel.getStored(block) <= 0)
-            return new ItemStorage();
-        int stored = barrel.getStored(block) - 1;
+        ItemStorage result = new ItemStorage();
+        if (blockMenu == null || barrel == null || !isBlockValid()) return result;
+        long before = available();
+        long remaining = before;
         ItemStack storedItem = barrel.getStoredItem(block);
-        ItemStorage toReturn = new ItemStorage();
         for (ItemRequest request : requests) {
-            if (SlimefunUtils.isItemSimilar(request.getKey().getItemStack(), storedItem, true, false)) {
-                long toTake = Math.min(stored, request.getAmount());
-                if (toTake != 0) {
-                    stored -= toTake;
-                    toReturn.addItem(new ItemKey(request.getKey().getItemStack()), toTake);
-                }
+            if (remaining == 0) break;
+            if (request.getAmount() > 0 && SlimefunUtils.isItemSimilar(request.getKey().getItemStack(), storedItem, true, false)) {
+                long taken = Math.min(remaining, request.getAmount());
+                result.addItem(request.getKey(), taken);
+                remaining -= taken;
             }
         }
-        barrel.setStored(block, stored + 1);
-        return toReturn;
+        if (remaining != before) barrel.setStored(block, Math.toIntExact(remaining + 1L));
+        return result;
     }
 
     @Override
     public @Nonnull ItemHashMap<Long> getStorageUnsafe() {
         ItemHashMap<Long> storage = new ItemHashMap<>();
         if (blockMenu == null || barrel == null || !isBlockValid() || barrel.getStored(block) <= 0) return storage;
-        storage.put(barrel.getStoredItem(block).asOne(), (long) (barrel.getStored(block) - 1));
+        long available = available();
+        if (available > 0) storage.put(barrel.getStoredItem(block).asOne(), available);
         return storage;
     }
 

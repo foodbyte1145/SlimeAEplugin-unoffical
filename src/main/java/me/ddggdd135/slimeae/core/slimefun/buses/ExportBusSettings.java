@@ -1,6 +1,7 @@
 package me.ddggdd135.slimeae.core.slimefun.buses;
 
 import me.ddggdd135.slimeae.api.interfaces.ISettingSlotHolder;
+import me.ddggdd135.slimeae.utils.SettingSlotPersistence;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import org.bukkit.Location;
 import org.bukkit.inventory.ItemStack;
@@ -22,6 +23,6 @@ final class ExportBusSettings {
         for (int i = 0; i < slots.length; i++) {
             menu.replaceExistingItem(slots[i], items[i]);
         }
-        ISettingSlotHolder.invalidateCache(location);
+        SettingSlotPersistence.save(menu, slots);
     }
 }

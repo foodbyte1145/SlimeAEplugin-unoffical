@@ -24,6 +24,7 @@ import de.tr7zw.changeme.nbtapi.NBT;
 import de.tr7zw.changeme.nbtapi.iface.ReadableNBT;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
 import me.ddggdd135.slimeae.api.abstracts.Card;
+import me.ddggdd135.slimeae.api.abstracts.MEChainedBus;
 import me.ddggdd135.slimeae.api.interfaces.ICardHolder;
 import me.ddggdd135.slimeae.api.interfaces.IMEObject;
 import me.ddggdd135.slimeae.api.interfaces.ISettingSlotHolder;
@@ -86,77 +87,47 @@ public class ItemUtils {
     }
 
     private static final NamespacedKey DISPLAY_ITEM_NS_KEY = new NamespacedKey("slimeae", DISPLAY_ITEM_KEY);
-    /**
-     * 根据模板物品创建指定数量的物品堆数组
-     *
-     * @param template 模板物品
-     * @param amount   总数量
-     * @return 物品堆数组，每个物品堆不超过最大堆叠数
-     */
+
+    // 只在物理交付边界拆堆。禁止截断后把部分数组作为完整交付交给调用方。
+    private static final int MAX_BATCH_STACKS = 1 << 16;
+
+    private static void appendStacks(List<ItemStack> result, ItemStack template, long amount) {
+        int maxStack = Math.max(1, template.getMaxStackSize());
+        long count = Math.max(1L, Math.ceilDiv(amount, maxStack));
+        if (count > MAX_BATCH_STACKS - result.size()) {
+            throw new IllegalArgumentException("单次拆堆超过 " + MAX_BATCH_STACKS + " 组，请分批交付");
+        }
+        long rest = Math.max(0L, amount);
+        for (int i = 0; i < count; i++) {
+            int next = (int) Math.min(rest, maxStack);
+            result.add(template.asQuantity(next));
+            rest -= next;
+        }
+    }
+
     @Nonnull
     public static ItemStack[] createItems(@Nonnull ItemStack template, long amount) {
-        ItemStack[] itemStacks =
-                new ItemStack[(int) Math.max(1, Math.ceil(amount / (double) template.getMaxStackSize()))];
-        long rest = amount;
-        for (int i = 0; i < itemStacks.length; i++) {
-            if (rest <= template.getMaxStackSize()) {
-                itemStacks[i] = template.asQuantity((int) rest);
-            } else {
-                rest -= template.getMaxStackSize();
-                itemStacks[i] = template.asQuantity(template.getMaxStackSize());
-            }
-        }
-        return itemStacks;
+        List<ItemStack> stacks = new ArrayList<>();
+        appendStacks(stacks, template, amount);
+        return stacks.toArray(ItemStack[]::new);
     }
 
-    /**
-     * 将存储映射转换为物品堆数组
-     *
-     * @param storage 物品到数量的映射
-     * @return 物品堆数组
-     */
     @Nonnull
     public static ItemStack[] createItems(@Nonnull ItemHashMap<Long> storage) {
-        int len = 0;
-        for (Map.Entry<ItemStack, Long> i : storage.entrySet()) {
-            len += (int)
-                    Math.max(1, Math.ceil(i.getValue() / (double) i.getKey().getMaxStackSize()));
+        List<ItemStack> stacks = new ArrayList<>();
+        for (var entry : storage.keyEntrySet()) {
+            appendStacks(stacks, entry.getKey().getItemStack(), entry.getValue());
         }
-        ItemStack[] itemStacks = new ItemStack[len];
-
-        int c = 0;
-        for (Map.Entry<ItemStack, Long> i : storage.entrySet()) {
-            long rest = i.getValue();
-            int l = (int)
-                    Math.max(1, Math.ceil(i.getValue() / (double) i.getKey().getMaxStackSize()));
-            ItemStack template = i.getKey();
-            for (int j = 0; j < l; j++) {
-                if (rest <= template.getMaxStackSize()) {
-                    itemStacks[c] = template.asQuantity((int) rest);
-                } else {
-                    rest -= template.getMaxStackSize();
-                    itemStacks[c] = template.asQuantity(template.getMaxStackSize());
-                }
-                c++;
-            }
-        }
-
-        return itemStacks;
+        return stacks.toArray(ItemStack[]::new);
     }
 
-    /**
-     * 根据物品请求创建物品堆数组
-     *
-     * @param requests 物品请求数组
-     * @return 物品堆数组
-     */
     @Nonnull
     public static ItemStack[] createItems(@Nonnull ItemRequest[] requests) {
-        List<ItemStack> itemStacks = new ArrayList<>();
+        List<ItemStack> stacks = new ArrayList<>();
         for (ItemRequest request : requests) {
-            itemStacks.addAll(List.of(createItems(request.getKey().getItemStack(), request.getAmount())));
+            appendStacks(stacks, request.getKey().getItemStack(), request.getAmount());
         }
-        return itemStacks.toArray(new ItemStack[0]);
+        return stacks.toArray(ItemStack[]::new);
     }
 
     /**
@@ -552,7 +523,9 @@ public class ItemUtils {
         ItemMeta meta = item.getItemMeta();
         meta.getPersistentDataContainer().set(MenuItems.MENU_ITEM, PersistentDataType.BOOLEAN, true);
         item.setItemMeta(meta);
+        if (item.equals(inv.getItem(slot))) return;
         inv.setItem(slot, item);
+        if (inv.getHolder(false) instanceof BlockMenu menu) menu.markDirty();
     }
 
     @Nullable public static ItemStack getSettingItem(@Nonnull Inventory inv, int slot) {
@@ -563,6 +536,21 @@ public class ItemUtils {
         meta.getPersistentDataContainer().remove(MenuItems.MENU_ITEM);
         item.setItemMeta(meta);
         return item;
+    }
+
+    /** 仅创建虚拟配置副本，光标上的真实物品始终由玩家持有。 */
+    @Nullable static ItemStack settingCopy(@Nullable ItemStack cursor, boolean rightClick) {
+        if (cursor == null || cursor.getType().isAir() || cursor.getAmount() <= 0) return null;
+        return rightClick ? cursor.asOne() : cursor.clone();
+    }
+
+    @Nullable private static BlockMenu liveMenu(Inventory inventory) {
+        if (inventory == null) return null;
+        if (inventory.getHolder(false) instanceof BlockMenu menu) {
+            var data = StorageCacheUtils.getBlock(menu.getLocation());
+            if (data != null && !data.isPendingRemove() && data.getBlockMenu() == menu) return menu;
+        }
+        return ICardHolder.findCachedMenu(inventory);
     }
 
     @Nonnull
@@ -576,24 +564,14 @@ public class ItemUtils {
                     ItemStack cursor,
                     ClickAction clickAction) {
                 Inventory inventory = inventoryClickEvent.getClickedInventory();
-                ItemStack current = getSettingItem(inventory, i);
-                if (current != null && SlimefunUtils.isItemSimilar(current, MenuItems.SETTING, true, false)) {
-                    if (cursor != null && !cursor.getType().isAir()) {
-                        setSettingItem(inventory, i, cursor);
-                    }
-                } else {
-                    if (cursor == null || cursor.getType().isAir()) {
-                        inventory.setItem(i, MenuItems.SETTING);
-                    } else {
-                        setSettingItem(inventory, i, cursor);
-                    }
+                BlockMenu menu = StorageCacheUtils.getMenu(block.getLocation());
+                if (menu == null || menu.getInventory() != inventory) menu = liveMenu(inventory);
+                if (menu == null || menu.locked() || !(menu.getPreset().getSlimefunItem() instanceof ISettingSlotHolder)) {
+                    return false;
                 }
-                SlimefunBlockData slimefunBlockData = StorageCacheUtils.getBlock(block.getLocation());
-                if (slimefunBlockData == null) return false;
-                SlimefunItem slimefunItem = SlimefunItem.getById(slimefunBlockData.getSfId());
-                if (!(slimefunItem instanceof ISettingSlotHolder)) return false;
-                ISettingSlotHolder.cache.remove(block.getLocation());
-
+                ItemStack copy = settingCopy(cursor, clickAction.isRightClicked());
+                setSettingItem(inventory, i, copy == null ? MenuItems.SETTING : copy);
+                SettingSlotPersistence.save(menu, i);
                 return false;
             }
 
@@ -634,7 +612,9 @@ public class ItemUtils {
                 }
 
                 // 样板槽变更必须立即让网络重建配方索引，否则最长要等 160 tick 的全量刷新
-                if (inventoryClickEvent.getInventory().getHolder() instanceof BlockMenu blockMenu) {
+                BlockMenu blockMenu = liveMenu(inventory);
+                if (blockMenu != null) {
+                    blockMenu.markDirty();
                     NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(blockMenu.getLocation());
                     if (info != null) {
                         info.setNeedsRecipeUpdate(true);
@@ -709,15 +689,10 @@ public class ItemUtils {
                     ItemStack cursor,
                     ClickAction clickAction) {
                 Inventory inventory = inventoryClickEvent.getClickedInventory();
-                ItemStack current = inventory.getItem(i);
-                if (current != null && SlimefunUtils.isItemSimilar(current, MenuItems.DISTANCE, true, false)) {
-                    if (cursor != null && !cursor.getType().isAir()) {
-                        inventory.setItem(i, MenuItems.DISTANCE.asQuantity(cursor.getAmount()));
-                    }
-                } else {
-                    inventory.setItem(i, MenuItems.DISTANCE);
+                BlockMenu menu = liveMenu(inventory);
+                if (menu != null && menu.getPreset().getSlimefunItem() instanceof MEChainedBus bus) {
+                    bus.setDistance(menu.getLocation(), cursor == null || cursor.getType().isAir() ? 1 : cursor.getAmount());
                 }
-
                 return false;
             }
 

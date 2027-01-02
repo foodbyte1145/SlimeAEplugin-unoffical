@@ -6,6 +6,7 @@ import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
+import java.util.logging.Level;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.SlimeAEPlugin;
@@ -16,7 +17,9 @@ import me.ddggdd135.slimeae.api.interfaces.IBlockDataAdapter;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
 import me.ddggdd135.slimeae.utils.ItemUtils;
+import me.ddggdd135.slimeae.utils.PendingSyncQueue;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.block.Block;
 import org.bukkit.inventory.ItemStack;
@@ -24,6 +27,8 @@ import org.bukkit.inventory.ItemStack;
 public abstract class MEChainedBus extends MEBus {
     private static final MEChainedBusDataAdapter adapter = new MEChainedBusDataAdapter();
     private static boolean async;
+    private final PendingSyncQueue pending = new PendingSyncQueue();
+    private static final String DISTANCE_KEY = "distance";
 
     public MEChainedBus(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {
         super(itemGroup, item, recipeType, recipe);
@@ -37,28 +42,56 @@ public abstract class MEChainedBus extends MEBus {
     public void newInstance(@Nonnull BlockMenu menu, @Nonnull Block block) {
         super.newInstance(menu, block);
 
-        if (menu.getItemInSlot(getDistanceSlot()) == null
-                || menu.getItemInSlot(getDistanceSlot()).getType().isAir()) {
-            menu.replaceExistingItem(getDistanceSlot(), MenuItems.DISTANCE);
-        }
         menu.addMenuClickHandler(getDistanceSlot(), ItemUtils.getDistanceSlotClickHandler());
+        SlimefunBlockData data = StorageCacheUtils.getBlock(menu.getLocation());
+        if (data == null) {
+            if (menu.getItemInSlot(getDistanceSlot()) == null) {
+                menu.replaceExistingItem(getDistanceSlot(), MenuItems.DISTANCE, false);
+            }
+            return;
+        }
+        StorageCacheUtils.executeAfterLoad(data, () -> {
+            if (data.isPendingRemove() || StorageCacheUtils.getBlock(menu.getLocation()) != data) return;
+            if (data.getBlockMenu() != null && data.getBlockMenu() != menu) return;
+            ItemStack current = menu.getItemInSlot(getDistanceSlot());
+            int distance = readDistance(data, current);
+            if (current == null || current.getAmount() != distance || !current.isSimilar(MenuItems.DISTANCE)) {
+                menu.replaceExistingItem(getDistanceSlot(), MenuItems.DISTANCE.asQuantity(distance), false);
+            }
+            if (!Integer.toString(distance).equals(data.getData(DISTANCE_KEY))) {
+                data.setData(DISTANCE_KEY, Integer.toString(distance));
+            }
+        }, true);
+    }
+
+    static int readDistance(SlimefunBlockData data, @Nullable ItemStack current) {
+        String raw = data.getData(DISTANCE_KEY);
+        if (raw != null) {
+            try {
+                return Math.clamp(Integer.parseInt(raw.trim()), 1, 64);
+            } catch (NumberFormatException e) {
+                SlimeAEPlugin.getInstance().getLogger().log(Level.WARNING,
+                        "链式总线距离无效，使用菜单中的距离 " + data.getLocation(), e);
+            }
+        }
+        return current == null || current.getType().isAir() ? 1 : Math.clamp(current.getAmount(), 1, 64);
     }
 
     public int getDistance(@Nonnull Location location) {
-        SlimefunBlockData slimefunBlockData = StorageCacheUtils.getBlock(location);
-        if (slimefunBlockData == null) return 0;
-        BlockMenu menu = slimefunBlockData.getBlockMenu();
-        if (menu == null) return 0;
-        return menu.getItemInSlot(getDistanceSlot()).getAmount();
+        SlimefunBlockData data = StorageCacheUtils.getBlock(location);
+        if (data == null || !data.isDataLoaded() || data.getBlockMenu() == null) return 0;
+        return readDistance(data, data.getBlockMenu().getItemInSlot(getDistanceSlot()));
     }
 
     public void setDistance(@Nonnull Location location, int distance) {
-        SlimefunBlockData slimefunBlockData = StorageCacheUtils.getBlock(location);
-        if (slimefunBlockData == null) return;
-        BlockMenu menu = slimefunBlockData.getBlockMenu();
+        SlimefunBlockData data = StorageCacheUtils.getBlock(location);
+        if (data == null || data.isPendingRemove()) return;
+        BlockMenu menu = data.getBlockMenu();
         if (menu == null) return;
-        if (distance <= 0) distance = 1;
-        menu.replaceExistingItem(getDistanceSlot(), MenuItems.DISTANCE.asQuantity(distance));
+        distance = Math.clamp(distance, 1, 64);
+        menu.replaceExistingItem(getDistanceSlot(), MenuItems.DISTANCE.asQuantity(distance), false);
+        data.setData(DISTANCE_KEY, Integer.toString(distance));
+        menu.save(location);
     }
 
     @Override
@@ -72,45 +105,45 @@ public abstract class MEChainedBus extends MEBus {
         if (blockMenu.hasViewer()) updateGui(data);
         if (async) return;
 
-        SlimefunBlockData slimefunBlockData = StorageCacheUtils.getBlock(block.getLocation());
-        if (slimefunBlockData == null) return;
-
-        int totalMultiplier = tickCardsAndGetMultiplier(block, this, slimefunBlockData);
-
         NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-        int chainDist = getDistance(block.getLocation());
-        BusTickContext context = new BusTickContext.Builder()
-                .block(block)
-                .blockMenu(blockMenu)
-                .networkInfo(info)
-                .direction(getDirection(blockMenu))
-                .chainDistance(chainDist)
-                .tickMultiplier(totalMultiplier)
-                .build();
-
-        onMEBusTick(block, this, slimefunBlockData, context);
+        if (info != null && info.isPowered() && StorageCacheUtils.getBlock(block.getLocation()) == data) {
+            runBus(block, data, blockMenu, info);
+        }
     }
 
+    @Override
     public void onNetworkTimeConsumingTick(Block block, NetworkInfo networkInfo) {
-        if (!async) return;
-        SlimefunBlockData slimefunBlockData = StorageCacheUtils.getBlock(block.getLocation());
-        if (slimefunBlockData == null) return;
-        BlockMenu blockMenu = slimefunBlockData.getBlockMenu();
-        if (blockMenu == null) return;
+        if (async && pending.enqueue(block.getLocation())) {
+            Bukkit.getScheduler().runTask(SlimeAEPlugin.getInstance(), this::drainPendingSync);
+        }
+    }
 
-        int totalMultiplier = tickCardsAndGetMultiplier(block, this, slimefunBlockData);
+    private void drainPendingSync() {
+        for (Location location : pending.takeBatch()) {
+            try {
+                if (!location.isChunkLoaded()) continue;
+                SlimefunBlockData data = StorageCacheUtils.getBlock(location);
+                if (data == null || data.isPendingRemove() || !getId().equals(data.getSfId())) continue;
+                BlockMenu menu = data.getBlockMenu();
+                if (menu == null || menu.locked()) continue;
+                NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(location);
+                if (info != null && info.isPowered()) runBus(location.getBlock(), data, menu, info);
+            } catch (RuntimeException e) {
+                SlimeAEPlugin.getInstance().getLogger().log(Level.WARNING, "链式总线运行失败 " + location, e);
+            }
+        }
+    }
 
-        int chainDist = getDistance(block.getLocation());
+    private void runBus(Block block, SlimefunBlockData data, BlockMenu menu, NetworkInfo info) {
         BusTickContext context = new BusTickContext.Builder()
                 .block(block)
-                .blockMenu(blockMenu)
-                .networkInfo(networkInfo)
-                .direction(getDirection(blockMenu))
-                .chainDistance(chainDist)
-                .tickMultiplier(totalMultiplier)
+                .blockMenu(menu)
+                .networkInfo(info)
+                .direction(getDirection(menu))
+                .chainDistance(getDistance(block.getLocation()))
+                .tickMultiplier(tickCardsAndGetMultiplier(block, this, data))
                 .build();
-
-        onMEBusTick(block, this, slimefunBlockData, context);
+        onMEBusTick(block, this, data, context);
     }
 
     @Override

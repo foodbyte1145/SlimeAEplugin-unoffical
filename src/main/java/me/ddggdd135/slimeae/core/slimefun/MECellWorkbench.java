@@ -161,6 +161,7 @@ public class MECellWorkbench extends SlimefunItem implements InventoryBlock {
                     }
                 }
 
+                blockMenu.markDirty();
                 updateGUI(block);
                 return false;
             }

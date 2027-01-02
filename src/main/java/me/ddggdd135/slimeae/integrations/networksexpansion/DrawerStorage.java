@@ -6,7 +6,6 @@ import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import com.ytdd9527.networksexpansion.implementation.machines.unit.NetworksDrawer;
 import com.ytdd9527.networksexpansion.utils.databases.DataStorage;
-import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.*;
 import javax.annotation.Nonnull;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
@@ -60,30 +59,25 @@ public class DrawerStorage implements IStorage {
             if (batch <= 0) break;
             Map.Entry<ItemStack, Integer> entry =
                     new AbstractMap.SimpleEntry<>(itemInfo.getItemKey().getItemStack(), batch);
-            data.depositItemStack(entry, true);
-            int left = Math.max(0, entry.getValue());
-            long deposited = batch - left;
-            remaining -= deposited;
-            if (left > 0 || deposited <= 0) break;
+            try {
+                data.depositItemStack(entry, true);
+            } finally {
+                remaining -= batch - Math.clamp(entry.getValue(), 0, batch);
+                itemInfo.setAmount(remaining);
+            }
+            if (entry.getValue() != 0) break;
         }
-        itemInfo.setAmount(remaining);
     }
 
     @Override
     public boolean contains(@Nonnull ItemRequest[] requests) {
         if (data == null || !isBlockValid()) return false;
-        List<ItemContainer> items = data.getStoredItems();
+        ItemHashMap<Long> available = getStorageUnsafe();
         for (ItemRequest request : requests) {
-            boolean found = false;
-            for (ItemContainer itemContainer : items) {
-                if (SlimefunUtils.isItemSimilar(
-                        request.getKey().getItemStack(), itemContainer.getSampleDirectly(), true, false)) {
-                    if (itemContainer.getAmount() < request.getAmount()) return false;
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) return false;
+            if (request.getAmount() <= 0) continue;
+            long stored = available.getOrDefault(request.getKey(), 0L);
+            if (stored < request.getAmount()) return false;
+            available.putKey(request.getKey(), stored - request.getAmount());
         }
         return true;
     }
@@ -95,10 +89,11 @@ public class DrawerStorage implements IStorage {
 
         ItemStorage storage = new ItemStorage();
         for (ItemRequest request : requests) {
-            long amount = Math.min(Math.max(0L, request.getAmount()), (long) Integer.MAX_VALUE);
+            long amount = Math.max(0L, request.getAmount());
 
             for (ItemContainer itemContainer : data.getStoredItemsDirectly()) {
-                int containerAmount = itemContainer.getAmount();
+                if (amount == 0) break;
+                int containerAmount = Math.max(0, itemContainer.getAmount());
                 if (itemContainer.getSampleDirectly().isSimilar(request.getKey().getItemStack())) {
                     int take = (int) Math.min(amount, containerAmount);
                     if (take > 0) {
@@ -106,8 +101,8 @@ public class DrawerStorage implements IStorage {
                         DataStorage.setStoredAmount(data.getId(), itemContainer.getId(), itemContainer.getAmount());
 
                         storage.addItem(request.getKey(), take);
+                        amount -= take;
                     }
-                    break;
                 }
             }
         }
@@ -120,7 +115,10 @@ public class DrawerStorage implements IStorage {
         ItemHashMap<Long> storage = new ItemHashMap<>();
         if (data == null || !isBlockValid()) return storage;
         for (ItemContainer itemContainer : data.getStoredItemsDirectly()) {
-            storage.put(itemContainer.getSampleDirectly(), (long) itemContainer.getAmount());
+            long amount = itemContainer.getAmount();
+            if (amount <= 0) continue;
+            ItemKey key = new ItemKey(itemContainer.getSampleDirectly());
+            storage.putKey(key, storage.getOrDefault(key, 0L) + amount);
         }
 
         return storage;

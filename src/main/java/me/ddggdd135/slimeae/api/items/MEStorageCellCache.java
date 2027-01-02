@@ -742,6 +742,15 @@ public class MEStorageCellCache implements IStorage {
 
     @Override
     public void pushItem(@Nonnull ItemInfo itemInfo) {
+        pushItem(itemInfo, false);
+    }
+
+    /** 仅用于本次 IO 从同一元件取出后的余量，原库存可能已不符合后来设置的过滤器。 */
+    public void returnItem(@Nonnull ItemInfo itemInfo) {
+        pushItem(itemInfo, true);
+    }
+
+    private void pushItem(ItemInfo itemInfo, boolean refund) {
         rwLock.writeLock().lock();
         try {
             ItemKey key = itemInfo.getItemKey();
@@ -757,7 +766,7 @@ public class MEStorageCellCache implements IStorage {
             if (stored < 0 || stored >= size) return;
             ItemStack itemStack = key.getItemStack();
 
-            if (!filterData.matches(key)) return;
+            if (!refund && !filterData.matches(key)) return;
 
             if (SlimefunItem.getById(key.getType().getId()) instanceof MEItemStorageCell
                     || (ShulkerBoxUtils.isShulkerBox(itemStack) && !ShulkerBoxUtils.isEmpty(itemStack))) return;

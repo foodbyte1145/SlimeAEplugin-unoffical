@@ -54,7 +54,6 @@ public class NetworkInfo implements IDisposable {
     private volatile long currentPower = 0;
     private volatile boolean powered = true;
     private volatile StorageCollection storage = new StorageCollection();
-    private List<QuantumStorage> quantumStorages = List.of();
     private volatile StorageCollection storageCells = new StorageCollection();
     private volatile IStorage storageNoNetworks = new StorageCollection();
     private final ConcurrentHashSet<AutoCraftingTask> autoCraftingTasks = new ConcurrentHashSet<>();
@@ -591,14 +590,14 @@ public class NetworkInfo implements IDisposable {
 
     public void setStorage(@Nonnull StorageCollection storage) {
         this.storage = storage;
-        quantumStorages = storage.getStorages().stream()
+    }
+
+    /** 保留外部调用入口，量子同步独立于 AE 网络成员列表。 */
+    public List<QuantumStorage> getQuantumStorages() {
+        return storage.getStorages().stream()
                 .filter(QuantumStorage.class::isInstance)
                 .map(QuantumStorage.class::cast)
                 .toList();
-    }
-
-    public List<QuantumStorage> getQuantumStorages() {
-        return quantumStorages;
     }
 
     @Nonnull
@@ -1114,7 +1113,7 @@ public class NetworkInfo implements IDisposable {
         if (taken == 0) return;
         ItemInfo item = new ItemInfo(key, taken);
         try {
-            storage.pushItem(item);
+            storage.returnItem(item);
         } catch (RuntimeException | Error e) {
             SlimeAEPlugin.getInstance()
                     .getLogger()

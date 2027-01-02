@@ -53,35 +53,40 @@ public class InfinityBarrelStorage implements IStorage {
             cache.depositAll(new ItemStack[] {itemStackCache.getItemStack()}, true);
     }
 
+    /** 与库存快照一致，保留一件样品。先提升到 long 再减，避免损坏的负数回绕。 */
+    private long available() {
+        return Math.max(0L, (long) cache.amount() - 1L);
+    }
+
     @Override
     public boolean contains(@Nonnull ItemRequest[] requests) {
         if (cache == null || !isBlockValid()) return false;
-        boolean toReturn = true;
+        long remaining = available();
         for (ItemRequest request : requests) {
-            if (cache.matches(request.getKey().getItemStack())) {
-                int amount = cache.amount();
-                toReturn = toReturn && amount >= request.getAmount();
-            }
+            if (request.getAmount() <= 0) continue;
+            if (remaining < request.getAmount() || !cache.matches(request.getKey().getItemStack())) return false;
+            remaining -= request.getAmount();
         }
-        return toReturn;
+        return true;
     }
 
     @Nonnull
     @Override
     public ItemStorage takeItem(@Nonnull ItemRequest[] requests) {
-        if (cache == null || !isBlockValid()) return new ItemStorage();
-        ItemStorage toReturn = new ItemStorage();
+        ItemStorage result = new ItemStorage();
+        if (cache == null || !isBlockValid()) return result;
+        long before = available();
+        long remaining = before;
         for (ItemRequest request : requests) {
-            if (cache.matches(request.getKey().getItemStack())) {
-                int amount = cache.amount() - 1;
-                long toTake = Math.min(amount, request.getAmount());
-                if (toTake != 0) {
-                    cache.amount((int) (amount + 1 - toTake));
-                    toReturn.addItem(new ItemKey(request.getKey().getItemStack()), toTake);
-                }
+            if (remaining == 0) break;
+            if (request.getAmount() > 0 && cache.matches(request.getKey().getItemStack())) {
+                long taken = Math.min(remaining, request.getAmount());
+                result.addItem(request.getKey(), taken);
+                remaining -= taken;
             }
         }
-        return toReturn;
+        if (remaining != before) cache.amount(Math.toIntExact(remaining + 1L));
+        return result;
     }
 
     @Override
@@ -91,11 +96,12 @@ public class InfinityBarrelStorage implements IStorage {
         Material material = cache.material();
         ItemMeta meta = cache.meta();
 
-        if (material == null || cache.amount() <= 0) return storage;
+        long available = available();
+        if (material == null || available == 0) return storage;
         ItemStack itemStack = new ItemStack(material);
         if (meta != null) itemStack.setItemMeta(meta);
 
-        storage.put(itemStack.asOne(), (long) (cache.amount() - 1));
+        storage.put(itemStack.asOne(), available);
         return storage;
     }
 

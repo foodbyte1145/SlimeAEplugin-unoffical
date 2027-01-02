@@ -114,12 +114,12 @@ public class BusTickContext {
         }
 
         public Builder chainDistance(int dist) {
-            this.chainDistance = dist;
+            this.chainDistance = Math.max(0, dist);
             return this;
         }
 
         public Builder tickMultiplier(int multiplier) {
-            this.tickMultiplier = multiplier;
+            this.tickMultiplier = Math.max(1, multiplier);
             return this;
         }
 

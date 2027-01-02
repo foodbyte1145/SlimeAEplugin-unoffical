@@ -5,6 +5,8 @@ import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.thebusybiscuit.slimefun4.libraries.dough.collections.Pair;
 import io.github.thebusybiscuit.slimefun4.libraries.paperlib.PaperLib;
 import java.util.List;
+import java.util.function.IntFunction;
+import java.util.function.ObjIntConsumer;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
@@ -12,9 +14,7 @@ import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.abstracts.BusTickContext;
 import me.ddggdd135.slimeae.api.interfaces.ISettingSlotHolder;
 import me.ddggdd135.slimeae.api.interfaces.IStorage;
-import me.ddggdd135.slimeae.api.items.ItemInfo;
 import me.ddggdd135.slimeae.api.items.ItemRequest;
-import me.ddggdd135.slimeae.api.items.ItemStorage;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import me.mrCookieSlime.Slimefun.api.item_transport.ItemTransportFlow;
 import org.bukkit.World;
@@ -28,52 +28,37 @@ public final class ExportOperation {
 
     private ExportOperation() {}
 
-    private static long pushToSlotsDirect(
-            BlockMenu targetInv, ItemKey key, ItemStack template, long amount, int[] inputSlots) {
-        int maxStack = template.getMaxStackSize();
-        long remaining = amount;
-
-        for (int slot : inputSlots) {
-            if (remaining <= 0) break;
-            ItemStack existing = targetInv.getItemInSlot(slot);
-            if (existing == null || existing.getType().isAir()) {
-                int toPlace = (int) Math.min(remaining, maxStack);
-                targetInv.replaceExistingItem(slot, template.asQuantity(toPlace));
-                remaining -= toPlace;
-            } else if (key.matches(existing)) {
-                int spaceInSlot = maxStack - existing.getAmount();
-                if (spaceInSlot > 0) {
-                    int toAdd = (int) Math.min(remaining, spaceInSlot);
-                    existing.setAmount(existing.getAmount() + toAdd);
-                    remaining -= toAdd;
+    /** 每槽写入后读回，预设拒收、只接收一部分或写完抛错时均只扣实际增量。 */
+    static void place(ItemHashMap<Long> held, ItemKey key, long limit, int[] slots,
+                      IntFunction<ItemStack> read, ObjIntConsumer<ItemStack> write) {
+        long remaining = held.getOrDefault(key, 0L);
+        long budget = Math.min(remaining, limit);
+        ItemStack template = key.getItemStack();
+        for (int slot : slots) {
+            if (budget <= 0) break;
+            ItemStack existing = read.apply(slot);
+            boolean empty = existing == null || existing.getType().isAir();
+            if (!empty && !key.matches(existing)) continue;
+            int before = empty ? 0 : existing.getAmount();
+            int offered = (int) Math.min(budget, template.getMaxStackSize() - before);
+            if (offered <= 0) continue;
+            ItemStack next = (empty ? template : existing).asQuantity(before + offered);
+            try {
+                write.accept(next, slot);
+            } finally {
+                ItemStack after = read.apply(slot);
+                if (after != null && key.matches(after)) {
+                    int added = Math.clamp(after.getAmount() - before, 0, offered);
+                    remaining -= added;
+                    budget -= added;
+                    held.putKey(key, remaining);
                 }
             }
         }
-        return remaining;
     }
 
-    private static long pushToInventoryDirect(
-            Inventory inventory, ItemKey key, ItemStack template, long amount, int[] inputSlots) {
-        int maxStack = template.getMaxStackSize();
-        long remaining = amount;
-
-        for (int slot : inputSlots) {
-            if (remaining <= 0) break;
-            ItemStack existing = inventory.getItem(slot);
-            if (existing == null || existing.getType().isAir()) {
-                int toPlace = (int) Math.min(remaining, maxStack);
-                inventory.setItem(slot, template.asQuantity(toPlace));
-                remaining -= toPlace;
-            } else if (key.matches(existing)) {
-                int spaceInSlot = maxStack - existing.getAmount();
-                if (spaceInSlot > 0) {
-                    int toAdd = (int) Math.min(remaining, spaceInSlot);
-                    existing.setAmount(existing.getAmount() + toAdd);
-                    remaining -= toAdd;
-                }
-            }
-        }
-        return remaining;
+    private static void placeInMenu(ItemHashMap<Long> held, ItemKey key, long limit, int[] slots, BlockMenu menu) {
+        place(held, key, limit, slots, menu::getItemInSlot, (next, slot) -> menu.replaceExistingItem(slot, next));
     }
 
     // 两个输出数组按设置槽首次出现的顺序对齐，返回有效条目数。
@@ -90,7 +75,7 @@ public final class ExportOperation {
             int index = 0;
             while (index < uniqueCount && !uniqueKeys[index].equals(key)) index++;
             if (index == uniqueCount) uniqueKeys[uniqueCount++] = key;
-            amounts[index] += (long) setting.getSecondValue() * tickMultiplier;
+            amounts[index] = Math.addExact(amounts[index], (long) setting.getSecondValue() * tickMultiplier);
         }
         return uniqueCount;
     }
@@ -102,7 +87,7 @@ public final class ExportOperation {
             @Nonnull Block target) {
         if (!context.isValid()) return;
         BlockMenu targetInv = StorageCacheUtils.getMenu(target.getLocation());
-        if (targetInv == null) return;
+        if (targetInv == null || targetInv.locked()) return;
 
         IStorage networkStorage = context.getNetworkStorage();
         List<Pair<ItemKey, Integer>> settings = ensureSettingsCache(busBlock, settingHolder);
@@ -147,19 +132,12 @@ public final class ExportOperation {
 
         ItemRequest[] finalReqs =
                 reqCount == batchReqs.length ? batchReqs : java.util.Arrays.copyOf(batchReqs, reqCount);
-        ItemStorage taken = networkStorage.takeItem(finalReqs);
-        ItemHashMap<Long> takenMap = taken.getStorageUnsafe();
-
-        for (int r = 0; r < reqCount; r++) {
-            int idx = reqIndices[r];
-            Long takenAmount = takenMap.getKey(uniqueKeys[idx]);
-            if (takenAmount == null || takenAmount <= 0) continue;
-            long remainder = pushToSlotsDirect(
-                    targetInv, uniqueKeys[idx], uniqueKeys[idx].getItemStack(), takenAmount, slotArrays[idx]);
-            if (remainder > 0) {
-                networkStorage.pushItem(new ItemInfo(uniqueKeys[idx], remainder));
+        StorageTransfer.deliver(networkStorage, context.getNetworkInfo(), finalReqs, held -> {
+            for (int r = 0; r < finalReqs.length; r++) {
+                int idx = reqIndices[r];
+                placeInMenu(held, uniqueKeys[idx], mergedAmounts[idx], slotArrays[idx], targetInv);
             }
-        }
+        });
     }
 
     public static void executeToVanillaContainer(
@@ -205,19 +183,13 @@ public final class ExportOperation {
 
         ItemRequest[] finalReqs =
                 reqCount == batchReqs.length ? batchReqs : java.util.Arrays.copyOf(batchReqs, reqCount);
-        ItemStorage taken = networkStorage.takeItem(finalReqs);
-        ItemHashMap<Long> takenMap = taken.getStorageUnsafe();
-
-        for (int r = 0; r < reqCount; r++) {
-            int idx = reqIndices[r];
-            Long takenAmount = takenMap.getKey(uniqueKeys[idx]);
-            if (takenAmount == null || takenAmount <= 0) continue;
-            long remainder = pushToInventoryDirect(
-                    inventory, uniqueKeys[idx], uniqueKeys[idx].getItemStack(), takenAmount, inputSlots);
-            if (remainder > 0) {
-                networkStorage.pushItem(new ItemInfo(uniqueKeys[idx], remainder));
+        StorageTransfer.deliver(networkStorage, context.getNetworkInfo(), finalReqs, held -> {
+            for (int r = 0; r < finalReqs.length; r++) {
+                int idx = reqIndices[r];
+                place(held, uniqueKeys[idx], mergedAmounts[idx], inputSlots, inventory::getItem,
+                        (stack, slot) -> inventory.setItem(slot, stack));
             }
-        }
+        });
     }
 
     public static void executeSingleDirection(
@@ -297,7 +269,7 @@ public final class ExportOperation {
         for (int i = 0; i < chainDist; i++) {
             Block target = world.getBlockAt(bx + dx * i, by + dy * i, bz + dz * i);
             BlockMenu targetInv = StorageCacheUtils.getMenu(target.getLocation());
-            if (targetInv == null) continue;
+            if (targetInv == null || targetInv.locked()) continue;
 
             int[][] slotsForTarget = new int[uniqueCount][];
             boolean hasAnySlot = false;
@@ -323,7 +295,7 @@ public final class ExportOperation {
         ItemHashMap<Long> storageSnapshot = networkStorage.getStorageUnsafe();
         long[] totalDemand = new long[uniqueCount];
         for (int j = 0; j < uniqueCount; j++) {
-            totalDemand[j] = baseAmounts[j] * validCount;
+            totalDemand[j] = Math.multiplyExact(baseAmounts[j], validCount);
         }
 
         int reqCount = 0;
@@ -343,34 +315,17 @@ public final class ExportOperation {
 
         ItemRequest[] finalReqs =
                 reqCount == batchReqs.length ? batchReqs : java.util.Arrays.copyOf(batchReqs, reqCount);
-        ItemStorage taken = networkStorage.takeItem(finalReqs);
-        ItemHashMap<Long> takenMap = taken.getStorageUnsafe();
-
-        long[] remaining = new long[uniqueCount];
-        for (int r = 0; r < reqCount; r++) {
-            int idx = reqIndices[r];
-            Long takenAmount = takenMap.getKey(uniqueKeys[idx]);
-            if (takenAmount != null && takenAmount > 0) remaining[idx] = takenAmount;
-        }
-
-        for (int t = 0; t < validCount; t++) {
-            BlockMenu targetInv = validMenus[t];
-            for (int j = 0; j < uniqueCount; j++) {
-                if (remaining[j] <= 0) continue;
-                int[] inputSlots = validSlotArrays[t][j];
-                if (inputSlots == null || inputSlots.length == 0) continue;
-                long toPush = Math.min(remaining[j], baseAmounts[j]);
-                long leftover =
-                        pushToSlotsDirect(targetInv, uniqueKeys[j], uniqueKeys[j].getItemStack(), toPush, inputSlots);
-                remaining[j] -= (toPush - leftover);
+        int targets = validCount;
+        StorageTransfer.deliver(networkStorage, context.getNetworkInfo(), finalReqs, held -> {
+            for (int t = 0; t < targets; t++) {
+                for (int r = 0; r < finalReqs.length; r++) {
+                    int idx = reqIndices[r];
+                    int[] slots = validSlotArrays[t][idx];
+                    if (slots == null || slots.length == 0) continue;
+                    placeInMenu(held, uniqueKeys[idx], baseAmounts[idx], slots, validMenus[t]);
+                }
             }
-        }
-
-        for (int j = 0; j < uniqueCount; j++) {
-            if (remaining[j] > 0) {
-                networkStorage.pushItem(new ItemInfo(uniqueKeys[j], remaining[j]));
-            }
-        }
+        });
     }
 
     @Nullable private static List<Pair<ItemKey, Integer>> ensureSettingsCache(

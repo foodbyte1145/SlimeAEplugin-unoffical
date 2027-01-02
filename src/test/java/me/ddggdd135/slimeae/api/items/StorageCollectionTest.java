@@ -40,6 +40,19 @@ class StorageCollectionTest {
         assertTrue(base.getStorageUnsafe().isEmpty());
     }
 
+    @Test void totalAboveLongMaxStaysVisibleAndIsRecountedAfterWithdrawal() {
+        var other = new ItemStorage();
+        base.addItem(a, Long.MAX_VALUE);
+        other.addItem(a, 10);
+        view.addStorage(other);
+        assertEquals(Long.MAX_VALUE, view.getStorageUnsafe().getKey(a));
+        assertEquals(Long.MAX_VALUE, view.readCurrentAmounts(java.util.Set.of(a)).get(a));
+        assertEquals(1L, view.takeItem(new ItemRequest(a, 1)).getStorageUnsafe().getKey(a));
+        assertEquals(Long.MAX_VALUE, view.getStorageUnsafe().getKey(a));
+        assertEquals(15L, view.takeItem(new ItemRequest(a, 15)).getStorageUnsafe().getKey(a));
+        assertEquals(Long.MAX_VALUE - 6L, view.getStorageUnsafe().getKey(a));
+    }
+
     @Test void overflowFailsBeforeAnyDebit() {
         base.addItem(a, 8);
         assertThrows(ArithmeticException.class, () -> view.takeItem(new ItemRequest[] {
@@ -198,6 +211,10 @@ class StorageCollectionTest {
 
         @Override public int getTier(ItemKey key) { return 2000; }
 
+        @Override public void returnItem(ItemInfo info) {
+            info.setAmount(pushAndGetVoided(info));
+        }
+
         @Override public long pushAndGetVoided(ItemInfo info) {
             long current = getStorageUnsafe().getOrDefault(info.getItemKey(), 0L);
             long accepted = Math.min(info.getAmount(), Math.max(0L, limit - current));
@@ -210,6 +227,20 @@ class StorageCollectionTest {
         @Override public long pushAndGetVoided(ItemStackCache cache) {
             return 0;
         }
+    }
+
+    @Test void returnsBypassVoidingEvenWhenQuantumIsCachedAsFirstDestination() {
+        var quantum = new VoidStorage(3);
+        var cell = new ItemStorage();
+        var network = new StorageCollection(quantum, cell);
+        network.getStorageUnsafe();
+        network.pushItem(new ItemInfo(a, 2));
+        ItemInfo refund = new ItemInfo(a, 10);
+        network.returnItem(refund);
+        assertTrue(refund.isEmpty());
+        assertEquals(3L, quantum.getStorageUnsafe().getKey(a));
+        assertEquals(9L, cell.getStorageUnsafe().getKey(a));
+        assertEquals(12L, network.getStorageUnsafe().getKey(a));
     }
 
     @Test void voidExcessDestroysOverflowWithoutSpillingOrInflatingCache() {

@@ -22,7 +22,7 @@ import me.ddggdd135.slimeae.api.interfaces.IMEObject;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.core.NetworkData;
 import me.ddggdd135.slimeae.core.NetworkInfo;
-import me.ddggdd135.slimeae.integrations.networks.QuantumStorage;
+import me.ddggdd135.slimeae.integrations.networks.QuantumSyncState;
 import me.ddggdd135.slimeae.utils.RecipeUtils;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -34,6 +34,8 @@ public class NetworkTickerTask extends NetworkTickLoop {
     private final Set<NetworkInfo> queued = Collections.newSetFromMap(new IdentityHashMap<>());
     public final Object2IntOpenHashMap<Location> errorTimes = new Object2IntOpenHashMap<>();
     private NetworkMetrics metrics;
+    private QuantumSyncState quantum;
+    private boolean quantumUnavailable;
 
     public NetworkMetrics getMetrics() {
         return metrics;
@@ -74,9 +76,22 @@ public class NetworkTickerTask extends NetworkTickLoop {
         // 刷新与续跑共用一个入口，每个服务器 tick 每个网络最多刷新一次。
         if (stats != null) stats.queueSize(refresh.size());
         boolean warmup = RecipeUtils.isRecipeIndexPending();
-        if (!refresh.isEmpty() || warmup) {
+        boolean networks = !quantumUnavailable && (SlimeAEPlugin.getNetworksIntegration().isLoaded()
+                || SlimeAEPlugin.getNetworksExpansionIntegration().isLoaded());
+        if (!refresh.isEmpty() || warmup || networks) {
             long deadline = deadline(SHARED_REFRESH_BUDGET_NANOS);
             long before = stats == null ? 0 : System.nanoTime();
+            if (networks) {
+                try {
+                    if (quantum == null) quantum = new QuantumSyncState();
+                    quantum.advance(Bukkit.getCurrentTick(), Math.min(deadline, System.nanoTime() + 400_000L));
+                } catch (LinkageError e) {
+                    quantumUnavailable = true;
+                    SlimeAEPlugin.getInstance().getLogger().log(Level.WARNING, "Networks 版本不兼容，已停止量子巡检", e);
+                } catch (RuntimeException e) {
+                    SlimeAEPlugin.getInstance().getLogger().log(Level.WARNING, "量子存储巡检失败", e);
+                }
+            }
             // 通常只用剩余时间。连续 20 帧没能推进时让预加载先跑一批，避免大网络一直占满预算。
             boolean warmFirst = warmup && RecipeUtils.recipeIndexNeedsTurn();
             if (warmFirst) RecipeUtils.advanceRecipeIndex(deadline, stats);
@@ -152,7 +167,6 @@ public class NetworkTickerTask extends NetworkTickLoop {
     private final class NetworkWork implements TickQueue.Work {
         private final NetworkInfo info;
         private Iterator<ItemKey> temporary;
-        private Iterator<QuantumStorage> quantum;
         private Iterator<Location> nodes;
         private List<AutoCraftingTask> tasks;
         private int taskIndex;
@@ -199,12 +213,6 @@ public class NetworkTickerTask extends NetworkTickLoop {
             while (temporary.hasNext()) {
                 if (System.nanoTime() >= deadline) return false;
                 info.pushTempItem(temporary.next());
-            }
-            if (quantum == null) quantum = info.getQuantumStorages().iterator();
-            while (quantum.hasNext()) {
-                if (System.nanoTime() >= deadline) return false;
-                QuantumStorage storage = quantum.next();
-                if (info.getStorage().getStorages().contains(storage)) storage.sync();
             }
             if (nodes == null) nodes = info.getTickableChildren().iterator();
             while (nodes.hasNext()) {

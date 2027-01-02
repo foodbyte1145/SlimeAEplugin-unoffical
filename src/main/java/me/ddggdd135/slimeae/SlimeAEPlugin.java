@@ -262,6 +262,13 @@ public final class SlimeAEPlugin extends JavaPlugin implements SlimefunAddon {
             }
         }
 
+        if (networksIntegration.isLoaded() || (networksExpansionIntegration != null && networksExpansionIntegration.isLoaded())) {
+            try {
+                me.ddggdd135.slimeae.integrations.networks.QuantumSyncState.flushLoaded();
+            } catch (RuntimeException | LinkageError e) {
+                getLogger().log(Level.WARNING, "停服同步量子存储失败", e);
+            }
+        }
         if (craftTaskPersistence != null) {
             craftTaskPersistence.shutdown();
         }

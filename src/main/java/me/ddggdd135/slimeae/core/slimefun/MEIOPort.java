@@ -10,9 +10,9 @@ import io.github.thebusybiscuit.slimefun4.core.handlers.BlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.implementation.handlers.SimpleBlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import java.util.Map;
+import java.util.function.Predicate;
 import javax.annotation.Nonnull;
 import javax.annotation.OverridingMethodsMustInvokeSuper;
-import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.libs.gugulib.api.abstracts.TickingBlock;
 import me.ddggdd135.slimeae.libs.gugulib.api.interfaces.InventoryBlock;
 import me.ddggdd135.slimeae.api.items.ItemKey;
@@ -24,9 +24,11 @@ import me.ddggdd135.slimeae.api.items.ItemRequest;
 import me.ddggdd135.slimeae.api.items.MEStorageCellCache;
 import me.ddggdd135.slimeae.core.NetworkInfo;
 import me.ddggdd135.slimeae.core.items.MenuItems;
-import me.ddggdd135.slimeae.utils.ItemUtils;
+import me.ddggdd135.slimeae.api.operations.StorageTransfer;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenuPreset;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.block.Block;
 import org.bukkit.inventory.ItemStack;
 
@@ -46,125 +48,141 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
         transfer(block, false);
     }
 
-    private void transfer(Block block, boolean syncLore) {
-        BlockMenu blockMenu = StorageCacheUtils.getMenu(block.getLocation());
-        if (blockMenu == null) return;
-        NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(block.getLocation());
-        if (info == null || !info.isPowered()) return;
-        boolean changed = false;
+    private final Map<Location, Rotation> rotations = BoundedCache.create(4096);
 
-        IStorage networkStorage = info.getStorage();
-        // 只有已加载的联动才可进入引用 Networks 类型的类，普通元件无需该依赖。
+    /** 同一端口每个输入槽、两个方向分别轮换，避免两个元件共用游标时跳过同一种物品。 */
+    static final class Rotation {
+        private final int[] cursors = new int[54 * 2];
+        // 加速卡同一服务器 tick 可多次回调，失败额度按输入槽共享，成功搬运仍可继续加速。
+        private final byte[] failures = new byte[54];
+        private int frame;
+        private int failedTicks;
+        private int lastFailure;
+
+        boolean waiting(int tick) {
+            if (frame != tick) {
+                frame = tick;
+                java.util.Arrays.fill(failures, (byte) 0);
+            }
+            if (failedTicks < 20) return false;
+            if (tick - lastFailure < 40) return true;
+            failedTicks = 0;
+            return false;
+        }
+
+        void record(int tick, boolean progress) {
+            if (progress) failedTicks = 0;
+            else if (failedTicks == 0 || tick != lastFailure) {
+                lastFailure = tick;
+                failedTicks++;
+            }
+        }
+
+        boolean blocked(int slot) {
+            return failures[slot] >= 4;
+        }
+
+        boolean advance(int slot, boolean upload, ItemKey[] keys, Predicate<ItemKey> move) {
+            if (keys.length == 0) {
+                failures[slot] = 4;
+                return false;
+            }
+            int index = slot * 2 + (upload ? 0 : 1);
+            int cursor = cursors[index] % keys.length;
+            for (int i = 0; i < keys.length && !blocked(slot); i++) {
+                ItemKey key = keys[cursor];
+                cursor = (cursor + 1) % keys.length;
+                cursors[index] = cursor;
+                if (move.test(key)) return true;
+                failures[slot]++;
+            }
+            failures[slot] = 4;
+            return false;
+        }
+    }
+
+    private void transfer(Block block, boolean syncLore) {
+        Location location = block.getLocation();
+        BlockMenu menu = StorageCacheUtils.getMenu(location);
+        if (menu == null || menu.locked()) return;
+        NetworkInfo info = SlimeAEPlugin.getNetworkData().getNetworkInfo(location);
+        if (info == null || !info.isPowered()) return;
+        ItemStack setting = menu.getItemInSlot(getSettingSlot());
+        if (setting == null || setting.getType().isAir()) return;
+        Rotation rotation = rotations.computeIfAbsent(location, ignored -> new Rotation());
+        int tick = Bukkit.getCurrentTick();
+        if (rotation.waiting(tick)) return;
+        boolean upload = SlimefunUtils.isItemSimilar(setting, MenuItems.INPUT_MODE, true, false);
         boolean quantumEnabled = SlimeAEPlugin.getNetworksIntegration().isLoaded()
                 || SlimeAEPlugin.getNetworksExpansionIntegration().isLoaded();
-        ItemStack setting = blockMenu.getItemInSlot(getSettingSlot());
-        if (setting == null || setting.getType().isAir()) return;
-        if (SlimefunUtils.isItemSimilar(setting, MenuItems.INPUT_MODE, true, false)) {
-            for (int slot : getMeStorageCellInputSlots()) {
-                ItemStack itemStack = blockMenu.getItemInSlot(slot);
-                if (MEItemStorageCell.isStorageCell(itemStack) && MEItemStorageCell.isCurrentServer(itemStack)) {
-                    MEStorageCellCache meStorageCellCache = syncLore
-                            ? MEItemStorageCell.getStorageForMenu(blockMenu, itemStack)
-                            : MEItemStorageCell.getStorageFast(itemStack);
-                    if (meStorageCellCache == null) continue;
-                    if (meStorageCellCache.getStorageUnsafe().isEmpty()) {
-                        blockMenu.replaceExistingItem(slot, null);
-                        MEItemStorageCell.updateLore(itemStack);
-                        pushToOutputOrRestore(blockMenu, slot, itemStack);
-                        return;
-                    }
-
-                    ItemKey[] storage = meStorageCellCache.getStorageUnsafe().keyEntrySet().stream()
-                            .filter(x -> x.getValue() > 0)
-                            .map(Map.Entry::getKey)
-                            .toArray(ItemKey[]::new);
-                    if (storage.length == 0) {
-                        if (changed) blockMenu.markDirty();
-                        return;
-                    }
-
-                    ItemHashMap<Long> tmp = meStorageCellCache
-                            .takeItem(
-                                    new ItemRequest(storage[0], (long) (81920 + (meStorageCellCache.getSize() * 0.01))))
-                            .getStorageUnsafe();
-                    networkStorage.pushItem(tmp);
-                    ItemUtils.trim(tmp);
-                    meStorageCellCache.pushItem(tmp);
-                    MEItemStorageCell.updateLore(itemStack);
-                    changed = true;
-                }
-
-                if (quantumEnabled && QuantumPortTransfer.accepts(itemStack)) {
-                    if (QuantumPortTransfer.transfer(itemStack, networkStorage, true)) {
-                        blockMenu.replaceExistingItem(slot, null);
-                        pushToOutputOrRestore(blockMenu, slot, itemStack);
-                        blockMenu.markDirty();
-                        return;
-                    }
-                    changed = true;
-                }
-            }
-
-            if (changed) blockMenu.markDirty();
-            return;
-        }
-
+        boolean attempted = false;
+        boolean changed = false;
         for (int slot : getMeStorageCellInputSlots()) {
-            ItemStack itemStack = blockMenu.getItemInSlot(slot);
-            if (MEItemStorageCell.isStorageCell(itemStack) && MEItemStorageCell.isCurrentServer(itemStack)) {
-                MEStorageCellCache meStorageCellCache = syncLore
-                        ? MEItemStorageCell.getStorageForMenu(blockMenu, itemStack)
-                        : MEItemStorageCell.getStorageFast(itemStack);
-                if (meStorageCellCache == null) continue;
-                if (meStorageCellCache.getStored() >= meStorageCellCache.getSize()) {
-                    blockMenu.replaceExistingItem(slot, null);
-                    MEItemStorageCell.updateLore(itemStack);
-                    pushToOutputOrRestore(blockMenu, slot, itemStack);
-                    return;
+            ItemStack stack = menu.getItemInSlot(slot);
+            if (MEItemStorageCell.isStorageCell(stack) && MEItemStorageCell.isCurrentServer(stack)) {
+                MEStorageCellCache cell = syncLore
+                        ? MEItemStorageCell.getStorageForMenu(menu, stack)
+                        : MEItemStorageCell.getStorageFast(stack);
+                if (cell == null) continue;
+                attempted = true;
+                if (upload ? cell.getStorageUnsafe().isEmpty() : cell.getStored() >= cell.getSize()) {
+                    MEItemStorageCell.updateLore(stack);
+                    menu.replaceExistingItem(slot, null);
+                    if (pushToOutputOrRestore(menu, slot, stack)) {
+                        changed = true;
+                        break;
+                    }
+                    continue;
                 }
-
-                ItemKey[] storage = meStorageCellCache
-                        .getFilterData()
-                        .matches(networkStorage.getStorageUnsafe().keyEntrySet().stream()
-                                .filter(x -> x.getValue() > 0)
-                                .map(Map.Entry::getKey)
-                                .toArray(ItemKey[]::new));
-
-                if (storage.length == 0) {
-                    if (changed) blockMenu.markDirty();
-                    return;
+                if (rotation.blocked(slot)) continue;
+                IStorage source = upload ? cell : info.getStorage();
+                IStorage destination = upload ? info.getStorage() : cell;
+                ItemKey[] keys = source.getStorageUnsafe().keyEntrySet().stream()
+                        .filter(entry -> entry.getValue() > 0 && (upload || cell.getFilterData().matches(entry.getKey())))
+                        .map(Map.Entry::getKey)
+                        .toArray(ItemKey[]::new);
+                long batch = 81920L + cell.getSize() / 100L;
+                if (rotation.advance(slot, upload, keys, key -> moveBatch(source, destination, key, batch, info))) {
+                    changed = true;
+                    MEItemStorageCell.updateLore(stack);
                 }
-                ItemHashMap<Long> tmp = networkStorage
-                        .takeItem(new ItemRequest(storage[0], (long) (81920 + (meStorageCellCache.getSize() * 0.01))))
-                        .getStorageUnsafe();
-                meStorageCellCache.pushItem(tmp);
-                ItemUtils.trim(tmp);
-                networkStorage.pushItem(tmp);
-                MEItemStorageCell.updateLore(itemStack);
-                changed = true;
-            }
-
-            if (quantumEnabled && QuantumPortTransfer.accepts(itemStack)) {
-                if (QuantumPortTransfer.transfer(itemStack, networkStorage, false)) {
-                    blockMenu.replaceExistingItem(slot, null);
-                    pushToOutputOrRestore(blockMenu, slot, itemStack);
-                    blockMenu.markDirty();
-                    return;
+            } else if (quantumEnabled && QuantumPortTransfer.accepts(stack)) {
+                attempted = true;
+                switch (QuantumPortTransfer.transfer(stack, info, upload)) {
+                    case FINISHED -> {
+                        menu.replaceExistingItem(slot, null);
+                        changed |= pushToOutputOrRestore(menu, slot, stack);
+                    }
+                    case MOVED -> changed = true;
+                    case BLOCKED -> { }
                 }
-                changed = true;
             }
         }
-        if (changed) blockMenu.markDirty();
+        if (attempted) rotation.record(tick, changed);
+        if (changed) menu.markDirty();
+    }
+
+    static boolean moveBatch(IStorage source, IStorage destination, ItemKey key, long batch, NetworkInfo info) {
+        boolean[] changed = {false};
+        StorageTransfer.deliver(source, info, new ItemRequest[] {new ItemRequest(key, batch)}, held -> {
+            long before = held.getOrDefault(key, 0L);
+            if (before <= 0) return;
+            destination.pushItem(held);
+            changed[0] = held.getOrDefault(key, 0L) < before;
+        });
+        return changed[0];
     }
 
     /**
      * 将元件/量子存储推入输出槽；输出槽放不下时把剩余量放回原输入槽，避免物品直接消失。
      */
-    private void pushToOutputOrRestore(@Nonnull BlockMenu blockMenu, int sourceSlot, @Nonnull ItemStack itemStack) {
+    private boolean pushToOutputOrRestore(@Nonnull BlockMenu blockMenu, int sourceSlot, @Nonnull ItemStack itemStack) {
         ItemStack leftover = blockMenu.pushItem(itemStack, getMeStorageCellOutputSlots());
         if (leftover != null && !leftover.getType().isAir() && leftover.getAmount() > 0) {
             blockMenu.replaceExistingItem(sourceSlot, leftover);
+            return false;
         }
+        return true;
     }
 
     public MEIOPort(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {
@@ -179,6 +197,7 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
 
             @Override
             public void onBlockBreak(@Nonnull Block b) {
+                rotations.remove(b.getLocation());
                 BlockMenu blockMenu = StorageCacheUtils.getMenu(b.getLocation());
                 if (blockMenu == null) return;
 
@@ -209,6 +228,7 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
     @Override
     @OverridingMethodsMustInvokeSuper
     public void newInstance(@Nonnull BlockMenu menu, @Nonnull Block block) {
+        rotations.remove(block.getLocation());
         initCardSlots(menu);
 
         ItemStack setting = menu.getItemInSlot(getSettingSlot());
@@ -217,6 +237,7 @@ public class MEIOPort extends TickingBlock implements IMEObject, InventoryBlock,
         }
 
         menu.addMenuClickHandler(getSettingSlot(), (player, i, itemStack, clickAction) -> {
+            rotations.remove(menu.getLocation());
             ItemStack setting1 = menu.getItemInSlot(getSettingSlot());
             if (SlimefunUtils.isItemSimilar(setting1, MenuItems.INPUT_MODE, true, false)) {
                 menu.replaceExistingItem(getSettingSlot(), MenuItems.OUTPUT_MODE);

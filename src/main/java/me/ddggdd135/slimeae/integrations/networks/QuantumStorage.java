@@ -6,7 +6,9 @@ import io.github.sefiraat.networks.network.stackcaches.QuantumCache;
 import io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage;
 import io.github.sefiraat.networks.utils.StackUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
+import java.util.logging.Level;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import me.ddggdd135.slimeae.api.items.ItemHashMap;
 import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.ddggdd135.slimeae.api.items.ItemStackCache;
@@ -23,13 +25,9 @@ import org.bukkit.block.Block;
 import org.bukkit.inventory.ItemStack;
 
 public class QuantumStorage implements IStorage, IVoidStorage {
-    private QuantumCache quantumCache;
     private final boolean isReadOnly;
     private final Location location;
-    private final SlimefunBlockData originalBlockData;
-
-    /** 上次同步到 Slimefun blockData 的量子缓存状态，避免每 tick 无条件写盘调度。 */
-    private final QuantumSyncState syncState = new QuantumSyncState();
+    private final String blockId;
 
     public QuantumStorage(@Nonnull Block block) {
         this(block, false);
@@ -45,18 +43,24 @@ public class QuantumStorage implements IStorage, IVoidStorage {
             throw new RuntimeException("Networks is not loaded");
 
         this.location = block.getLocation();
-        this.originalBlockData = blockData;
-        if (blockData != null && SlimefunItem.getById(blockData.getSfId()) instanceof NetworkQuantumStorage) {
-            quantumCache = NetworkQuantumStorage.getCaches().get(location);
-        }
-
+        this.blockId = blockData == null ? null : blockData.getSfId();
         this.isReadOnly = isReadOnly;
     }
 
-    private boolean isBlockValid() {
-        return originalBlockData != null && !originalBlockData.isPendingRemove()
-                && location.isChunkLoaded() && StorageCacheUtils.getBlock(location) == originalBlockData
-                && NetworkQuantumStorage.getCaches().get(location) == quantumCache;
+    /** Networks 会在区块重载或菜单操作后替换缓存，不能持有构造时的实例。 */
+    @Nullable static SlimefunBlockData readyBlock(Location location) {
+        if (!location.isChunkLoaded()) return null;
+        SlimefunBlockData data = StorageCacheUtils.getBlock(location);
+        if (data == null || data.isPendingRemove() || !data.isDataLoaded()
+                || !(SlimefunItem.getById(data.getSfId()) instanceof NetworkQuantumStorage)) return null;
+        BlockMenu menu = data.getBlockMenu();
+        return menu == null || menu.locked() ? null : data;
+    }
+
+    @Nullable private QuantumCache liveCache() {
+        SlimefunBlockData data = readyBlock(location);
+        if (data == null || (blockId != null && !blockId.equals(data.getSfId()))) return null;
+        return NetworkQuantumStorage.getCaches().get(location);
     }
 
     @Override
@@ -69,129 +73,132 @@ public class QuantumStorage implements IStorage, IVoidStorage {
         pushAndGetVoided(itemInfo);
     }
 
-    /**
-     * 与 Networks 的 {@code QuantumCache.increaseAmount} 保持一致：仅接收与量子内物品匹配的输入；
-     * 开启 void_excess 时，超过容量上限的部分直接销毁，不退回网络存储。
-     *
-     * @return 本次被销毁的数量，供上层修正库存缓存增量
-     */
     @Override
-    public long pushAndGetVoided(@Nonnull ItemStackCache itemStackCache) {
-        if (isReadOnly || quantumCache == null || !isBlockValid()) return 0;
-        ItemStack itemStack = itemStackCache.getItemStack();
-        long incoming = itemStack.getAmount();
-        if (incoming <= 0 || quantumCache.getItemStack() == null) return 0;
-        if (NetworkQuantumStorage.isBlacklisted(itemStack)) return 0;
-        if (!StackUtils.itemsMatch(quantumCache, itemStack)) return 0;
-
-        long space = Math.max(0L, QuantumCacheUtils.getLimit(quantumCache) - QuantumCacheUtils.getAmount(quantumCache));
-        long toAdd = Math.min(incoming, space);
-        if (toAdd > 0) {
-            QuantumCacheUtils.setAmount(quantumCache, QuantumCacheUtils.getAmount(quantumCache) + toAdd);
-        }
-        long voided = incoming - toAdd;
-        if (voided > 0 && quantumCache.isVoidExcess()) {
-            itemStack.setAmount(0);
-            return voided;
-        }
-        itemStack.setAmount((int) (incoming - toAdd));
-        return 0;
+    public long pushAndGetVoided(@Nonnull ItemStackCache stack) {
+        ItemInfo incoming = new ItemInfo(stack.getItemKey(), stack.getItemStack().getAmount());
+        long voided = pushAndGetVoided(incoming);
+        stack.getItemStack().setAmount(Math.toIntExact(incoming.getAmount()));
+        return voided;
     }
 
     @Override
-    public long pushAndGetVoided(@Nonnull ItemInfo itemInfo) {
-        if (isReadOnly || quantumCache == null || !isBlockValid()) return 0;
-        long incoming = itemInfo.getAmount();
-        if (incoming <= 0 || quantumCache.getItemStack() == null) return 0;
+    public long pushAndGetVoided(@Nonnull ItemInfo incoming) {
+        return deposit(incoming, true);
+    }
 
-        ItemStack itemStack = itemInfo.getItemKey().getItemStack();
-        if (NetworkQuantumStorage.isBlacklisted(itemStack)) return 0;
-        if (!StackUtils.itemsMatch(quantumCache, itemStack)) return 0;
+    @Override
+    public void returnItem(@Nonnull ItemInfo incoming) {
+        deposit(incoming, false);
+    }
 
-        long deposited = QuantumCacheUtils.add(quantumCache, incoming);
-        long voided = incoming - deposited;
-        if (voided > 0 && quantumCache.isVoidExcess()) {
-            itemInfo.setAmount(0);
-            return voided;
+    private long deposit(ItemInfo incoming, boolean allowVoid) {
+        if (isReadOnly || incoming.isEmpty()) return 0;
+        QuantumCache cache = liveCache();
+        if (cache == null || NetworkQuantumStorage.isBlacklisted(incoming.getItemKey().getItemStack())) return 0;
+        long deposited;
+        long voided;
+        synchronized (cache) {
+            if (cache.getAmountLong() < 0 || cache.getItemStack() == null
+                    || !StackUtils.itemsMatch(cache, incoming.getItemKey().getItemStack())) return 0;
+            deposited = QuantumCacheUtils.add(cache, incoming.getAmount());
+            long remaining = incoming.getAmount() - deposited;
+            voided = allowVoid && cache.isVoidExcess() ? remaining : 0;
+            incoming.setAmount(remaining - voided);
         }
-        itemInfo.setAmount(voided);
-        return 0;
+        if (deposited > 0) sync();
+        return voided;
     }
 
     @Override
     public boolean contains(@Nonnull ItemRequest[] requests) {
-        if (quantumCache == null || !isBlockValid()) return false;
-        long stored = quantumCache.getAmount();
-        if (stored <= 0) return false;
-
-        ItemStack storedItem = quantumCache.getItemStack();
-        boolean toReturn = true;
-        for (ItemRequest request : requests) {
-            if (StackUtils.itemsMatch(request.getKey().getItemStack(), storedItem, true, false)) {
-                toReturn = toReturn && stored >= request.getAmount();
+        QuantumCache cache = liveCache();
+        if (cache == null) return false;
+        synchronized (cache) {
+            ItemStack stored = cache.getItemStack();
+            long available = QuantumCacheUtils.getAmount(cache);
+            if (stored == null || stored.getType().isAir() || available == 0) return false;
+            for (ItemRequest request : requests) {
+                if (request.getAmount() <= 0) continue;
+                if (!request.getKey().matches(stored) || available < request.getAmount()) return false;
+                available -= request.getAmount();
             }
+            return true;
         }
-        return toReturn;
     }
 
     @Override
     @Nonnull
     public ItemStorage takeItem(@Nonnull ItemRequest[] requests) {
-        ItemStorage toReturn = new ItemStorage();
-        if (quantumCache == null || quantumCache.getAmount() <= 0 || !isBlockValid()) return toReturn;
-        ItemStack storedItem = quantumCache.getItemStack();
-        if (storedItem == null || storedItem.getType().isAir()) return toReturn;
+        QuantumCache cache = liveCache();
+        if (cache == null) return new ItemStorage();
+        ItemStorage taken = withdraw(cache, requests);
+        if (!taken.getStorageUnsafe().isEmpty()) sync();
+        return taken;
+    }
 
-        long stored = quantumCache.getAmount();
-        for (ItemRequest request : requests) {
-            if (!StackUtils.itemsMatch(storedItem, request.getKey().getItemStack())) continue;
-            long toTake = Math.min(stored, request.getAmount());
-            if (toTake <= 0) continue;
-            stored -= toTake;
-            toReturn.addItem(new ItemKey(storedItem), toTake);
+    static ItemStorage withdraw(QuantumCache cache, ItemRequest[] requests) {
+        ItemStorage result = new ItemStorage();
+        synchronized (cache) {
+            ItemStack stored = cache.getItemStack();
+            if (stored == null || stored.getType().isAir()) return result;
+            long before = QuantumCacheUtils.getAmount(cache);
+            long remaining = before;
+            for (ItemRequest request : requests) {
+                if (remaining == 0) break;
+                if (request.getAmount() > 0 && request.getKey().matches(stored)) {
+                    remaining -= Math.min(remaining, request.getAmount());
+                }
+            }
+            if (remaining < before) {
+                ItemKey key = new ItemKey(stored);
+                result.addItem(key, QuantumCacheUtils.take(cache, before - remaining));
+            }
         }
-        QuantumCacheUtils.setAmount(quantumCache, stored);
-
-        return toReturn;
+        return result;
     }
 
     @Override
     @Nonnull
     public ItemHashMap<Long> getStorageUnsafe() {
         ItemHashMap<Long> storage = new ItemHashMap<>();
-        if (quantumCache == null || !isBlockValid()) return storage;
-        long amount = quantumCache.getAmount();
-
-        if (amount <= 0) return storage;
-        ItemStack itemStack = quantumCache.getItemStack();
-        if (itemStack != null && !itemStack.getType().isAir()) storage.put(itemStack, amount);
+        QuantumCache cache = liveCache();
+        if (cache == null) return storage;
+        synchronized (cache) {
+            long amount = QuantumCacheUtils.getAmount(cache);
+            ItemStack item = cache.getItemStack();
+            if (amount > 0 && item != null && !item.getType().isAir()) storage.put(item, amount);
+        }
         return storage;
     }
 
     @Override
     public int getTier(@Nonnull ItemKey itemStack) {
-        if (quantumCache == null || quantumCache.getAmount() < 0 || !isBlockValid()) return -1;
-        ItemStack storedItem = quantumCache.getItemStack();
-        if (storedItem == null || storedItem.getType().isAir()) return -1;
-        if (storedItem.getType() == itemStack.getItemStack().getType()) return 2000;
-
-        return 0;
+        QuantumCache cache = liveCache();
+        if (cache == null || cache.getAmountLong() < 0) return -1;
+        ItemStack stored = cache.getItemStack();
+        if (stored == null || stored.getType().isAir()) return -1;
+        return stored.getType() == itemStack.getItemStack().getType() ? 2000 : 0;
     }
 
-    /** 仅当 amount / voidExcess / customMaxAmount 变化时写回 Slimefun blockData。 */
+    /** 存取已结算，保存失败不能令调用方重复交付。全局巡检会再次核对。 */
     public void sync() {
-        if (quantumCache == null || originalBlockData.isPendingRemove()) return;
-        BlockMenu blockMenu = originalBlockData.getBlockMenu();
-        if (blockMenu == null || blockMenu.locked() || NetworkQuantumStorage.getCaches().get(location) != quantumCache) return;
-        long amount = quantumCache.getAmountLong();
-        boolean voidExcess = quantumCache.isVoidExcess();
-        long customMax =
-                quantumCache.supportsCustomMaxAmount() ? quantumCache.getLimitLong() : Long.MIN_VALUE;
-        boolean changed = syncState.changed(amount, voidExcess, customMax);
-        int tick = org.bukkit.Bukkit.getCurrentTick();
-        if (!changed && !syncState.recheckDue(tick)) return;
-        if (!isBlockValid() || originalBlockData.getBlockMenu() != blockMenu) return;
-        if (changed) NetworkQuantumStorage.syncBlock(location, quantumCache);
-        syncState.confirm(tick, amount, voidExcess, customMax);
+        sync(location);
+    }
+
+    static void sync(Location location) {
+        try {
+            SlimefunBlockData data = readyBlock(location);
+            if (data == null) return;
+            QuantumCache cache = NetworkQuantumStorage.getCaches().get(location);
+            if (cache == null) return;
+            synchronized (cache) {
+                if (cache.getAmountLong() < 0 || QuantumSyncState.matches(data, cache)) return;
+                if (StorageCacheUtils.getBlock(location) == data && NetworkQuantumStorage.getCaches().get(location) == cache) {
+                    NetworkQuantumStorage.syncBlock(location, cache);
+                }
+            }
+        } catch (RuntimeException | LinkageError e) {
+            SlimeAEPlugin.getInstance().getLogger().log(Level.WARNING, "同步量子存储失败 " + location, e);
+        }
     }
 }

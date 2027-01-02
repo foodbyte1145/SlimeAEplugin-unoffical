@@ -18,17 +18,41 @@ public final class QuantumCacheUtils {
         return Math.max(0L, cache.getAmountLong());
     }
 
-    /** 以 long 写回数量，避免旧版 setAmount(int) 在超过 Integer.MAX_VALUE 时变负数。 */
-    public static void setAmount(@Nonnull QuantumCache cache, long target) {
-        // 只钳下界：历史数据可能超过当前上限，写回时不应把多余部分直接抹掉
-        cache.setAmount(Math.max(0L, target));
+    public static long remainingSpace(@Nonnull QuantumCache cache) {
+        return Math.max(0L, getLimit(cache) - getAmount(cache));
     }
 
-    /** 增加指定数量（受上限约束），返回实际增加的数量。 */
+    /** 写后读回校验。旧存量可能已超过当前上限，不能在取物时按容量截断。 */
+    public static void setAmount(@Nonnull QuantumCache cache, long target) {
+        synchronized (cache) {
+            long before = cache.getAmountLong();
+            long expected = Math.max(0L, target);
+            if (before == expected) return;
+            cache.setAmount(expected);
+            if (cache.getAmountLong() == expected) return;
+            cache.setAmount(before);
+            if (cache.getAmountLong() != before) {
+                throw new IllegalStateException("量子存储数量写入及回滚失败，原存量 " + before);
+            }
+            throw new IllegalStateException("量子存储数量写入校验失败，已恢复原存量 " + before);
+        }
+    }
+
     public static long add(@Nonnull QuantumCache cache, long amount) {
-        long current = getAmount(cache);
-        long toAdd = Math.min(Math.max(0L, amount), Math.max(0L, getLimit(cache) - current));
-        if (toAdd > 0) cache.setAmount(current + toAdd);
-        return toAdd;
+        synchronized (cache) {
+            if (cache.getAmountLong() < 0 || amount <= 0) return 0;
+            long accepted = Math.min(amount, remainingSpace(cache));
+            if (accepted > 0) setAmount(cache, getAmount(cache) + accepted);
+            return accepted;
+        }
+    }
+
+    public static long take(@Nonnull QuantumCache cache, long amount) {
+        synchronized (cache) {
+            long current = getAmount(cache);
+            long taken = Math.min(current, Math.max(0L, amount));
+            if (taken > 0) setAmount(cache, current - taken);
+            return taken;
+        }
     }
 }

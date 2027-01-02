@@ -4,10 +4,12 @@ import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.libraries.paperlib.PaperLib;
+import java.util.function.IntFunction;
+import java.util.function.ObjIntConsumer;
 import javax.annotation.Nonnull;
 import me.ddggdd135.slimeae.api.abstracts.BusTickContext;
 import me.ddggdd135.slimeae.api.interfaces.IMEObject;
-import me.ddggdd135.slimeae.api.interfaces.IStorage;
+import me.ddggdd135.slimeae.api.items.ItemKey;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import me.mrCookieSlime.Slimefun.api.item_transport.ItemTransportFlow;
 import org.bukkit.World;
@@ -23,15 +25,66 @@ public final class ImportOperation {
 
     private ImportOperation() {}
 
-    private static int moveToNetwork(@Nonnull IStorage networkStorage, @Nonnull ItemStack sourceRef, int amount) {
-        int toMove = Math.min(sourceRef.getAmount(), amount);
-        if (toMove <= 0) {
-            return 0;
+    /** 先从源槽实际取出，再交付网络。剩余量优先还回原槽，避免从网络回滚时误取其它库存。 */
+    static int moveToNetwork(BusTickContext context, int slot, ItemStack source, int requested,
+                             IntFunction<ItemStack> read, ObjIntConsumer<ItemStack> write) {
+        int before = source.getAmount();
+        int offered = Math.min(before, requested);
+        if (offered <= 0) return 0;
+        ItemKey key = new ItemKey(source);
+        ItemStack moving = source.asQuantity(offered);
+        int removed = 0;
+        try {
+            try {
+                write.accept(before == offered ? null : source.asQuantity(before - offered), slot);
+            } finally {
+                ItemStack after = read.apply(slot);
+                int left = after != null && key.matches(after) ? after.getAmount() : 0;
+                removed = Math.clamp(before - left, 0, offered);
+                moving.setAmount(removed);
+            }
+            if (removed == 0) return 0;
+            context.getNetworkStorage().pushItem(moving);
+            return removed - Math.clamp(moving.getAmount(), 0, removed);
+        } finally {
+            int remainder = Math.clamp(moving.getAmount(), 0, removed);
+            if (remainder > 0) restore(context, slot, key, remainder, read, write);
         }
+    }
 
-        ItemStack moving = sourceRef.asQuantity(toMove);
-        networkStorage.pushItem(moving);
-        return toMove - moving.getAmount();
+    private static void restore(BusTickContext context, int slot, ItemKey key, int remainder,
+                                IntFunction<ItemStack> read, ObjIntConsumer<ItemStack> write) {
+        ItemStack current = read.apply(slot);
+        boolean empty = current == null || current.getType().isAir();
+        int before = empty ? 0 : current.getAmount();
+        try {
+            if (empty || key.matches(current)) {
+                write.accept(key.getItemStack().asQuantity(before + remainder), slot);
+            }
+        } finally {
+            ItemStack after = read.apply(slot);
+            int restored = after != null && key.matches(after) ? Math.clamp(after.getAmount() - before, 0, remainder) : 0;
+            if (restored < remainder) {
+                StorageTransfer.holdRemainder(context.getNetworkInfo(), key, remainder - restored);
+            }
+        }
+    }
+
+    private static void importSlots(BusTickContext context, boolean advanced, int count, int[] slots,
+                                    IntFunction<ItemStack> read, ObjIntConsumer<ItemStack> write) {
+        long remaining = 0;
+        for (int i = 0; i < count; i++) {
+            int slot = slots == null ? i : slots[i];
+            ItemStack item = read.apply(slot);
+            if (item == null || item.getType().isAir() || item.getAmount() <= 0) continue;
+            if (remaining == 0) {
+                remaining = (advanced ? (long) item.getMaxStackSize() : 1L) * context.getTickMultiplier();
+            }
+            int requested = (int) Math.min(remaining, item.getAmount());
+            int moved = moveToNetwork(context, slot, item, requested, read, write);
+            remaining -= moved;
+            if (!advanced || remaining <= 0 || moved < requested) break;
+        }
     }
 
     public static void execute(
@@ -59,9 +112,7 @@ public final class ImportOperation {
 
     private static void executeFromBlockMenu(
             @Nonnull BusTickContext context, @Nonnull BlockMenu inv, boolean advanced) {
-        IStorage networkStorage = context.getNetworkStorage();
-        int tickMultiplier = context.getTickMultiplier();
-
+        if (inv.locked()) return;
         int[] outputSlots;
         try {
             outputSlots = inv.getPreset().getSlotsAccessedByItemTransport(inv, ItemTransportFlow.WITHDRAW, null);
@@ -70,133 +121,21 @@ public final class ImportOperation {
         }
         if (outputSlots == null || outputSlots.length == 0) return;
 
-        if (advanced) {
-            int budget = 0;
-            for (int slot : outputSlots) {
-                ItemStack item = inv.getItemInSlot(slot);
-                if (item != null && !item.getType().isAir()) {
-                    budget = item.getMaxStackSize() * tickMultiplier;
-                    break;
-                }
-            }
-            if (budget <= 0) return;
-
-            int totalMoved = 0;
-            for (int slot : outputSlots) {
-                if (totalMoved >= budget) break;
-                ItemStack sourceRef = inv.getItemInSlot(slot);
-                if (sourceRef == null || sourceRef.getType().isAir()) continue;
-
-                int sourceAmount = sourceRef.getAmount();
-                int toImport = Math.min(sourceAmount, budget - totalMoved);
-                int moved = moveToNetwork(networkStorage, sourceRef, toImport);
-                if (moved > 0) {
-                    int remaining = sourceAmount - moved;
-                    if (remaining > 0) {
-                        sourceRef.setAmount(remaining);
-                    } else {
-                        inv.replaceExistingItem(slot, null);
-                    }
-                }
-                totalMoved += moved;
-                if (moved < toImport) break;
-            }
-        } else {
-            for (int slot : outputSlots) {
-                ItemStack sourceRef = inv.getItemInSlot(slot);
-                if (sourceRef == null || sourceRef.getType().isAir()) continue;
-
-                int sourceAmount = sourceRef.getAmount();
-                int moved = moveToNetwork(networkStorage, sourceRef, tickMultiplier);
-                if (moved > 0) {
-                    int remaining = sourceAmount - moved;
-                    if (remaining > 0) {
-                        sourceRef.setAmount(remaining);
-                    } else {
-                        inv.replaceExistingItem(slot, null);
-                    }
-                }
-                return;
-            }
-        }
+        importSlots(context, advanced, outputSlots.length, outputSlots, inv::getItemInSlot,
+                (stack, slot) -> inv.replaceExistingItem(slot, stack, false));
     }
 
     private static void executeFromVanillaContainer(
             @Nonnull BusTickContext context, @Nonnull Container container, boolean advanced) {
-        IStorage networkStorage = context.getNetworkStorage();
-        int tickMultiplier = context.getTickMultiplier();
-
         if (container instanceof Furnace furnace) {
-            FurnaceInventory fi = furnace.getInventory();
-            ItemStack result = fi.getResult();
-            if (result == null || result.getType().isAir()) return;
-            int resultAmount = result.getAmount();
-            int maxImport = advanced ? result.getMaxStackSize() * tickMultiplier : tickMultiplier;
-            int moved = moveToNetwork(networkStorage, result, maxImport);
-            if (moved > 0) {
-                int remaining = resultAmount - moved;
-                if (remaining > 0) {
-                    result.setAmount(remaining);
-                } else {
-                    fi.setResult(null);
-                }
-            }
+            FurnaceInventory inventory = furnace.getInventory();
+            importSlots(context, advanced, 1, null, slot -> inventory.getResult(),
+                    (stack, slot) -> inventory.setResult(stack));
             return;
         }
-
         Inventory inventory = container.getInventory();
-        int size = inventory.getSize();
-        if (size == 0) return;
-
-        if (advanced) {
-            int budget = 0;
-            for (int i = 0; i < size; i++) {
-                ItemStack item = inventory.getItem(i);
-                if (item != null && !item.getType().isAir()) {
-                    budget = item.getMaxStackSize() * tickMultiplier;
-                    break;
-                }
-            }
-            if (budget <= 0) return;
-
-            int totalMoved = 0;
-            for (int i = 0; i < size; i++) {
-                if (totalMoved >= budget) break;
-                ItemStack sourceRef = inventory.getItem(i);
-                if (sourceRef == null || sourceRef.getType().isAir()) continue;
-
-                int sourceAmount = sourceRef.getAmount();
-                int toImport = Math.min(sourceAmount, budget - totalMoved);
-                int moved = moveToNetwork(networkStorage, sourceRef, toImport);
-                if (moved > 0) {
-                    int remaining = sourceAmount - moved;
-                    if (remaining > 0) {
-                        sourceRef.setAmount(remaining);
-                    } else {
-                        inventory.setItem(i, null);
-                    }
-                }
-                totalMoved += moved;
-                if (moved < toImport) break;
-            }
-        } else {
-            for (int i = 0; i < size; i++) {
-                ItemStack sourceRef = inventory.getItem(i);
-                if (sourceRef == null || sourceRef.getType().isAir()) continue;
-
-                int sourceAmount = sourceRef.getAmount();
-                int moved = moveToNetwork(networkStorage, sourceRef, tickMultiplier);
-                if (moved > 0) {
-                    int remaining = sourceAmount - moved;
-                    if (remaining > 0) {
-                        sourceRef.setAmount(remaining);
-                    } else {
-                        inventory.setItem(i, null);
-                    }
-                }
-                return;
-            }
-        }
+        importSlots(context, advanced, inventory.getSize(), null, inventory::getItem,
+                (stack, slot) -> inventory.setItem(slot, stack));
     }
 
     public static void executeSingleDirection(
